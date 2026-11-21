@@ -49,11 +49,12 @@ def checkout(monkeypatch):
     return store, session, lookup, send
 
 
-def place(checkout, email=""):
+def place(checkout, email="", **payment):
     store, _, _, _ = checkout
     return chat.create_public_chat_order(store.client, "session-a", "secret", {
         "customer": {"name": "Submitted Name", "phoneNumber": "0712345678", "email": email, "address": ADDRESS},
         "courierId": "courier-a", "items": [{"variantId": "variant-a", "quantity": 1}],
+        **payment,
     })
 
 
@@ -67,6 +68,7 @@ def test_phone_matching_cannot_disclose_or_change_private_contacts(checkout, ema
     }
     assert confirmation["deliveryAddress"]["line1"] == ADDRESS["line1"]
     assert "riskLevel" not in confirmation["customerSnapshot"]
+    assert "paymentRequest" not in confirmation
     customer_path = "businesses/business-a/customers/customer-a"
     assert store.documents[customer_path]["email"] == PRIVATE_CUSTOMER["email"]
     assert store.documents[customer_path]["name"] == PRIVATE_CUSTOMER["name"]
@@ -82,6 +84,32 @@ def test_phone_matching_cannot_disclose_or_change_private_contacts(checkout, ema
         assert send.call_args.kwargs["recipient_email"] == email
     else:
         send.assert_not_called()
+
+
+@pytest.mark.parametrize(("method", "instruction"), [
+    ("paid", "Please transfer LKR 21.00"),
+    ("deposit", "The courier collects the balance on delivery."),
+])
+def test_bank_checkout_returns_and_saves_a_receipt_prompt(checkout, monkeypatch, method, instruction):
+    store, session, _, _ = checkout
+    business = "businesses/business-a"
+    store.put(business, {**store.documents[business], "bankDetails": {
+        "bankName": "Synthetic Bank", "accountNumber": "000001",
+    }})
+    save = Mock()
+    monkeypatch.setattr(chat, "save_chat_message", save)
+    confirmation = place(checkout, paymentMethod=method, paymentPending=True)
+
+    prompt = confirmation["paymentRequest"]
+    assert confirmation["paidAmountMinor"] == 0
+    assert prompt["orderId"] == confirmation["id"]
+    assert instruction in prompt["message"]
+    assert "Account number: 000001" in prompt["message"]
+    assert "upload a photo of your receipt and enter the amount" in prompt["message"]
+    save.assert_called_once_with(session.reference, "assistant", prompt["message"], {
+        "action": "show-bank-details", "orderId": confirmation["id"],
+        "paymentRequest": {"orderId": confirmation["id"], "orderNumber": confirmation["orderNumber"]},
+    })
 
 
 @pytest.mark.parametrize("missing", ["name", "phoneNumber", "address"])

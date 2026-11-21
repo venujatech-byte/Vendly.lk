@@ -124,6 +124,47 @@ def test_review_upload_keeps_public_url_for_review_publication(attachments):
     public_chat_service.notify_seller_attention.assert_not_called()
 
 
+def test_payment_form_binds_order_amount_and_private_receipt_for_seller_review(attachments):
+    client, store, upload, _ = attachments
+    order_path = "businesses/business-a/orders/order-a"
+    order = {
+        "orderNumber": "VD-TEST", "paymentMethod": "deposit", "fulfilmentStatus": "confirmed",
+        "paymentStatus": "partially-paid", "totalAmountMinor": 400000, "paidAmountMinor": 200000,
+    }
+    store.put(order_path, order)
+    store.put(CHAT, {**store.documents[CHAT], "orderId": "order-a", "state": "completed"})
+    submission_id = "b" * 32
+    payment = {"orderId": "order-a", "amount": "1,000.00", "submissionId": submission_id}
+
+    def submit(**overrides):
+        return client.post(f"{PUBLIC}/images", headers=GUEST, json={
+            "image": IMAGE, "payment": {**payment, **overrides},
+        })
+
+    assert submit(orderId="order-b").status_code == 409
+    assert submit(amount="0").status_code == 422
+    upload.assert_not_called()
+
+    response = submit()
+    assert response.status_code == 201
+    assert response.json["caption"] == "Sent a bank transfer receipt."
+    receipt = response.json["privateAttachment"]
+    assert upload.call_args.kwargs["data"]["type"] == "authenticated"
+    assert submit().json == response.json
+    assert upload.call_count == 1
+    assert store.documents[order_path] == order
+    assert not store.documents[CHAT].get("paymentReceiptDraft")
+    report = store.documents[f"{CHAT}/paymentReports/{submission_id}"]
+    assert report["orderId"] == "order-a"
+    assert report["reportedAmountMinor"] == 100000
+    assert report["receipt"] == receipt
+    message, = [data for path, data in store.documents.items() if path.startswith(f"{CHAT}/messages/")]
+    assert message["metadata"]["paymentReport"] == {
+        "id": submission_id, "orderNumber": "VD-TEST", "reportedAmountMinor": 100000,
+    }
+    assert message["metadata"]["privateAttachment"] == receipt
+
+
 @pytest.mark.parametrize("already_paid", [0, 200000])
 def test_chat_report_records_one_transfer_once_after_seller_verification(attachments, monkeypatch, already_paid):
     client, store, upload, _ = attachments

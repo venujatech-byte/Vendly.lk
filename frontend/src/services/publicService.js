@@ -93,11 +93,11 @@ export function submitPublicReview(storeCode, reviewData) {
   });
 }
 
-export function sendPublicChatImage(sessionId, sessionToken, image, caption = "") {
+export function sendPublicChatImage(sessionId, sessionToken, image, caption = "", payment) {
   return apiRequest(`/public/chat/sessions/${sessionId}/images`, {
     method: "POST",
     headers: { "X-Chat-Session-Token": sessionToken },
-    body: { image, caption },
+    body: payment ? { image, caption, payment } : { image, caption },
     requiresAuthentication: "optional",
   });
 }

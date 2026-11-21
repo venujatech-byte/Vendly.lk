@@ -1647,6 +1647,74 @@
   background: var(--sf-primary);
 }
 
+/* Bank transfer receipt form */
+.storefront-chat-payment {
+  min-width: 0;
+}
+
+.storefront-chat-payment label {
+  display: grid;
+  gap: 6px;
+  color: var(--sf-text);
+  font-size: 0.8rem;
+}
+
+.storefront-chat-payment__upload {
+  position: relative;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px dashed var(--sf-primary);
+  border-radius: 11px;
+  background: var(--sf-soft);
+  cursor: pointer;
+}
+
+.storefront-chat-payment__upload span {
+  overflow-wrap: anywhere;
+}
+
+.storefront-chat-payment__upload input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.storefront-chat-payment__upload:focus-within {
+  outline: 2px solid var(--sf-primary);
+  outline-offset: 2px;
+}
+
+.storefront-chat-payment input[type="text"] {
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--sf-border);
+  border-radius: 11px;
+  color: var(--sf-text);
+  background: var(--sf-surface);
+  font-size: 1rem;
+}
+
+.storefront-chat-payment .storefront-chat-confirmation__actions {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.storefront-chat-payment button {
+  min-height: 44px;
+}
+
+.storefront-chat-payment button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.storefront-chat-payment [role="status"] {
+  color: var(--sf-text);
+}
 
 
 .storefront-chat-input {

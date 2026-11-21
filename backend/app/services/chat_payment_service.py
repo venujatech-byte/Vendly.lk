@@ -21,11 +21,23 @@ def parse_chat_transfer_amount(value):
     )
 
 
-def stage_chat_receipt(database, session_reference, business_id, order_id, asset):
+def chat_payment_report_summary(report_id, report):
+    return {
+        "id": report_id, "orderNumber": report["orderNumber"],
+        "reportedAmountMinor": report["reportedAmountMinor"],
+    }
+
+
+def stage_chat_receipt(database, session_reference, business_id, order_id, asset, *, report_reference=None, amount_minor=None):
     order_reference = database.collection("businesses").document(business_id).collection("orders").document(order_id)
 
     @google_firestore.transactional
     def stage(transaction):
+        # Reuse the same report if the customer retries a form submission.
+        if report_reference is not None:
+            existing = report_reference.get(transaction=transaction).to_dict()
+            if existing:
+                return existing
         # Hold the receipt against the order displayed in this conversation.
         session = session_reference.get(transaction=transaction).to_dict() or {}
         if session.get("orderId") != order_id or session.get("state") != "completed":
@@ -37,6 +49,10 @@ def stage_chat_receipt(database, session_reference, business_id, order_id, asset
             return None
 
         draft = {"orderId": order_id, "orderNumber": order.get("orderNumber", ""), "receipt": asset}
+        if report_reference is not None:
+            report = {**draft, "reportedAmountMinor": amount_minor}
+            transaction.set(report_reference, report)
+            return report
         transaction.update(session_reference, {"paymentReceiptDraft": draft})
         return draft
 
@@ -59,9 +75,7 @@ def finish_chat_receipt(database, session_reference, draft, amount_minor):
             return None
         report = {**draft, "reportedAmountMinor": amount_minor}
         transaction.set(report_reference, report)
-        return {
-            "id": report_reference.id, "orderNumber": draft["orderNumber"], "reportedAmountMinor": amount_minor,
-        }
+        return chat_payment_report_summary(report_reference.id, report)
 
     return finish(database.transaction())
 

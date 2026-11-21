@@ -59,10 +59,13 @@ hook.deregister();
 test("history and uploads send available Firebase proof without requiring guest sign-in", async () => {
   await getPublicChatMessages("chat-a", "synthetic-token", { before: "older", limit: 10 });
   await sendPublicChatImage("chat-a", "synthetic-token", "synthetic-image", "Synthetic caption");
+  const payment = { orderId: "order-a", amount: "2,500.00", submissionId: "a".repeat(32) };
+  await sendPublicChatImage("chat-a", "synthetic-token", "synthetic-slip", "", payment);
   for (const { options } of calls) {
     assert.equal(options.requiresAuthentication, "optional");
     assert.equal(options.headers["X-Chat-Session-Token"], "synthetic-token");
   }
   assert.match(calls[0].path, /before=older/);
   assert.deepEqual(calls[1].options.body, { image: "synthetic-image", caption: "Synthetic caption" });
+  assert.deepEqual(calls[2].options.body, { image: "synthetic-slip", caption: "", payment });
 });

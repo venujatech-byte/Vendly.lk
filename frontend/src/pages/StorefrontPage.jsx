@@ -77,6 +77,14 @@ function sameChatImage(message, other) {
   return Boolean(other.imageUrl && message.imageUrl === other.imageUrl);
 }
 
+// Later seller messages can close the payment form for the same order.
+function closedChatPaymentOrder(metadata) {
+  if (metadata?.paymentRequestClosed ||
+    (metadata?.action === "order-status-update" && ["cancelled", "returned"].includes(metadata.status))) {
+    return metadata.orderId;
+  }
+}
+
 // Speech recognition and synthesis need a BCP 47 tag; the chat API answers with
 // a plain language code. The chat is the source of truth, so a reply in Sinhala
 // switches the microphone and the spoken reply to Sinhala too.
@@ -337,6 +345,8 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   const [isInstructionsOpen, setIsInstructionsOpen] = useState(false);
   const messagesEndRef = useRef(null);
   const latestMessageRef = useRef(null);
+  const paymentMessageRef = useRef(null);
+  const scrollToPaymentRef = useRef(false);
   const recognitionRef = useRef(null);
   const voiceHoldTimerRef = useRef(null);
   const skipNextVoiceClickRef = useRef(false);
@@ -497,6 +507,8 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         action: message.metadata?.action,
         imageUrl: message.metadata?.imageUrl,
         privateAttachment: message.metadata?.privateAttachment,
+        paymentRequest: message.metadata?.paymentRequest,
+        closedPaymentOrderId: closedChatPaymentOrder(message.metadata),
       }));
       olderMessages.forEach((m) => {
         if (m.id && m.role === "seller") {
@@ -649,6 +661,8 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
               action: meta.action || item.action,
               imageUrl: meta.imageUrl || item.imageUrl,
               privateAttachment: meta.privateAttachment,
+              paymentRequest: meta.paymentRequest,
+              closedPaymentOrderId: closedChatPaymentOrder(meta),
               suggestions: (meta.suggestions && meta.suggestions.length > 0) ? meta.suggestions : (item.suggestions || []),
               product: meta.product || item.product,
               products: (meta.products && meta.products.length > 0) ? meta.products : (item.products || []),
@@ -704,6 +718,8 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
                   text: rtdbMsg.text || matchedPrev.text,
                   action: matchedPrev.action || rtdbMsg.action,
                   privateAttachment: rtdbMsg.privateAttachment || matchedPrev.privateAttachment,
+                  paymentRequest: rtdbMsg.paymentRequest || matchedPrev.paymentRequest,
+                  closedPaymentOrderId: rtdbMsg.closedPaymentOrderId || matchedPrev.closedPaymentOrderId,
                   product: matchedPrev.product || rtdbMsg.product,
                   products: (matchedPrev.products && matchedPrev.products.length > 0) ? matchedPrev.products : rtdbMsg.products,
                   categories: (matchedPrev.categories && matchedPrev.categories.length > 0) ? matchedPrev.categories : rtdbMsg.categories,
@@ -768,6 +784,21 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   }, [theme]);
 
   useEffect(() => {
+    const { orderId, sessionId, state } = session || {};
+    if (!orderId) return;
+
+    // Restore the active payment form when the customer reloads this chat.
+    try {
+      const saved = JSON.parse(localStorage.getItem(sessionStorageKey) || "null");
+      if (saved?.sessionId === sessionId) {
+        localStorage.setItem(sessionStorageKey, JSON.stringify({ ...saved, state, orderId }));
+      }
+    } catch {
+      // The current chat continues if browser storage is unavailable.
+    }
+  }, [session, sessionStorageKey]);
+
+  useEffect(() => {
     localStorage.setItem(
       "vendly-storefront-spoken-replies",
       String(speechEnabled),
@@ -802,6 +833,13 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
     const scrollList = (top) =>
       list.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
 
+    if (scrollToPaymentRef.current && paymentMessageRef.current) {
+      scrollToPaymentRef.current = false;
+      scrollList(list.scrollTop + paymentMessageRef.current.getBoundingClientRect().top -
+        list.getBoundingClientRect().top - 12);
+      return;
+    }
+
     // A reply carrying a product card, a comparison table or a cart runs
     // taller than the window. Stopping at its bottom left the customer at the
     // end of an answer they had not read; its top lets them read downwards.
@@ -817,7 +855,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
     // Their own message, or the typing indicator: the newest thing is short
     // and at the bottom, so that is where to be.
     scrollList(list.scrollHeight);
-  }, [messages, isSending]);
+  }, [messages, isSending, activeView, confirmedOrder]);
 
   useEffect(() => {
     function closeOnEscape(event) {
@@ -997,10 +1035,9 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
     return newSession;
   }
 
-  // A customer sending a bank slip or a photo of a damaged item. The image
-  // goes to Cloudinary; only its URL is kept on the message.
-  async function sendChatImage(file) {
-    if (!file) return;
+  // Reuse the private chat attachment upload for the bank transfer form.
+  async function sendChatImage(file, payment) {
+    if (!file || isSending) return false;
 
     setIsSending(true);
     setErrorMessage("");
@@ -1011,11 +1048,14 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         active.sessionId,
         active.sessionToken,
         url,
+        "",
+        payment,
       ));
       setMessages((current) => {
         const list = current || [];
         const customerImg = {
-          role: "customer", text: "", imageUrl: response.imageUrl, privateAttachment: response.privateAttachment,
+          role: "customer", text: response.caption || "",
+          imageUrl: response.imageUrl, privateAttachment: response.privateAttachment,
         };
         const assistantMsg = { role: "assistant", text: response.message };
 
@@ -1023,7 +1063,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         if (!updated.some((m) => m.role === "customer" && sameChatImage(m, customerImg))) {
           updated.push(customerImg);
         }
-        if (!updated.some((m) => m.role === "assistant" && m.text === response.message)) {
+        if (response.message && !updated.some((m) => m.role === "assistant" && m.text === response.message)) {
           updated.push(assistantMsg);
         }
 
@@ -1033,8 +1073,10 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         }
         return updated;
       });
+      return true;
     } catch (error) {
       setErrorMessage(error.message);
+      return false;
     } finally {
       setIsSending(false);
     }
@@ -1103,6 +1145,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
       setSession((current) => ({
         ...current,
         state: response.state,
+        orderId: response.order?.id || current?.orderId,
       }));
       // The backend decided which language this conversation is in, including
       // for romanised Sinhala the browser cannot detect. Follow it.
@@ -1396,6 +1439,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         },
       ));
       setConfirmedOrder(response.order);
+      setSession((current) => ({ ...current, state: "completed", orderId: response.order.id }));
       setIsCheckoutOpen(false);
       setIsCartOpen(false);
       setCart([]);
@@ -1459,6 +1503,8 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         action: message.metadata?.action,
         imageUrl: message.metadata?.imageUrl,
         privateAttachment: message.metadata?.privateAttachment,
+        paymentRequest: message.metadata?.paymentRequest,
+        closedPaymentOrderId: closedChatPaymentOrder(message.metadata),
       }));
 
       if (formatted.length > 0) {
@@ -1860,6 +1906,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             cart={cart}
             customer={customer}
             chatState={session?.state || "browsing"}
+            chatOrderId={session?.orderId}
             chatLanguage={chatLanguage}
             messages={messages}
             hasMoreMessages={hasMoreMessages}
@@ -1869,6 +1916,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             isSending={isSending}
             messagesEndRef={messagesEndRef}
             latestMessageRef={latestMessageRef}
+            paymentMessageRef={paymentMessageRef}
             onMessageTextChange={setMessageText}
             onSendMessage={sendMessage}
             isListening={isListening}
@@ -2012,6 +2060,24 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
           onClose={() => {
             setConfirmedOrder(null);
             setCustomer(EMPTY_CUSTOMER);
+            if (confirmedOrder.paymentRequest) {
+              // Show the instructions immediately, even before realtime chat syncs.
+              const { message, ...paymentRequest } = confirmedOrder.paymentRequest;
+              scrollToPaymentRef.current = true;
+              setMessages((current) => {
+                if (current.some((m) => m.paymentRequest?.orderId === paymentRequest.orderId)) return current;
+                const updated = [...current, {
+                  role: "assistant", text: message, paymentRequest, createdAt: new Date().toISOString(),
+                }];
+                if (session?.sessionId) {
+                  messagesCacheRef.current.set(session.sessionId, updated);
+                  saveMessagesToSession(session.sessionId, updated);
+                }
+                return updated;
+              });
+              changeView("chatbot");
+              return;
+            }
             window.location.reload();
           }}
         />
@@ -3263,11 +3329,78 @@ function ChatReviewCollection({
   );
 }
 
+function ChatPaymentForm({ paymentRequest, text, isSending, onSendImage }) {
+  const [file, setFile] = useState(null);
+  const [amount, setAmount] = useState("");
+  const [sent, setSent] = useState(false);
+  const submissionId = useRef(null);
+
+  async function submitPayment(event) {
+    event.preventDefault();
+    if (!file || !amount.trim() || isSending) return;
+
+    // Keep the submission ID through retries so one receipt creates one report.
+    submissionId.current ??= crypto.randomUUID().replaceAll("-", "");
+    const form = event.currentTarget;
+    if (await onSendImage(file, { orderId: paymentRequest.orderId, amount, submissionId: submissionId.current })) {
+      submissionId.current = null;
+      form.reset();
+      setFile(null);
+      setAmount("");
+      setSent(true);
+    }
+  }
+
+  return (
+    <form className="storefront-chat-confirmation storefront-chat-payment" onSubmit={submitPayment}>
+      <strong>{text.paymentReceipt} · {paymentRequest.orderNumber}</strong>
+      <label className="storefront-chat-payment__upload">
+        <Paperclip size={16} aria-hidden="true" />
+        <span>{file?.name || text.uploadPaymentReceipt}</span>
+        <input
+          type="file"
+          aria-label={text.uploadPaymentReceipt}
+          accept="image/*"
+          required
+          disabled={isSending}
+          onChange={(event) => {
+            setFile(event.target.files?.[0] || null);
+            setSent(false);
+          }}
+        />
+      </label>
+      <label>
+        {text.transferAmount}
+        <input
+          type="text"
+          inputMode="decimal"
+          value={amount}
+          placeholder="2,500.00"
+          required
+          maxLength={24}
+          disabled={isSending}
+          onChange={(event) => {
+            setAmount(event.target.value);
+            setSent(false);
+          }}
+        />
+      </label>
+      <div className="storefront-chat-confirmation__actions">
+        <button type="submit" disabled={isSending || !file || !amount.trim()}>
+          <Send size={15} aria-hidden="true" /> {text.sendPaymentReceipt}
+        </button>
+      </div>
+      {sent && <small role="status">{text.receiptSentForVerification}</small>}
+    </form>
+  );
+}
+
 function ChatbotView({
   business,
   cart,
   customer,
   chatState,
+  chatOrderId,
   chatLanguage,
   messages,
   hasMoreMessages,
@@ -3280,6 +3413,7 @@ function ChatbotView({
   voiceTranscript,
   messagesEndRef,
   latestMessageRef,
+  paymentMessageRef,
   onMessageTextChange,
   onSendMessage,
   onToggleListening,
@@ -3302,6 +3436,9 @@ function ChatbotView({
   const text = storefrontText(chatLanguage);
   const listRef = useRef(null);
   const [isAwayFromLatest, setIsAwayFromLatest] = useState(false);
+  const paymentMessage = chatState === "completed" && chatOrderId &&
+    !messages.some((message) => message.closedPaymentOrderId === chatOrderId) &&
+    messages.findLast((message) => message.paymentRequest?.orderId === chatOrderId);
 
   // Reading back through a long conversation, the way down is otherwise a lot
   // of scrolling - and new replies arrive while they read.
@@ -3347,7 +3484,9 @@ function ChatbotView({
           {messages.map((message, index) => (
             <div
               className={`storefront-chat-message storefront-chat-message--${message.role}`}
-              key={message.privateAttachment?.id || message.id || `${message.role}-${index}`}
+              key={message.paymentRequest
+                ? `payment-request:${message.paymentRequest.orderId}`
+                : message.privateAttachment?.id || message.id || `${message.role}-${index}`}
               ref={index === messages.length - 1 ? latestMessageRef : undefined}
             >
               <span className="storefront-chat-message__avatar">
@@ -3359,7 +3498,7 @@ function ChatbotView({
                   <UserRound size={18} />
                 )}
               </span>
-              <div className="storefront-chat-message__content">
+              <div className="storefront-chat-message__content" ref={message === paymentMessage ? paymentMessageRef : undefined}>
                 {message.privateAttachment ? attachmentScope && (
                   <PrivateChatAttachment
                     key={`${attachmentScope}:${message.privateAttachment.id}`}
@@ -3378,6 +3517,15 @@ function ChatbotView({
                   </a>
                 )}
                 {message.text && <MessageBody text={message.text} />}
+                {message === paymentMessage && (
+                  <ChatPaymentForm
+                    key={`${attachmentScope}:${chatOrderId}`}
+                    paymentRequest={message.paymentRequest}
+                    text={text}
+                    isSending={isSending}
+                    onSendImage={onSendImage}
+                  />
+                )}
 
                 {/* Only under the newest reply: older chips would stack up and
                     keep offering actions that no longer make sense. */}

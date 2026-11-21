@@ -220,11 +220,12 @@ def test_status_messages_reach_existing_realtime_history_without_changing_ai_mem
     assert not has_more and cursor is None
 
 
-@pytest.mark.parametrize("paid,balance,expected", [
-    (5000, 2000, "Payment received for order VD-000016: LKR 50.00."),
-    (0, 7000, "has been changed to cash on delivery"),
+@pytest.mark.parametrize("paid,balance,expected,form_closed", [
+    (5000, 2000, "Payment received for order VD-000016: LKR 50.00.", False),
+    (7000, 0, "Your order is paid in full", True),
+    (0, 7000, "has been changed to cash on delivery", True),
 ])
-def test_payment_messages_reach_rtdb_with_existing_wording(realtime_chat, paid, balance, expected):
+def test_payment_messages_reach_rtdb_with_existing_wording(realtime_chat, paid, balance, expected, form_closed):
     snapshot = make_session("order-16", ["order-16"])
     send_payment_recorded_chat_message(FakeDatabase([snapshot]), "biz", "order-16", {
         "orderNumber": "VD-000016",
@@ -232,7 +233,10 @@ def test_payment_messages_reach_rtdb_with_existing_wording(realtime_chat, paid, 
     rows, messages, activity = realtime_chat
     messages.push.assert_called_once()
     assert expected in rows["message-1"]["message"]
-    assert rows["message-1"]["metadata"] == {"automated": True, "action": "payment-recorded", "orderId": "order-16"}
+    assert rows["message-1"]["metadata"] == {
+        "automated": True, "action": "payment-recorded", "orderId": "order-16",
+        "paymentRequestClosed": form_closed,
+    }
     assert snapshot.reference.messages.written == []
 
 

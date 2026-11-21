@@ -37,7 +37,13 @@ from app.services.ai_service import (
 )
 from app.services.chat_event_service import notify_seller_attention
 from app.services.media_service import upload_chat_data_url
-from app.services.chat_payment_service import finish_chat_receipt, parse_chat_transfer_amount, stage_chat_receipt
+from app.services.chat_payment_service import (
+    chat_payment_report_reference,
+    chat_payment_report_summary,
+    finish_chat_receipt,
+    parse_chat_transfer_amount,
+    stage_chat_receipt,
+)
 from app.services.courier_service import (
     district_display_name,
     district_first_kg_price,
@@ -48,6 +54,7 @@ from app.services.courier_service import (
 )
 from app.services.operations_service import sync_ai_failure_notification
 from app.services.order_service import (
+    can_report_chat_transfer,
     add_items_to_order,
     create_order,
     order_accepts_more_items,
@@ -1021,7 +1028,7 @@ def catalog_business_name(database, business_id):
     return (snapshot.to_dict() or {}).get("name") or "the seller"
 
 
-def bank_details_message(bank, business_name):
+def bank_details_message(bank, business_name="", *, confirmed=False):
     """Lay out the seller's account so a customer can actually transfer to it."""
     lines = [
         line
@@ -1036,6 +1043,9 @@ def bank_details_message(bank, business_name):
 
     if not lines:
         return ""
+
+    if confirmed:
+        return "\n".join(filter(None, [*lines, bank.get("instructions")]))
 
     parts = [
         f"You can pay {business_name} by bank transfer.",
@@ -2673,6 +2683,7 @@ def create_public_chat_session(database, payload, customer_uid=None, *, share_cu
         products = get_public_store(database, business["shortCode"])["products"] if cart else []
         response.update({
             "sharedConversation": True, "state": saved_session.get("state", "browsing"),
+            "orderId": saved_session.get("orderId"),
             "cart": cart, "customerDraft": saved_session.get("customerDraft", {}),
             "cartSummary": summarize_chat_cart(cart, products),
         })
@@ -3157,6 +3168,8 @@ def answer_public_message(database, session_id, provided_token, payload):
             if any(localized_message.count(marker) != response_message.count(marker) for marker in private_values):
                 localized_message = response_message
             localized_message = markers.sub(lambda match: private_values[match.group()], localized_message)
+            if "VENDLY_PRIVATE_NEWLINE" in private_values:
+                localized_message = "\n".join(line.strip() for line in localized_message.split("\n"))
         suggestions_list = chat_suggestions(
             action,
             state,
@@ -3741,16 +3754,16 @@ def answer_public_message(database, session_id, provided_token, payload):
 
         if quote:
             totals_text = (
-                f"Items: LKR {subtotal_minor / 100:,.2f}. Delivery to "
+                f"Items: LKR {subtotal_minor / 100:,.2f}\nDelivery to "
                 f"VENDLY_PRIVATE_DISTRICT ({quote['weightGrams'] / 1000:,.2f} kg) by "
-                f"{quote['courierName']}: LKR {quote['deliveryFeeMinor'] / 100:,.2f}. "
+                f"{quote['courierName']}: LKR {quote['deliveryFeeMinor'] / 100:,.2f}\n"
                 f"Total: LKR "
-                f"{(subtotal_minor + quote['deliveryFeeMinor']) / 100:,.2f}. "
+                f"{(subtotal_minor + quote['deliveryFeeMinor']) / 100:,.2f}"
             )
         else:
             totals_text = (
-                f"Items: LKR {subtotal_minor / 100:,.2f}. The delivery fee will "
-                "be confirmed by the seller. "
+                f"Items: LKR {subtotal_minor / 100:,.2f}\n"
+                "The delivery fee will be confirmed by the seller."
             )
 
         contact = f"{customer_draft['name']}, {customer_draft['phoneNumber']}"
@@ -3764,14 +3777,16 @@ def answer_public_message(database, session_id, provided_token, payload):
             private_values["VENDLY_PRIVATE_DISTRICT"] = quote["district"]
         if customer_draft.get("deliveryNote"):
             private_values["VENDLY_PRIVATE_NOTE"] = customer_draft["deliveryNote"]
+        # Preserve section breaks when the surrounding text is translated.
         response_message = (
-            f"Please confirm your order: {item_text}. Customer: "
-            "VENDLY_PRIVATE_CONTACT. Delivery: VENDLY_PRIVATE_ADDRESS. "
-            + ("Note: VENDLY_PRIVATE_NOTE. " if customer_draft.get("deliveryNote") else "")
-            + totals_text
-            + payment_summary_text(customer_draft.get("paymentChoice", "cod"))
-            + "Reply 'confirm order' to submit, or 'change order' to edit the details."
-        )
+            f"Please confirm your order\n\n{item_text}\n\n"
+            "Customer: VENDLY_PRIVATE_CONTACT\nDelivery address: VENDLY_PRIVATE_ADDRESS\n"
+            + ("Note: VENDLY_PRIVATE_NOTE\n" if customer_draft.get("deliveryNote") else "")
+            + "\n" + totals_text + "\n"
+            + payment_summary_text(customer_draft.get("paymentChoice", "cod")).strip()
+            + "\n\nReply 'confirm order' to submit, or 'change order' to edit the details."
+        ).replace("\n", " VENDLY_PRIVATE_NEWLINE ")
+        private_values["VENDLY_PRIVATE_NEWLINE"] = "\n"
         return respond(
             response_message,
             "confirm-order",
@@ -5886,6 +5901,50 @@ def answer_public_message(database, session_id, provided_token, payload):
     )
 
 
+def _submit_chat_payment(database, reference, session, data_url, payment):
+    # A payment form must match the order attached to the authorized session.
+    order_id = session.get("orderId")
+    if (not isinstance(payment, dict) or not order_id or payment.get("orderId") != order_id
+            or session.get("state") != "completed"):
+        raise ApiError("payment_order_changed", "This order is no longer active in the chat.", 409)
+    report_id = payment.get("submissionId")
+    if not isinstance(report_id, str) or not re.fullmatch(r"[0-9a-f]{32}", report_id):
+        raise ApiError("validation_error", "Invalid receipt submission ID.", 422)
+    try:
+        amount_minor = parse_chat_transfer_amount(payment.get("amount"))
+    except ValueError as error:
+        raise ApiError("validation_error", str(error), 422) from error
+
+    report_reference = chat_payment_report_reference(reference, report_id)
+    report = report_reference.get().to_dict()
+    if not report:
+        # Keep receipt uploads private and use the same verification queue as chat receipts.
+        if (session.get("paymentReceiptDraft") or {}).get("orderId") == order_id:
+            raise ApiError("receipt_amount_pending", "Enter the amount for the previous receipt or type 'skip' first.", 409)
+        order = database.collection("businesses").document(session["businessId"]).collection("orders").document(order_id)
+        if not can_report_chat_transfer(order.get().to_dict() or {}):
+            raise ApiError("payment_order_changed", "This order is no longer accepting bank transfer receipts.", 409)
+        asset = upload_chat_data_url(data_url, session["businessId"], reference.id, review_photo=False)
+        report = stage_chat_receipt(
+            database, reference, session["businessId"], order_id, asset,
+            report_reference=report_reference, amount_minor=amount_minor,
+        )
+    if not report or report["orderId"] != order_id:
+        raise ApiError("payment_order_changed", "This order is no longer accepting bank transfer receipts.", 409)
+
+    attachment = {"privateAttachment": report["receipt"]}
+    caption = translate_chat_message("Sent a bank transfer receipt.", session.get("language", "en"))
+    if not report.get("publishedToChat"):
+        # Retrying after a chat-write failure reuses the stored receipt and amount.
+        save_chat_message(
+            reference, "customer", caption,
+            {**attachment, "kind": "image", "paymentReport": chat_payment_report_summary(report_id, report)},
+        )
+        report_reference.update({"publishedToChat": True})
+        notify_seller_attention(database, reference, session["businessId"], caption)
+    return {**attachment, "caption": caption}
+
+
 def attach_public_chat_image(database, session_id, provided_token, payload):
     """Store one customer-sent image, such as a bank transfer slip.
 
@@ -5902,6 +5961,9 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
 
     if not data_url:
         raise ApiError("validation_error", "An image is required.", 422)
+
+    if "payment" in payload:
+        return _submit_chat_payment(database, session_snapshot.reference, session, data_url, payload["payment"])
 
     try:
         caption = optional_text(payload.get("caption"), 300)
@@ -6147,30 +6209,26 @@ def create_public_chat_order(database, session_id, provided_token, payload):
         # Also written into the conversation. The confirmation page is closed
         # once; the chat is where the customer goes back to find the account
         # number when they are actually at their banking app.
-        details = bank_details_message(
-            bank_details,
-            catalog_business_name(database, session["businessId"]),
-        )
-
-        if details:
+        if bank_details.get("accountNumber"):
+            details = bank_details_message(bank_details, confirmed=True)
             balance_line = (
-                f" Please transfer LKR {order.get('totalAmountMinor', 0) / 100:,.2f} "
-                f"for order {order.get('orderNumber', '')}, then send me a photo "
-                "of the receipt here. I will then ask for the amount you sent."
+                f"Please transfer LKR {order.get('totalAmountMinor', 0) / 100:,.2f} "
+                f"for order {order.get('orderNumber', '')}."
                 if order_payload.get("paymentMethod") != "deposit"
-                else f" Please transfer the part you agreed for order "
-                f"{order.get('orderNumber', '')}, then send me a photo of the "
-                "receipt here. I will then ask for the amount you sent. "
+                else f"Please transfer the agreed amount for order {order.get('orderNumber', '')}. "
                 "The courier collects the balance on delivery."
             )
+            message = translate_chat_message(
+                f"{balance_line}\n\n{details}\n\n"
+                "After paying, upload a photo of your receipt and enter the amount you transferred. "
+                "The seller will verify the payment.",
+                session.get("language", "en"),
+            )
+            payment_request = {"orderId": order["id"], "orderNumber": order.get("orderNumber", "")}
+            confirmation["paymentRequest"] = {**payment_request, "message": message}
             save_chat_message(
-                session_snapshot.reference,
-                "assistant",
-                translate_chat_message(
-                    details + balance_line,
-                    session.get("language", "en"),
-                ),
-                {"action": "show-bank-details", "orderId": order["id"]},
+                session_snapshot.reference, "assistant", message,
+                {"action": "show-bank-details", "orderId": order["id"], "paymentRequest": payment_request},
             )
 
     return confirmation

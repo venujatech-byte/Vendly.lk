@@ -192,7 +192,11 @@ def send_payment_recorded_chat_message(
         business_id,
         order_id,
         message,
-        {"action": "payment-recorded", "orderId": order_id},
+        {
+            "action": "payment-recorded", "orderId": order_id,
+            # A fully paid order or one switched to cash no longer accepts receipts.
+            "paymentRequestClosed": not paid_amount_minor or not balance_minor,
+        },
     )
 
 

@@ -421,6 +421,10 @@ def test_a_full_order_reaches_confirmation_with_a_real_total(chat, monkeypatch):
     assert "9,000.00" in reply["message"]
     assert "450.00" in reply["message"]
     assert "9,450.00" in reply["message"]
+    labels = ("Customer:", "Delivery address:", "Items:", "Delivery to ", "Total:", "Payment:")
+    summary_lines = [line.strip() for line in reply["message"].splitlines() if ":" in line]
+    assert len(summary_lines) == len(labels)
+    assert all(line.startswith(label) for line, label in zip(summary_lines, labels))
 
 
 @pytest.mark.parametrize("translation_keeps_markers", [True, False])
@@ -466,6 +470,7 @@ def test_checkout_details_stay_out_of_ai_requests_and_history(chat, monkeypatch,
         assert detail in summary["message"]
         assert any(message["message"] == detail for message in saved_messages)
     assert "VENDLY_PRIVATE_" not in summary["message"]
+    assert "\n\n" in summary["message"]
 
     # A later normal provider call can still use shopping context.
     chat.session["recentTurns"].append({"role": "customer", "text": "Unmarked mixed-version reply"})
