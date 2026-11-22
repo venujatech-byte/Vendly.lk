@@ -58,7 +58,9 @@ import {
   sendPublicChatMessage,
   submitPublicReview,
 } from "../services/publicService";
+import ChatPaymentForm from "../components/ChatPaymentForm";
 import OrderReceipt from "../components/OrderReceipt";
+import { compressUploadImage } from "../utils/compressUploadImage";
 import PrivateChatAttachment from "../components/PrivateChatAttachment";
 import CustomerAccountModal from "../components/CustomerAccountModal";
 import StorefrontInstructionsModal from "../components/StorefrontInstructionsModal";
@@ -170,48 +172,6 @@ function productMediaUrls(product) {
   ];
 
   return [...new Set(media.map(publicMediaUrl).filter(Boolean))];
-}
-
-function loadImageFile(file) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    const objectUrl = URL.createObjectURL(file);
-    image.onload = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve(image);
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error("The selected review image could not be opened."));
-    };
-    image.src = objectUrl;
-  });
-}
-
-async function compressUploadImage(file) {
-  if (!file.type.startsWith("image/")) {
-    throw new Error("Attachments must be image files.");
-  }
-
-  const image = await loadImageFile(file);
-  const maximumSide = 1100;
-  const scale = Math.min(1, maximumSide / Math.max(image.width, image.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(image.width * scale));
-  canvas.height = Math.max(1, Math.round(image.height * scale));
-  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-
-  let quality = 0.78;
-  let dataUrl = canvas.toDataURL("image/jpeg", quality);
-  // Four images must still fit inside Firestore's 1 MiB document limit.
-  while (dataUrl.length > 170_000 && quality > 0.38) {
-    quality -= 0.08;
-    dataUrl = canvas.toDataURL("image/jpeg", quality);
-  }
-  if (dataUrl.length > 220_000) {
-    throw new Error("This image is too large. Please choose a smaller image.");
-  }
-  return { type: "image", url: dataUrl };
 }
 
 function getInitialView() {
@@ -3326,72 +3286,6 @@ function ChatReviewCollection({
         <button type="button" onClick={onAskProduct}>Ask about this product</button>
       </footer>
     </section>
-  );
-}
-
-function ChatPaymentForm({ paymentRequest, text, isSending, onSendImage }) {
-  const [file, setFile] = useState(null);
-  const [amount, setAmount] = useState("");
-  const [sent, setSent] = useState(false);
-  const submissionId = useRef(null);
-
-  async function submitPayment(event) {
-    event.preventDefault();
-    if (!file || !amount.trim() || isSending) return;
-
-    // Keep the submission ID through retries so one receipt creates one report.
-    submissionId.current ??= crypto.randomUUID().replaceAll("-", "");
-    const form = event.currentTarget;
-    if (await onSendImage(file, { orderId: paymentRequest.orderId, amount, submissionId: submissionId.current })) {
-      submissionId.current = null;
-      form.reset();
-      setFile(null);
-      setAmount("");
-      setSent(true);
-    }
-  }
-
-  return (
-    <form className="storefront-chat-confirmation storefront-chat-payment" onSubmit={submitPayment}>
-      <strong>{text.paymentReceipt} · {paymentRequest.orderNumber}</strong>
-      <label className="storefront-chat-payment__upload">
-        <Paperclip size={16} aria-hidden="true" />
-        <span>{file?.name || text.uploadPaymentReceipt}</span>
-        <input
-          type="file"
-          aria-label={text.uploadPaymentReceipt}
-          accept="image/*"
-          required
-          disabled={isSending}
-          onChange={(event) => {
-            setFile(event.target.files?.[0] || null);
-            setSent(false);
-          }}
-        />
-      </label>
-      <label>
-        {text.transferAmount}
-        <input
-          type="text"
-          inputMode="decimal"
-          value={amount}
-          placeholder="2,500.00"
-          required
-          maxLength={24}
-          disabled={isSending}
-          onChange={(event) => {
-            setAmount(event.target.value);
-            setSent(false);
-          }}
-        />
-      </label>
-      <div className="storefront-chat-confirmation__actions">
-        <button type="submit" disabled={isSending || !file || !amount.trim()}>
-          <Send size={15} aria-hidden="true" /> {text.sendPaymentReceipt}
-        </button>
-      </div>
-      {sent && <small role="status">{text.receiptSentForVerification}</small>}
-    </form>
   );
 }
 

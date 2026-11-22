@@ -130,3 +130,14 @@ export function resumePublicChatSession(sessionId) {
 }
 
 
+
+// The private WhatsApp payment link has its own token and never signs the customer into a chat.
+export function requestWhatsAppPayment(token, receipt, signal) {
+  return apiRequest("/public/whatsapp/payment", {
+    method: receipt ? "POST" : "GET",
+    headers: { "X-Chat-Session-Token": token },
+    body: receipt,
+    signal,
+    requiresAuthentication: false,
+  });
+}

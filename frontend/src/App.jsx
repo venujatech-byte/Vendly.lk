@@ -2,7 +2,7 @@
 import ProtectedRoute from "./components/ProtectedRoute.jsx";
 import LoginPage from "./pages/LoginPage.jsx";
 import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { matchPath, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import vendlyLogo from "./assets/react.png";
 
 // Shared layout components and the individual dashboard pages.
@@ -23,6 +23,7 @@ const OrdersPage = lazy(() => import("./pages/OrdersPage.jsx"));
 const OverviewPage = lazy(() => import("./pages/OverviewPage.jsx"));
 const BusinessSetupPage = lazy(() => import("./pages/BusinessSetupPage.jsx"));
 const CustomerAuthGate = lazy(() => import("./pages/CustomerAuthGate.jsx"));
+const WhatsAppPaymentPage = lazy(() => import("./pages/WhatsAppPaymentPage.jsx"));
 const JoinInvitePage = lazy(() => import("./pages/JoinInvitePage.jsx"));
 const PlatformAdminPage = lazy(() => import("./pages/PlatformAdminPage.jsx"));
 
@@ -199,6 +200,7 @@ function App() {
     location.pathname.startsWith("/s/") ||
     location.pathname.startsWith("/p/");
   const isPlatformAdminRoute = location.pathname.startsWith("/admin");
+  const isWhatsAppPaymentRoute = matchPath("/s/:storeCode/payment", location.pathname);
   const startupError =
     authenticationError ||
     (
@@ -209,7 +211,7 @@ function App() {
       accountError
     );
 
-  if (isAuthLoading) {
+  if (isAuthLoading && !isWhatsAppPaymentRoute) {
     return (
       <AppLoadingScreen
         message={
@@ -221,7 +223,7 @@ function App() {
     );
   }
 
-  if (startupError) {
+  if (startupError && !isWhatsAppPaymentRoute) {
     return (
       <AppLoadingScreen
         errorMessage={
@@ -263,6 +265,9 @@ function App() {
       path="/s/:storeCode"
       element={<CustomerAuthGate linkType="store" />}
     />
+
+    {/* The private payment link carries its own authorization. */}
+    <Route path="/s/:storeCode/payment" element={<WhatsAppPaymentPage key={location.hash} />} />
 
     <Route
       path="/stores/:storeCode"

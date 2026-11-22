@@ -32,6 +32,7 @@ import { SRI_LANKA_DISTRICTS } from "../data/districts";
 import { updatePublicContact } from "../services/businessService";
 import ModalShell from "./ModalShell";
 import StaffSettings from "./StaffSettings";
+import WhatsAppSettings from "./WhatsAppSettings";
 
 import "./SettingsModal.css";
 
@@ -41,6 +42,12 @@ const sections = [
     label: "General",
     icon: Settings,
     description: "Manage your business workspace, storefront contact details and policies.",
+  },
+  {
+    id: "whatsapp",
+    label: "WhatsApp",
+    icon: MessageCircleQuestion,
+    description: "Connect your store’s WhatsApp Business number to Vendly.",
   },
   {
     id: "staff",
@@ -983,7 +990,7 @@ Opening hours: Monday to Saturday, 9am to 6pm.`}
     >
       <div className="settings-modal">
         <nav className="settings-modal__navigation" aria-label="Settings sections">
-          {sections.map((section) => {
+          {sections.filter((section) => section.id !== "whatsapp" || membership?.role === "owner").map((section) => {
             const Icon = section.icon;
             const isActive = activeSection === section.id;
             return (
@@ -1008,6 +1015,9 @@ Opening hours: Monday to Saturday, 9am to 6pm.`}
             </div>
           </header>
           {activeSection === "general" && renderGeneral()}
+          {activeSection === "whatsapp" && membership?.role === "owner" && business?.id && (
+            <WhatsAppSettings key={business.id} businessId={business.id} />
+          )}
           {activeSection === "staff" && <StaffSettings businessId={business?.id} currentRole={membership?.role} />}
           {activeSection === "plan" && renderPlan()}
           {activeSection === "billing" && renderBilling()}

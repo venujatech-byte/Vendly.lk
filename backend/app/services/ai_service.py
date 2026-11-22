@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timezone
 
 import httpx
-from flask import current_app
+from flask import current_app, g, has_request_context
 
 
 # What each provider needs to be talked to correctly. Selecting one with
@@ -589,6 +589,9 @@ def request_ai_text(prompt, max_tokens=1200, task="answer", history=None):
     catalogue, so they go to `AI_FAST_MODEL` when one is set. Classification is
     the bulk of the traffic, so this is most of the token bill.
     """
+    # Keep WhatsApp pilot conversations out of external AI providers.
+    if has_request_context() and getattr(g, "whatsapp_pilot", False):
+        return None
     settings = current_app.config
     resolved = provider_credentials(settings, task=task)
     provider = resolved["provider"]

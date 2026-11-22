@@ -2578,7 +2578,7 @@ def _shared_customer_chat(database, business_id, customer_uid, new_reference, ne
     return save(database.transaction())
 
 
-def create_public_chat_session(database, payload, customer_uid=None, *, share_customer_chat=False):
+def create_public_chat_session(database, payload, customer_uid=None, *, share_customer_chat=False, whatsapp_token=None):
     store_code = payload.get("storeCode")
     product_code = payload.get("productCode")
 
@@ -2612,7 +2612,7 @@ def create_public_chat_session(database, payload, customer_uid=None, *, share_cu
     )
 
     session_reference = database.collection("publicChatSessions").document()
-    session_token = secrets.token_urlsafe(32)
+    session_token = whatsapp_token or secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     new_session = {
         "businessId": business["id"],
@@ -2634,6 +2634,8 @@ def create_public_chat_session(database, payload, customer_uid=None, *, share_cu
         "updatedAt": now,
         "expiresAt": now + timedelta(hours=24),
     }
+    if whatsapp_token:
+        new_session["channel"] = "whatsapp"
     if customer_uid and share_customer_chat:
         session_reference, saved_session = _shared_customer_chat(
             database, business["id"], customer_uid, session_reference, new_session,
@@ -3734,6 +3736,12 @@ def answer_public_message(database, session_id, provided_token, payload):
                 next_state="choosing-payment",
             )
 
+        if session.get("channel") == "whatsapp" and chosen != "cod":
+            business = database.collection("businesses").document(session["businessId"]).get().to_dict() or {}
+            if not (business.get("bankDetails") or {}).get("accountNumber"):
+                return respond("This store currently accepts cash on delivery. Reply 'cash on delivery' to continue.",
+                               "choose-payment", next_state="choosing-payment")
+
         customer_draft["paymentChoice"] = chosen
 
         item_text = ", ".join(
@@ -4173,7 +4181,14 @@ def answer_public_message(database, session_id, provided_token, payload):
             database.collection("businesses").document(session["businessId"]).get()
         )
         bank = (business_document.to_dict() or {}).get("bankDetails") or {}
-        details = bank_details_message(bank, catalog["business"].get("name", "the seller"))
+        # Account details and receipt uploads belong on the private Vendly page.
+        if session.get("channel") == "whatsapp" and bank.get("accountNumber"):
+            return respond("Choose bank transfer at checkout. Vendly will then send your private payment link.",
+                           "show-bank-details", next_state=current_state)
+        details = (
+            "" if session.get("channel") == "whatsapp"
+            else bank_details_message(bank, catalog["business"].get("name", "the seller"))
+        )
 
         if details:
             # Remember the choice so the order records it and the seller knows
@@ -5901,12 +5916,14 @@ def answer_public_message(database, session_id, provided_token, payload):
     )
 
 
-def _submit_chat_payment(database, reference, session, data_url, payment):
+def submit_chat_payment(database, reference, session, data_url, payment):
     # A payment form must match the order attached to the authorized session.
     order_id = session.get("orderId")
     if (not isinstance(payment, dict) or not order_id or payment.get("orderId") != order_id
             or session.get("state") != "completed"):
         raise ApiError("payment_order_changed", "This order is no longer active in the chat.", 409)
+    if not data_url:
+        raise ApiError("validation_error", "An image is required.", 422)
     report_id = payment.get("submissionId")
     if not isinstance(report_id, str) or not re.fullmatch(r"[0-9a-f]{32}", report_id):
         raise ApiError("validation_error", "Invalid receipt submission ID.", 422)
@@ -5963,7 +5980,7 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
         raise ApiError("validation_error", "An image is required.", 422)
 
     if "payment" in payload:
-        return _submit_chat_payment(database, session_snapshot.reference, session, data_url, payload["payment"])
+        return submit_chat_payment(database, session_snapshot.reference, session, data_url, payload["payment"])
 
     try:
         caption = optional_text(payload.get("caption"), 300)

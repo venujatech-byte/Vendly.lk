@@ -11,6 +11,7 @@ services. The ordering under test is the production code.
 """
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -926,6 +927,25 @@ def test_a_seller_with_no_bank_details_says_cash_on_delivery_only(chat):
     # Never send a half-empty account block.
     assert "cash on delivery only" in reply["message"]
     assert chat.session["customerDraft"].get("paymentMethod") is None
+
+
+def test_whatsapp_checkout_keeps_bank_details_in_vendly(chat, monkeypatch):
+    chat.session["channel"] = "whatsapp"
+    chat.bank = BANK
+    reply = chat.say("can I do a bank transfer?")
+    assert "private payment link" in reply["message"]
+    assert BANK["accountNumber"] not in reply["message"]
+    assert not chat.session["customerDraft"].get("paymentMethod")
+
+    create = Mock(return_value={"id": "o1", "orderNumber": "VD-TEST", "subtotalMinor": 900000,
+                                "deliveryFeeMinor": 45000, "totalAmountMinor": 945000})
+    monkeypatch.setattr(public_chat_service, "create_public_chat_order", create)
+    for line in ["I want to order GM2 Pro Earbuds", "2", "that's all", "Test Customer", "0771234567",
+                 "skip", "1 Example Road", "Colombo", "Nugegoda", "skip", "half bank transfer",
+                 "confirm order"]:
+        chat.say(line)
+    assert chat.state == "completed"
+    assert create.call_args.args[3]["paymentMethod"] == "deposit"
 
 
 def test_the_recorded_payment_method_reaches_the_order(chat, monkeypatch):

@@ -1,0 +1,50 @@
+/* Keep the payment instructions and upload in one column on mobile. */
+.whatsapp-payment__body {
+  display: grid;
+  gap: 14px;
+  width: min(100% - 32px, 500px);
+  margin: 0 auto;
+  padding: 28px 0;
+}
+
+.whatsapp-payment__body h1 {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.whatsapp-payment__logo {
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--sf-navy);
+}
+
+.whatsapp-payment__body p {
+  margin: 0;
+}
+
+.whatsapp-payment__body [role="alert"] {
+  color: var(--sf-danger);
+}
+
+.whatsapp-payment__bank dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.whatsapp-payment__bank {
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.whatsapp-payment__bank dl div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 8px;
+}
+
+.whatsapp-payment__bank dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}

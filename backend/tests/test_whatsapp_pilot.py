@@ -1,0 +1,253 @@
+"""Verify the WhatsApp pilot without contacting Meta, Firebase, Cloudinary or AI."""
+
+import hashlib
+import hmac
+import json
+from datetime import datetime, timezone
+from unittest.mock import Mock
+
+import httpx
+import pytest
+
+from app import create_app
+from app.services import ai_service, public_chat_service, whatsapp_service
+from firestore_memory import MemoryFirestore
+
+
+WEBHOOK = "/api/v1/webhooks/whatsapp"
+PAYMENT = "/api/v1/public/whatsapp/payment"
+SETTINGS = {
+    "STORE_CODE": "pilot-store", "PHONE_NUMBER_ID": "12345678", "GRAPH_VERSION": "v27.0",
+    "APP_SECRET": "synthetic-app-secret", "VERIFY_TOKEN": "synthetic-verification",
+    "ACCESS_TOKEN": "synthetic-access-token",
+}
+MESSAGE = "wamid.test-message"
+
+
+@pytest.fixture
+def pilot(monkeypatch):
+    store = MemoryFirestore()
+    store.put("shortLinks/pilot-store", {"businessId": "pilot", "status": "active", "type": "store"})
+    store.put("businesses/pilot", {"bankDetails": {"accountNumber": "00000001", "accountName": "Test seller"}})
+    monkeypatch.setattr("app.initialize_firebase", Mock())
+    monkeypatch.setattr("app.api.whatsapp.get_firestore_client", lambda: store.client)
+    monkeypatch.setattr(public_chat_service, "get_rtdb_reference", lambda _: None)
+    monkeypatch.setattr(public_chat_service, "notify_seller_attention", Mock())
+    monkeypatch.setattr(public_chat_service.realtime_access_service, "sync_chat_access", Mock())
+    monkeypatch.setattr(public_chat_service, "get_public_store", lambda *_: {
+        "business": {"id": "pilot", "name": "Test seller"},
+    })
+    sent = Mock(return_value=httpx.Response(200, request=httpx.Request("POST", "https://example.test")))
+    monkeypatch.setattr(whatsapp_service.httpx, "post", sent)
+    application = create_app({
+        "TESTING": True, "WHATSAPP_PILOT": SETTINGS, "FRONTEND_PUBLIC_URL": "https://shop.example.test",
+    })
+    return application, store, sent
+
+
+def webhook(client, *, message_id=MESSAGE, phone_id=SETTINGS["PHONE_NUMBER_ID"], sender="94710000000",
+            text="Hi", signature=None, timestamp=None, path=WEBHOOK, app_secret=SETTINGS["APP_SECRET"]):
+    # Match the signed raw payload Meta posts to the webhook.
+    message = {"from": sender, "id": message_id, "type": "text", "text": {"body": text},
+               "timestamp": timestamp or str(int(datetime.now(timezone.utc).timestamp()))}
+    data = json.dumps({"object": "whatsapp_business_account", "entry": [{"changes": [
+        {"field": "messages", "value": {"metadata": {"phone_number_id": phone_id}, "messages": [message]}},
+    ]}]}).encode()
+    signature = signature or "sha256=" + hmac.new(app_secret.encode(), data, hashlib.sha256).hexdigest()
+    return client.post(path, data=data, content_type="application/json", headers={"X-Hub-Signature-256": signature})
+
+
+def test_callback_verification_and_pilot_scope(pilot, monkeypatch):
+    application, store, sent = pilot
+    client = application.test_client()
+    params = {"hub.mode": "subscribe", "hub.verify_token": SETTINGS["VERIFY_TOKEN"], "hub.challenge": "12345"}
+    assert client.get(WEBHOOK, query_string=params).data == b"12345"
+    assert client.get(WEBHOOK, query_string={**params, "hub.verify_token": "wrong"}).status_code == 403
+    assert webhook(client, signature="sha256=invalid").status_code == 403
+    assert webhook(client, phone_id="87654321").status_code == 200
+    assert webhook(client, timestamp="1000").status_code == 200
+    sent.assert_not_called()
+    assert len(store.documents) == 2
+    monkeypatch.setitem(application.config, "WHATSAPP_PILOT", {})
+    assert client.get(WEBHOOK, query_string=params).status_code == 404
+
+
+def test_delivery_retry_can_reuse_reply_without_rerunning_order_turn(pilot, monkeypatch):
+    application, store, sent = pilot
+    client = application.test_client()
+    answer = Mock(return_value={"message": "Your order is placed."})
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    sent.side_effect = [httpx.ReadTimeout("offline"), sent.return_value]
+    assert webhook(client).status_code == 503
+    assert webhook(client).status_code == 200
+    assert webhook(client).status_code == 200
+    answer.assert_called_once()
+    assert sent.call_count == 2
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "Your order is placed."
+    assert len([path for path in store.documents if path.startswith("publicChatSessions/")]) == 1
+
+
+def test_verified_sender_gets_their_own_chat_and_support_link(pilot, monkeypatch):
+    application, _, sent = pilot
+    client = application.test_client()
+    external_ai = Mock(side_effect=AssertionError("WhatsApp must not send data to AI"))
+    monkeypatch.setattr(ai_service, "provider_credentials", external_ai)
+
+    def reply(_database, session_id, _token, _payload):
+        assert ai_service.request_ai_text("synthetic") is None
+        return {"message": "Products available", "products": [{"name": "Test Mug"}]}
+
+    answer = Mock(side_effect=reply)
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    assert webhook(client).status_code == 200
+    assert "Test Mug" in sent.call_args.kwargs["json"]["text"]["body"]
+    assert webhook(client, message_id="second").status_code == 200
+    assert webhook(client, message_id="another", sender="94720000000").status_code == 200
+    first, second, other = (call.args[1] for call in answer.call_args_list)
+    assert first == second
+    assert other != first
+    assert webhook(client, message_id="help", text="seller").status_code == 200
+    assert sent.call_args.kwargs["json"]["text"]["body"].endswith("/s/pilot-store#contact")
+
+
+def test_payment_link_is_scoped_and_receipt_stays_pending_for_the_seller(pilot, monkeypatch):
+    application, store, sent = pilot
+    client = application.test_client()
+    order_path = "businesses/pilot/orders/order-1"
+    order = {"orderNumber": "VD-TEST", "paymentMethod": "deposit", "totalAmountMinor": 500000,
+             "paidAmountMinor": 0, "balanceAmountMinor": 500000, "fulfilmentStatus": "needs-confirmation"}
+    store.put(order_path, order)
+
+    def answer(_database, session_id, _token, _payload):
+        store.client.document(f"publicChatSessions/{session_id}").update({"state": "completed", "orderId": "order-1"})
+        return {"message": "Order VD-TEST was placed.", "order": {
+            "id": "order-1", "paymentRequest": {"message": "Private bank account 00000001"},
+        }}
+
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    assert webhook(client, text="confirm order").status_code == 200
+    message = sent.call_args.kwargs["json"]["text"]["body"]
+    assert "00000001" not in message
+    token = message.split("/s/pilot-store/payment#", 1)[1]
+    headers = {"X-Chat-Session-Token": token}
+    assert client.get(PAYMENT).status_code == 404
+    assert client.get(PAYMENT, headers={"X-Chat-Session-Token": token + "x"}).status_code == 404
+    page = client.get(PAYMENT, headers=headers)
+    assert page.status_code == 200
+    assert page.headers["Cache-Control"] == "no-store"
+    assert page.json["bankDetails"]["accountNumber"] == "00000001"
+    assert set(page.json) == {"orderId", "orderNumber", "language", "paymentMethod", "balanceAmountMinor", "bankDetails"}
+    session_path, = [name for name in store.documents if name.startswith("publicChatSessions/")]
+    session = store.documents[session_path]
+    upload = Mock(return_value={"id": "a" * 32, "format": "jpg"})
+    monkeypatch.setattr(public_chat_service, "upload_chat_data_url", upload)
+    payload = {"image": "synthetic", "amount": "2,500.00", "orderId": "attempted-other-order", "submissionId": "b" * 32}
+    assert client.post(PAYMENT, headers=headers, json=payload).json == {"submitted": True}
+    assert upload.call_args.kwargs["review_photo"] is False
+    assert store.documents[order_path]["paidAmountMinor"] == 0
+    report = store.documents[f"{session_path}/paymentReports/{'b' * 32}"]
+    assert report["orderId"] == "order-1"
+    assert report["reportedAmountMinor"] == 250000
+
+    # The link can be renewed by its sender while that order is current.
+    assert webhook(client, message_id="renewal", text="payment link").status_code == 200
+    assert "/s/pilot-store/payment#" in sent.call_args.kwargs["json"]["text"]["body"]
+    store.put(session_path, {**session, "orderId": "order-2"})
+    assert client.get(PAYMENT, headers=headers).status_code == 404
+    assert client.post(PAYMENT, headers=headers, json=payload).status_code == 404
+    assert upload.call_count == 1
+
+
+def test_owner_can_connect_own_store_with_encrypted_secrets(pilot, monkeypatch):
+    from cryptography.fernet import Fernet
+    from app.services import whatsapp_connection_service as connections
+
+    application, store, sent = pilot
+    application.config.update(
+        BACKEND_PUBLIC_URL="https://api.example.test",
+        WHATSAPP_CREDENTIAL_KEY=Fernet.generate_key().decode(),
+    )
+    for business_id in ("first", "second"):
+        store.put(f"businesses/{business_id}", {"shortCode": business_id, "status": "active"})
+        store.put(f"shortLinks/{business_id}", {"businessId": business_id, "type": "store", "status": "active"})
+        store.put(f"businesses/{business_id}/members/{business_id}-owner", {"role": "owner", "status": "active"})
+    store.put("businesses/first/members/first-admin", {"role": "admin", "status": "active"})
+    monkeypatch.setattr("app.core.authorization.get_firestore_client", lambda: store.client)
+    monkeypatch.setattr("app.core.auth.firebase_auth.verify_id_token", lambda token, **_: {"uid": token})
+
+    meta = Mock(side_effect=lambda url, **_: httpx.Response(
+        200, json={"id": url.rsplit("/", 1)[1]}, request=httpx.Request("GET", "https://example.test"),
+    ))
+    monkeypatch.setattr(connections.httpx, "get", meta)
+    client = application.test_client()
+    route = "/api/v1/businesses/first/whatsapp"
+    other_route = "/api/v1/businesses/second/whatsapp"
+    owner = {"Authorization": "Bearer first-owner"}
+    other = {"Authorization": "Bearer second-owner"}
+    payload = {"phoneNumberId": "51312456", "appSecret": "a" * 32,
+               "verifyToken": "synthetic-verify-value", "accessToken": "synthetic-access-value"}
+
+    assert client.get(route).status_code == 401
+    assert client.get(route, headers=other).status_code == 403
+    assert client.put(route, json=payload, headers={"Authorization": "Bearer first-admin"}).status_code == 403
+    assert client.delete(route, headers=other).status_code == 403
+    saved = client.put(route, headers=owner, json=payload)
+    assert saved.json == {"configured": True, "phoneNumberId": payload["phoneNumberId"],
+                          "callbackUrl": "https://api.example.test/api/v1/webhooks/whatsapp/first"}
+    assert saved.headers["Cache-Control"] == "no-store"
+    assert client.get(route, headers=owner).json == saved.json
+    encrypted_record = store.documents["whatsappSellerConnections/first"]
+    for secret in ("appSecret", "verifyToken", "accessToken"):
+        assert payload[secret] not in json.dumps(store.documents)
+        assert payload[secret] not in saved.get_data(as_text=True)
+
+    assert client.put(other_route, headers=other, json=payload).status_code == 409
+    assert client.put(other_route, headers=other, json={**payload, "phoneNumberId": "61312456"}).status_code == 409
+    other_payload = {**payload, "phoneNumberId": "61312456", "appSecret": "b" * 32,
+                     "verifyToken": "other-synthetic-verify", "accessToken": "other-synthetic-token"}
+    assert client.put(other_route, headers=other, json=other_payload).status_code == 200
+
+    callback = f"{WEBHOOK}/first"
+    query = {"hub.mode": "subscribe", "hub.verify_token": payload["verifyToken"], "hub.challenge": "12345"}
+    assert client.get(callback, query_string=query).data == b"12345"
+    assert client.get(f"{WEBHOOK}/second", query_string=query).status_code == 403
+
+    # Meta credentials alone cannot mint Vendly payment links or sign another store's events.
+    with application.app_context():
+        config = connections.seller_whatsapp_config(store.client, "first")
+        assert config["SESSION_SECRET"] != config["APP_SECRET"]
+        payment_token = whatsapp_service._payment_signer(
+            {**config, "SESSION_SECRET": payload["appSecret"]},
+        ).dumps(["synthetic-chat", "synthetic-order"])
+    response = client.get(PAYMENT, headers={"X-Chat-Session-Token": f"first~{payment_token}"})
+    assert response.json["error"]["code"] == "payment_link_invalid"
+    assert webhook(client, path=f"{WEBHOOK}/second", app_secret=payload["appSecret"],
+                   phone_id=other_payload["phoneNumberId"]).status_code == 403
+    assert webhook(client, path=callback, app_secret=payload["appSecret"],
+                   phone_id=other_payload["phoneNumberId"]).status_code == 200
+    sent.assert_not_called()
+
+    monkeypatch.setattr(public_chat_service, "get_public_store", lambda _, code: {
+        "business": {"id": code, "name": f"Test shop {code}"},
+    })
+    answer = Mock(return_value={"message": "Store reply"})
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    assert webhook(client, path=callback, app_secret=payload["appSecret"],
+                   phone_id=payload["phoneNumberId"]).status_code == 200
+    assert webhook(client, path=f"{WEBHOOK}/second", app_secret=other_payload["appSecret"],
+                   phone_id=other_payload["phoneNumberId"]).status_code == 200
+    assert [call.kwargs["headers"]["Authorization"] for call in sent.call_args_list] == [
+        f"Bearer {payload['accessToken']}", f"Bearer {other_payload['accessToken']}",
+    ]
+    assert {doc["businessId"] for path, doc in store.documents.items() if path.startswith("publicChatSessions/")} == {
+        "first", "second",
+    }
+
+    # Copying ciphertext across seller documents fails the encrypted business binding.
+    second_record = store.documents["whatsappSellerConnections/second"]
+    store.put("whatsappSellerConnections/second", encrypted_record)
+    assert client.get(f"{WEBHOOK}/second", query_string=query).status_code == 503
+    store.put("whatsappSellerConnections/second", second_record)
+    assert client.delete(route, headers=owner).json == {"configured": False}
+    assert client.get(callback, query_string=query).status_code == 404
+    assert client.put(other_route, headers=other, json=payload).status_code == 200
