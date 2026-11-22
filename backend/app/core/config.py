@@ -64,6 +64,7 @@ class Settings:
     aws_instance_id: str | None
     whatsapp_pilot: dict
     whatsapp_credential_key: str
+    whatsapp_shopping_ai_enabled: bool
 
     @classmethod
     def from_environment(cls):
@@ -77,6 +78,7 @@ class Settings:
 
         return cls(
             whatsapp_credential_key=os.getenv("WHATSAPP_CREDENTIAL_KEY", "").strip(),
+            whatsapp_shopping_ai_enabled=parse_boolean(os.getenv("WHATSAPP_SHOPPING_AI_ENABLED")),
             # Leave the pilot inactive until all values are supplied in the backend environment.
             whatsapp_pilot={
                 key: os.getenv(f"WHATSAPP_{key}", "").strip()

@@ -3067,7 +3067,8 @@ def _answer_chat_receipt_amount(database, session_reference, session, draft, mes
     return {"message": reply, "state": session["state"], "language": language}
 
 
-def answer_public_message(database, session_id, provided_token, payload, *, whatsapp_product_id=None):
+def answer_public_message(database, session_id, provided_token, payload, *,
+                          whatsapp_product_id=None, whatsapp_button=False):
     session_snapshot, session = authorize_public_chat_session(
         database,
         session_id,
@@ -3089,6 +3090,20 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
     # Including it twice makes the prompt read as though it was asked twice.
     current_state = session.get("state", "browsing")
     private_reply = current_state in PRIVATE_REPLY_STATES or current_state.startswith("editing-draft-")
+    is_whatsapp = session.get("channel") == "whatsapp"
+    whatsapp_webhook = is_whatsapp and has_request_context() and getattr(g, "whatsapp_pilot", False)
+    shopping_ai_enabled = whatsapp_webhook and current_app.config.get("WHATSAPP_SHOPPING_AI_ENABLED")
+    whatsapp_shopping = False
+    if whatsapp_webhook:
+        # Restrict provider calls to public shopping and screen common contact/order identifiers.
+        whatsapp_shopping = (
+            shopping_ai_enabled
+            and current_state in {"browsing", "clarifying-scope"}
+            and not is_order_enquiry(message)
+            and not is_cancel_order_request(message)
+            and not re.search(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", message, re.I)
+        )
+        g.whatsapp_shopping = whatsapp_shopping
     conversation_history = remembered_turns(session)
     save_chat_message(
         session_snapshot.reference,
@@ -3116,7 +3131,7 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
     products = catalog["products"]
     if whatsapp_product_id:
         # Resolve a WhatsApp product tap against this store's current catalogue.
-        if session.get("channel") != "whatsapp" or current_state != "browsing":
+        if not is_whatsapp or current_state != "browsing":
             raise ApiError("chat_action_expired", "This product choice has expired.", 409)
         whatsapp_product = next((item for item in products if item["id"] == whatsapp_product_id), None)
         if not whatsapp_product:
@@ -3137,7 +3152,7 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
     # code-mixed message like "මට black bag එකක් order කරන්න ඕන" is understood
     # even though no phrase list contains that combination. The keyword ladder
     # below stays as the fallback for when the provider is unavailable.
-    ai_intent = {} if private_reply or checkout_reply else storefront_intent(
+    ai_intent = {} if private_reply or checkout_reply or whatsapp_button else storefront_intent(
         message,
         products,
         current_state,
@@ -3146,10 +3161,18 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
     # The seller finds out here. This is the only place that knows both that a
     # provider call was just attempted and which business it was for.
     sync_ai_failure_notification(database, session["businessId"], ai_status())
-    language = conversation_language(
+    detected_language = ai_intent.get("language")
+    if is_whatsapp and current_state == "browsing" and not whatsapp_button and not detected_language:
+        # Recognize common Romanized wording when the optional provider is unavailable.
+        words = set(word_characters(message).casefold().split())
+        if len(words & {"meka", "meke", "mata", "eka", "kohomada", "thiyenawada", "puluwanda", "kiyada"}) >= 2:
+            detected_language = "si"
+        elif len(words & {"idhu", "ithu", "idoda", "enakku", "eppadi", "irukka", "evvalavu", "venum"}) >= 2:
+            detected_language = "ta"
+    language = session.get("language", "en") if whatsapp_button else conversation_language(
         message,
         session.get("language", "en"),
-        ai_intent.get("language"),
+        detected_language,
         allow_ai=not (private_reply or checkout_reply),
     )
 
@@ -3177,11 +3200,30 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
         # Every deterministic reply is written in English in this file, so this
         # is the one place that turns it into the customer's language. Answers
         # the model already wrote in that language skip it.
-        localized_message = (
-            response_message
-            if is_translated
-            else translate_chat_message(response_message, language)
-        )
+        # Only public catalogue replies are suitable for translation through WhatsApp shopping AI.
+        shopping_translation = whatsapp_shopping and action in {
+            "show-product", "product-answer", "show-catalog", "show-category",
+            "show-reviews", "show-store-location", "prompt-product",
+        }
+        localized_message = response_message
+        if not is_translated:
+            # Only send known checkout prompts, with real fields still replaced by placeholders.
+            safe_checkout_prompt = shopping_ai_enabled and (
+                private_values and action in {"collect-phone", "collect-nearest-city", "confirm-order"}
+                or action in {"collect-secondary-phone", "collect-address", "collect-district",
+                              "collect-nearest-city", "collect-delivery-note"}
+                and state != current_state
+            )
+            if safe_checkout_prompt:
+                g.whatsapp_shopping = True
+                try:
+                    localized_message = translate_chat_message(response_message, language, shopping=True)
+                finally:
+                    g.whatsapp_shopping = whatsapp_shopping
+            elif shopping_translation:
+                localized_message = translate_chat_message(response_message, language, shopping=True)
+            else:
+                localized_message = translate_chat_message(response_message, language)
         if private_values:
             # Restore checkout details locally after translating the surrounding text.
             markers = re.compile("|".join(re.escape(marker) for marker in private_values))
@@ -3294,12 +3336,27 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
             "customerDraft": customer_draft,
         }
 
-    if whatsapp_product_id and message == "show selected product":
-        # A list row selects its exact product even when its name matches a command or category.
+    def product_overview(product):
+        # Typed product overviews and signed product choices use the same catalogue and approved reviews.
+        reviews = list_public_product_reviews(database, session["businessId"], product["id"])
+        sizes = [variant["size"] for variant in product.get("variants", []) if variant.get("size")]
+        size_text = f" Available sizes: {', '.join(sizes)}." if sizes else ""
         return respond(
-            f"Here are the details for {whatsapp_product['name']}.",
-            "show-product", product=whatsapp_product, selected_product_id=whatsapp_product_id,
+            f"Here are the details for {product['name']}."
+            f"{size_text} Ask about a feature, compare similar products, or "
+            "choose Order this product when you are ready.",
+            "show-product", next_state="browsing", product=product,
+            response_reviews=reviews[:4],
+            review_summary={
+                "averageRating": round(sum(review["rating"] for review in reviews) / len(reviews), 1) if reviews else 0,
+                "reviewCount": len(reviews),
+            },
+            response_products=related_products(products, product),
+            selected_product_id=product["id"],
         )
+
+    if whatsapp_product_id and message == "show selected product":
+        return product_overview(whatsapp_product)
 
     # Change only the requested field while a new order is being collected.
     # The return state keeps the customer in the same checkout flow instead of
@@ -5595,7 +5652,7 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
         )
 
     if selected_product:
-        if "review" in lowered_message:
+        if "review" in lowered_message or is_whatsapp and intent_is("reviews"):
             reviews = list_public_product_reviews(
                 database,
                 session["businessId"],
@@ -5664,101 +5721,77 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
             )
         )
 
-        product_reviews = []
-        product_review_summary = None
-        answer_in_customer_language = False
+        whatsapp_feature_question = is_whatsapp and (
+            intent_is("product_question") and "?" in message
+            or re.search(r"\b(?:how long|does it|is it|battery life|kohomada|eppadi)\b", lowered_message)
+        )
+        if is_product_overview_request and not whatsapp_feature_question:
+            return product_overview(selected_product)
 
-        if is_product_overview_request:
-            product_reviews = list_public_product_reviews(
-                database,
-                session["businessId"],
-                selected_product["id"],
-            )
-            product_rating = round(
-                sum(review["rating"] for review in product_reviews)
-                / len(product_reviews),
-                1,
-            ) if product_reviews else 0
-            product_review_summary = {
-                "averageRating": product_rating,
-                "reviewCount": len(product_reviews),
-            }
-            available_sizes = [
-                variant.get("size")
-                for variant in selected_product.get("variants", [])
-                if variant.get("size")
-            ]
-            size_text = (
-                f" Available sizes: {', '.join(available_sizes)}."
-                if available_sizes
-                else ""
-            )
-            # The card below carries the name, price, warranty, stock and
-            # description in a readable layout. Repeating them here printed
-            # everything twice and pushed the card off a phone screen.
+        # Follow-up questions get a focused answer instead of repeating the product card.
+        generated_answer = generate_product_answer(
+            message,
+            selected_product,
+            language,
+            related_products(products, selected_product, limit=6),
+            conversation_history,
+        )
+        # The model answers in the customer's language, so an English
+        # phrase list can no longer tell whether it knew the answer. It
+        # ends the reply with a status marker instead, in any language.
+        answer_is_uncertain = not generated_answer or MISSING_FACT_MARKER in (
+            generated_answer
+        )
+
+        if generated_answer:
+            for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
+                generated_answer = generated_answer.replace(marker, "")
+            generated_answer = generated_answer.strip()
+
+        answer_in_customer_language = bool(generated_answer)
+        response_message = generated_answer or (
+            f"Based on the seller's information: {deterministic_description} "
+            "If that does not answer the specific feature you asked about, the "
+            "seller has not provided that detail yet."
+        )
+        if is_whatsapp and not generated_answer:
+            # Quote matching seller facts when shopping AI is off, without estimating missing runtime.
+            keywords = set(feature_terms(message, selected_product.get("name")))
+            terms = {term for key in keywords & FEATURE_SYNONYMS.keys() for term in FEATURE_SYNONYMS[key]}
+            facts = [
+                part.strip(" •-")
+                for part in re.split(r"\n+|(?<=[.!?])\s+", deterministic_description)
+                if any(re.search(rf"(?<![a-z]){re.escape(term)}(?![a-z])", part.casefold()) for term in terms)
+            ][:3]
+            missing = {
+                "en": "The seller hasn’t confirmed the exact answer to that question.",
+                "si": "විකුණුම්කරු මේ ප්‍රශ්නයට නිශ්චිත පිළිතුරක් ලබා දී නැහැ.",
+                "ta": "இந்தக் கேள்விக்கான துல்லியமான பதிலை விற்பனையாளர் வழங்கவில்லை.",
+            }[language]
+            response_message = "\n".join([missing, *(f"• {fact}" for fact in facts)])
+            answer_in_customer_language = True
+        if answer_is_uncertain:
+            handoff = seller_contact_message(catalog["business"])
+            if answer_in_customer_language:
+                translation_options = {"shopping": True} if whatsapp_shopping else {}
+                handoff = translate_chat_message(handoff, language, **translation_options)
             response_message = (
-                f"Here are the details for {selected_product['name']}."
-                f"{size_text} Ask about a feature, compare similar products, or "
-                "choose Order this product when you are ready."
+                f"{response_message}\n\n{handoff}" if is_whatsapp
+                else f"{response_message} {handoff}"
             )
-        else:
-            generated_answer = generate_product_answer(
+
+            notify_seller_attention(
+                database,
+                session_snapshot.reference,
+                session["businessId"],
                 message,
-                selected_product,
-                language,
-                related_products(products, selected_product, limit=6),
-                conversation_history,
             )
-            # The model answers in the customer's language, so an English
-            # phrase list can no longer tell whether it knew the answer. It
-            # ends the reply with a status marker instead, in any language.
-            answer_is_uncertain = not generated_answer or MISSING_FACT_MARKER in (
-                generated_answer
-            )
-
-            if generated_answer:
-                for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
-                    generated_answer = generated_answer.replace(marker, "")
-                generated_answer = generated_answer.strip()
-
-            answer_in_customer_language = bool(generated_answer)
-            response_message = generated_answer or (
-                f"Based on the seller's information: {deterministic_description} "
-                "If that does not answer the specific feature you asked about, the "
-                "seller has not provided that detail yet."
-            )
-            if answer_is_uncertain:
-                handoff = seller_contact_message(catalog["business"])
-                response_message = (
-                    f"{response_message} "
-                    f"{translate_chat_message(handoff, language)}"
-                    if answer_in_customer_language
-                    else f"{response_message} {handoff}"
-                )
-
-                notify_seller_attention(
-                    database,
-                    session_snapshot.reference,
-                    session["businessId"],
-                    message,
-                )
 
         return respond(
             response_message,
-            # A full overview earns the product card - gallery, reviews and
-            # the similar-products strip. A follow-up question ("does it have
-            # ANC?") wants the answer and nothing else; repeating the whole
-            # card under every reply buries it. "Show similar" is one chip away.
-            "show-product" if is_product_overview_request else "product-answer",
+            "product-answer",
             next_state="browsing",
             product=selected_product,
-            response_reviews=(product_reviews[:4] if is_product_overview_request else []),
-            review_summary=product_review_summary,
-            response_products=(
-                related_products(products, selected_product)
-                if is_product_overview_request
-                else []
-            ),
             selected_product_id=selected_product["id"],
             is_translated=answer_in_customer_language,
         )

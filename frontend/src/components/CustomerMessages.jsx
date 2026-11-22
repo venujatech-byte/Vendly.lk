@@ -160,6 +160,8 @@ export default function CustomerMessages({
   }, [loadSessions]);
 
   useEffect(() => {
+    // Keep a draft scoped to the conversation it was written for.
+    setReply("");
     if (!businessId || !selectedId) {
       setConversation(null);
       return;
@@ -370,10 +372,16 @@ export default function CustomerMessages({
     event.preventDefault();
     const message = reply.trim();
     if (!message || !selectedId || isSending) return;
+    const sessionId = selectedId;
     setIsSending(true);
     setError("");
     try {
-      const savedMessage = await sendSellerMessage(businessId, selectedId, message);
+      const savedMessage = await sendSellerMessage(businessId, sessionId, message);
+      // A reply may complete after the seller has opened another conversation.
+      if (selectedIdRef.current !== sessionId) {
+        await loadSessions();
+        return;
+      }
       isUserNearBottomRef.current = true;
       setConversation((current) => {
         if (!current) return current;
@@ -392,7 +400,7 @@ export default function CustomerMessages({
       });
       await loadSessions();
     } catch (requestError) {
-      setError(requestError.message);
+      if (selectedIdRef.current === sessionId) setError(requestError.message);
     } finally {
       setIsSending(false);
     }
@@ -723,7 +731,7 @@ export default function CustomerMessages({
                 <input
                   value={reply}
                   onChange={(event) => setReply(event.target.value)}
-                  placeholder="Type a reply to customer..."
+                  placeholder={isWhatsApp ? "Reply on WhatsApp..." : "Type a reply to customer..."}
                   aria-label="Reply message"
                 />
                 <button

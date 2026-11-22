@@ -76,6 +76,7 @@ def create_app(test_config=None):
         AWS_INSTANCE_ID=settings.aws_instance_id,
         WHATSAPP_PILOT=settings.whatsapp_pilot,
         WHATSAPP_CREDENTIAL_KEY=settings.whatsapp_credential_key,
+        WHATSAPP_SHOPPING_AI_ENABLED=settings.whatsapp_shopping_ai_enabled,
     )
 
     if test_config:

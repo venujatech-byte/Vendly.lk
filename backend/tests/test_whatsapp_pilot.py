@@ -3,7 +3,7 @@
 import hashlib
 import hmac
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import httpx
@@ -47,17 +47,25 @@ def pilot(monkeypatch):
 
 def webhook(client, *, message_id=MESSAGE, phone_id=SETTINGS["PHONE_NUMBER_ID"], sender="94710000000",
             text="Hi", signature=None, timestamp=None, path=WEBHOOK, app_secret=SETTINGS["APP_SECRET"],
-            interactive=None):
+            interactive=None, image=None):
     # Match the signed raw payload Meta posts to the webhook.
     message = {"from": sender, "id": message_id, "type": "text", "text": {"body": text},
                "timestamp": timestamp or str(int(datetime.now(timezone.utc).timestamp()))}
     if interactive:
         message.update(type="interactive", interactive=interactive)
+    if image:
+        message.update(type="image", image=image)
     data = json.dumps({"object": "whatsapp_business_account", "entry": [{"changes": [
         {"field": "messages", "value": {"metadata": {"phone_number_id": phone_id}, "messages": [message]}},
     ]}]}).encode()
     signature = signature or "sha256=" + hmac.new(app_secret.encode(), data, hashlib.sha256).hexdigest()
     return client.post(path, data=data, content_type="application/json", headers={"X-Hub-Signature-256": signature})
+
+
+def start_chat(client, sent, **route):
+    assert webhook(client, message_id="select-english", text="English", **route).status_code == 200
+    sent.reset_mock()
+
 
 
 def test_callback_verification_and_pilot_scope(pilot, monkeypatch):
@@ -80,6 +88,7 @@ def test_delivery_retry_can_reuse_reply_without_rerunning_order_turn(pilot, monk
     client = application.test_client()
     answer = Mock(return_value={"message": "Your order is placed."})
     monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    start_chat(client, sent)
     sent.side_effect = [httpx.ReadTimeout("offline"), sent.return_value]
     assert webhook(client).status_code == 503
     assert webhook(client).status_code == 200
@@ -103,9 +112,11 @@ def test_verified_sender_gets_their_own_chat_and_support_link(pilot, monkeypatch
 
     answer = Mock(side_effect=reply)
     monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    start_chat(client, sent)
     assert webhook(client).status_code == 200
     assert sent.call_args.kwargs["json"]["interactive"]["action"]["sections"][0]["rows"][0]["title"] == "Test Mug"
     assert webhook(client, message_id="second").status_code == 200
+    start_chat(client, sent, sender="94720000000")
     assert webhook(client, message_id="another", sender="94720000000").status_code == 200
     first, second, other = (call.args[1] for call in answer.call_args_list)
     assert first == second
@@ -129,6 +140,7 @@ def test_payment_link_is_scoped_and_receipt_stays_pending_for_the_seller(pilot, 
         }}
 
     monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    start_chat(client, sent)
     assert webhook(client, text="confirm order").status_code == 200
     message = sent.call_args.kwargs["json"]["text"]["body"]
     assert "00000001" not in message
@@ -236,6 +248,9 @@ def test_owner_can_connect_own_store_with_encrypted_secrets(pilot, monkeypatch):
     })
     answer = Mock(return_value={"message": "Store reply"})
     monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    start_chat(client, sent, path=callback, app_secret=payload["appSecret"], phone_id=payload["phoneNumberId"])
+    start_chat(client, sent, path=f"{WEBHOOK}/second", app_secret=other_payload["appSecret"],
+               phone_id=other_payload["phoneNumberId"])
     assert webhook(client, path=callback, app_secret=payload["appSecret"],
                    phone_id=payload["phoneNumberId"]).status_code == 200
     assert webhook(client, path=f"{WEBHOOK}/second", app_secret=other_payload["appSecret"],
@@ -276,13 +291,15 @@ def test_store_product_list_photo_card_and_taps_use_vendly_actions(pilot, monkey
     monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
 
     def message():
-        return sent.call_args.kwargs["json"]["interactive"]
+        return next(call.kwargs["json"]["interactive"] for call in reversed(sent.call_args_list)
+                    if "interactive" in call.kwargs["json"])
 
     def tap(event_id, kind, choice_id, **kwargs):
         return webhook(client, message_id=event_id, interactive={
             "type": kind, kind: {"id": choice_id, "title": "Injected display title"},
         }, **kwargs)
 
+    start_chat(client, sent)
     assert webhook(client).status_code == 200
     row = message()["action"]["sections"][0]["rows"][0]
     assert row["title"] == "Test Mug"
@@ -293,15 +310,15 @@ def test_store_product_list_photo_card_and_taps_use_vendly_actions(pilot, monkey
     assert answer.call_args.args[3] == {"message": "show selected product"}
     assert answer.call_args.kwargs["whatsapp_product_id"] == "mug"
     assert message()["header"]["image"]["link"] == "https://images.example.test/mug.jpg"
-    assert "Ceramic mug" in message()["body"]["text"]
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "Ceramic mug"
     order = message()["action"]["buttons"][0]["reply"]
     assert order["title"] == "Order this"
     assert tap("stale-list", "list_reply", row["id"]).status_code == 200
     assert answer.call_count == 2
     assert tap("order", "button_reply", order["id"]).status_code == 200
     assert answer.call_args.args[3] == {"message": "I want to order"}
-    quantity = message()["action"]["buttons"][1]["reply"]
-    assert tap("quantity", "button_reply", quantity["id"]).status_code == 200
+    quantity = message()["action"]["sections"][0]["rows"][1]
+    assert tap("quantity", "list_reply", quantity["id"]).status_code == 200
     assert answer.call_args.args[3] == {"message": "2"}
     confirm = message()["action"]["buttons"][0]["reply"]
     assert tap("confirm", "button_reply", confirm["id"]).status_code == 200
@@ -319,15 +336,16 @@ def test_rejected_photo_card_falls_back_without_repeating_the_bot_turn(pilot, mo
                     "media": [{"url": "https://images.example.test/mug.jpg"}]},
     })
     monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
-    sent.side_effect = [httpx.Response(400, json={"error": {"code": 131009}}), sent.return_value]
+    start_chat(client, sent)
+    sent.side_effect = [httpx.Response(400, json={"error": {"code": 131009}}), sent.return_value, sent.return_value]
 
     assert webhook(client, text="Does it have a lid?").status_code == 200
     answer.assert_called_once()
     assert sent.call_args_list[0].kwargs["json"]["type"] == "interactive"
-    assert "The mug has a lid." in sent.call_args.kwargs["json"]["text"]["body"]
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "Ceramic mug"
 
 
-def test_product_card_has_short_copy_and_its_gallery_and_actions_are_tappable(pilot, monkeypatch):
+def test_product_card_sends_full_details_gallery_and_reviews_with_tappable_actions(pilot, monkeypatch):
     application, _, sent = pilot
     client = application.test_client()
     cover = "https://images.example.test/cover.jpg"
@@ -344,11 +362,13 @@ def test_product_card_has_short_copy_and_its_gallery_and_actions_are_tappable(pi
     review = {"action": "show-reviews", "state": "browsing", "message": "Verified reviews for Test Mug.",
               "product": product, "reviewSummary": {"averageRating": 5, "reviewCount": 1},
               "reviews": [{"rating": 5, "reviewText": "Good size", "customerName": "Private test reviewer"}]}
+    detail.update(reviews=review["reviews"], reviewSummary=review["reviewSummary"])
     answer = Mock(side_effect=[detail, detail, detail, detail, review])
     monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
 
     def card():
-        return sent.call_args.kwargs["json"]["interactive"]
+        return next(call.kwargs["json"]["interactive"] for call in reversed(sent.call_args_list)
+                    if "interactive" in call.kwargs["json"])
 
     def button(title):
         return next(item["reply"]["id"] for item in card()["action"]["buttons"] if item["reply"]["title"] == title)
@@ -358,9 +378,15 @@ def test_product_card_has_short_copy_and_its_gallery_and_actions_are_tappable(pi
             "type": kind, kind: {"id": identifier},
         }).status_code == 200
 
+    start_chat(client, sent)
     assert webhook(client, text="Test Mug").status_code == 200
     assert card()["header"]["image"]["link"] == cover
-    assert card()["body"]["text"] == "*Test Mug*\n*LKR 1,250.00*\nIn stock · Warranty: 1 month\n\nCeramic mug."
+    assert card()["body"]["text"] == "*Test Mug*\n*LKR 1,250.00*\nIn stock · Warranty: 1 month"
+    overview = [call.kwargs["json"] for call in sent.call_args_list]
+    assert overview[1]["text"]["body"] == product["description"]
+    assert [item["image"]["link"] for item in overview[2:4]] == [second, variant_photo]
+    assert "Good size" in overview[-1]["text"]["body"]
+    assert "Private test reviewer" not in overview[-1]["text"]["body"]
     gallery = button("More photos")
     options = button("More options")
     before_gallery = sent.call_count
@@ -386,8 +412,8 @@ def test_product_card_has_short_copy_and_its_gallery_and_actions_are_tappable(pi
     tap("reviews", "list_reply", rows["Reviews"])
     assert answer.call_args.args[3] == {"message": "show product reviews"}
     assert answer.call_args.kwargs["whatsapp_product_id"] == "mug"
-    assert "Good size" in card()["body"]["text"]
-    assert "Private test reviewer" not in card()["body"]["text"]
+    assert "Good size" in sent.call_args.kwargs["json"]["text"]["body"]
+    assert "Private test reviewer" not in sent.call_args.kwargs["json"]["text"]["body"]
 
 
 def test_seller_ai_switch_silences_whatsapp_but_keeps_number_and_messages(pilot, monkeypatch):
@@ -406,6 +432,7 @@ def test_seller_ai_switch_silences_whatsapp_but_keeps_number_and_messages(pilot,
     store.put("businesses/pilot/members/owner", {"role": "owner", "status": "active"})
     owner = {"Authorization": "Bearer owner"}
 
+    start_chat(client, sent)
     assert webhook(client).status_code == 200
     session_path, = [path for path in store.documents if path.startswith("publicChatSessions/")]
     assert store.documents[session_path]["whatsappNumber"] == "94710000000"
@@ -445,3 +472,102 @@ def test_seller_ai_switch_silences_whatsapp_but_keeps_number_and_messages(pilot,
     assert client.patch(f"{chat_url}/ai", json={"paused": True}, headers=owner).json["aiPaused"]
     assert webhook(client, message_id="pending-reply").status_code == 200
     assert answer.call_count == sent.call_count == 3
+
+
+def test_whatsapp_language_choice_and_romanized_followup_use_storefront_answer(pilot, monkeypatch):
+    application, store, sent = pilot
+    client = application.test_client()
+    application.config.update(WHATSAPP_SHOPPING_AI_ENABLED=True, AI_PROVIDER="groq", AI_API_KEY="synthetic")
+    mug = {
+        "id": "mug", "name": "Test Mug", "categoryName": "Mugs", "sellingPriceMinor": 125000,
+        "description": "Capacity: 300 mL.", "variants": [],
+    }
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "products": [mug], "business": {"name": "Test seller"},
+    })
+    monkeypatch.setattr(public_chat_service, "list_public_product_reviews", lambda *_: [])
+    monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
+
+    def model(prompt, *_args, **kwargs):
+        assert kwargs["history"] is None
+        if "CUSTOMER QUESTION:" in prompt:
+            assert "Capacity: 300 mL." in prompt
+            return f"මේ කෝප්පයට 300 mL අල්ලනවා. {ai_service.ANSWERED_MARKER}"
+        if "CUSTOMER MESSAGE:" in prompt and "meke" in prompt:
+            return '{"intent":"product_question","language":"si","productQuery":""}'
+        return ""
+
+    generate = Mock(side_effect=model)
+    monkeypatch.setattr(ai_service, "generate_openai_compatible_answer", generate)
+
+    assert webhook(client).status_code == 200
+    buttons = sent.call_args.kwargs["json"]["interactive"]["action"]["buttons"]
+    assert [item["reply"]["title"] for item in buttons] == ["English", "සිංහල", "தமிழ்"]
+    generate.assert_not_called()
+    assert webhook(client, message_id="language", interactive={
+        "type": "button_reply", "button_reply": {"id": buttons[2]["reply"]["id"]},
+    }).status_code == 200
+    assert "தமிழில்" in sent.call_args.kwargs["json"]["text"]["body"]
+    assert webhook(client, message_id="mug", text="Test Mug").status_code == 200
+    assert webhook(client, message_id="question", text="meke capacity eka kohomada").status_code == 200
+    result = sent.call_args.kwargs["json"]["interactive"]
+    assert result["body"]["text"] == "මේ කෝප්පයට 300 mL අල්ලනවා."
+    assert {"සමාලෝචන", "බෙදාහැරීමේ ගාස්තු"} <= {
+        item["title"] for item in result["action"]["sections"][0]["rows"]
+    }
+    session_path, = (path for path in store.documents if path.startswith("publicChatSessions/")
+                     and "/messages/" not in path)
+    assert store.documents[session_path]["language"] == "si"
+    assert webhook(client, message_id="phone", text="my phone number is 077 123 4567").status_code == 200
+    assert all("077 123 4567" not in call.args[0] for call in generate.call_args_list)
+
+
+def test_seller_reply_uses_verified_whatsapp_recipient_while_bot_is_paused(pilot, monkeypatch):
+    application, store, sent = pilot
+    client = application.test_client()
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", Mock(return_value={"message": "Welcome"}))
+    monkeypatch.setattr("app.services.message_service.get_rtdb_reference", lambda _: None)
+    monkeypatch.setattr("app.api.messages.get_firestore_client", lambda: store.client)
+    monkeypatch.setattr("app.core.authorization.get_firestore_client", lambda: store.client)
+    monkeypatch.setattr("app.core.auth.firebase_auth.verify_id_token", lambda token, **_: {"uid": token})
+    store.put("businesses/pilot/members/owner", {"role": "owner", "status": "active"})
+    start_chat(client, sent)
+    session_path, = (path for path in store.documents if path.startswith("publicChatSessions/"))
+    session = {**store.documents[session_path], "aiPaused": True, "customerDraft": {"phoneNumber": "94720000000"}}
+    store.put(session_path, session)
+    route = f"/api/v1/businesses/pilot/chat-sessions/{session_path.split('/')[-1]}/messages"
+    payload = {"message": "How can I help?", "to": "94720000000"}
+    assert client.post(route, json=payload, headers={"Authorization": "Bearer outsider"}).status_code == 403
+    sent.assert_not_called()
+
+    owner = {"Authorization": "Bearer owner"}
+    response = client.post(route, json=payload, headers=owner)
+    assert response.status_code == 201
+    assert response.json["message"]["message"] == payload["message"]
+    assert sent.call_args.args[0].endswith(f"/{SETTINGS['PHONE_NUMBER_ID']}/messages")
+    assert sent.call_args.kwargs["json"] == {
+        "messaging_product": "whatsapp", "to": "94710000000",
+        "type": "text", "text": {"body": payload["message"], "preview_url": False},
+    }
+    assert store.documents[session_path]["aiPaused"] is True
+    assert sum(path.startswith(f"{session_path}/messages/") for path in store.documents) == 1
+
+    sent.reset_mock()
+    store.put(session_path, {**session, "whatsappLastInboundAt": datetime.now(timezone.utc) - timedelta(hours=25)})
+    expired = client.post(route, json=payload, headers=owner)
+    assert expired.json["error"]["code"] == "whatsapp_window_closed"
+    sent.assert_not_called()
+
+
+def test_signed_whatsapp_review_photo_uses_storefront_attachment_flow(pilot, monkeypatch):
+    application, store, sent = pilot
+    client = application.test_client()
+    start_chat(client, sent)
+    ready = Mock(return_value={"message": "Added to your review."})
+    monkeypatch.setattr(whatsapp_service, "attach_public_chat_image", ready)
+    download = Mock(return_value="data:image/png;base64,dGVzdA==")
+    monkeypatch.setattr(whatsapp_service, "_download_image", download)
+    assert webhook(client, image={"id": "123", "caption": "Customer photo"}).status_code == 200
+    download.assert_called_once()
+    assert ready.call_args.args[-1] == {"image": download.return_value, "caption": "Customer photo"}
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "Added to your review."

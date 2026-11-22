@@ -102,23 +102,31 @@ connection metadata while credentials are encrypted in Firestore. To replace
 credentials, enter all fields again. Disconnect removes the stored credentials
 and stops webhook routing for that store.
 
-Products in WhatsApp are built from the store's published Vendly catalogue.
-Customers can open a product list, view a photo card, select a quantity and
-confirm an order with WhatsApp buttons. They can type replies if a button
-expires or their client cannot display it. A separate Meta catalogue is optional
-for other integrations and is not required by these cards.
+WhatsApp uses the Vendly storefront chatbot and published catalogue. A new
+conversation offers English, Sinhala and Tamil. Product details arrive as
+a card, full description, photo gallery and the approved review preview.
+Customers can use the action menus for cart, similar products, reviews and
+delivery fees. Bank transfers still use the private Vendly payment page.
+
+Set `WHATSAPP_SHOPPING_AI_ENABLED=true` in the Flask environment to use the
+configured storefront AI for focused shopping answers and language detection
+on WhatsApp, including Romanized Sinhala and Tamil. This sends current shopping
+text and relevant public catalogue facts to the configured provider. It omits
+WhatsApp chat history, checkout inputs and receipts. Selected checkout prompts
+can be translated using placeholders for personal details. With the setting
+off, the bot uses local language detection and rules-based shopping replies.
 
 WhatsApp chats show their verified sender number in Vendly Messages. The chat's
 pause control stops bot replies while keeping new WhatsApp messages available
-in the seller inbox.
+in the seller inbox. Sellers can reply from Messages during WhatsApp's
+24-hour customer service window, including while the bot is paused. Existing
+chats acquire the reply routing fields on their next incoming message.
 
 ### Optional server-configured WhatsApp pilot for one store
 
 Use Meta's WhatsApp Cloud API test number and an approved test recipient first.
-The pilot uses the existing Vendly catalogue, checkout and seller inbox. Its
-replies use the existing rules-based chatbot so WhatsApp messages stay out of
-external AI providers. `seller` links to the store's contact page, so populate
-that page with a monitored contact method before inviting customers.
+The pilot uses the existing Vendly catalogue, checkout and seller inbox.
+`seller` links to the store's contact page.
 
 1. Put the pilot values in the Flask service environment. Set
    `WHATSAPP_STORE_CODE` to the Vendly code from `/s/<code>`,
@@ -139,9 +147,9 @@ that page with a monitored contact method before inviting customers.
    `payment link` to refresh an expired link for the current order.
 
 The pilot responds to incoming messages within WhatsApp's 24-hour service
-window. Seller replies and automated order updates stay in Vendly for this
-pilot. Payment links expire after one hour and only cover the current order
-in the conversation. Leave the WhatsApp settings blank to disable the pilot.
+window. Automated order updates appear in Vendly. Payment links expire after
+one hour and only cover the current order in the conversation. Leave the
+WhatsApp settings blank to disable the pilot.
 
 The webhook stores a deduplication record for each incoming message. Before a
 wider rollout, configure Firestore TTL for the `expiresAt` field on the

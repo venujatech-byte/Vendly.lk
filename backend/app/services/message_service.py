@@ -236,7 +236,14 @@ def send_seller_message(database, business_id, session_id, seller_uid, payload):
     # customer's language it is close to a no-op, and if they typed English in
     # a hurry the customer still reads their own language.
     language = session.get("language", "en")
-    customer_message = translate_chat_message(message, language)
+    if session.get("channel") == "whatsapp":
+        from app.services.whatsapp_service import send_whatsapp_seller_message
+
+        # Only record a WhatsApp reply as sent after Meta accepts the seller's exact text.
+        send_whatsapp_seller_message(database, business_id, session, message)
+        customer_message = message
+    else:
+        customer_message = translate_chat_message(message, language)
     was_translated = customer_message != message
 
     now_iso = datetime.now(timezone.utc).isoformat()

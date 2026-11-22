@@ -364,6 +364,7 @@ def generate_product_answer(
     return request_ai_text(
         product_prompt(question, product, language, other_products),
         history=history,
+        shopping=True,
     )
 
 
@@ -436,6 +437,7 @@ def generate_catalogue_answer(
     return request_ai_text(
         catalogue_prompt(question, products, language, store_policies),
         history=history,
+        shopping=True,
     )
 
 
@@ -580,7 +582,7 @@ def fallback_ai_text(prompt, max_tokens, history=None):
     return answer
 
 
-def request_ai_text(prompt, max_tokens=1200, task="answer", history=None):
+def request_ai_text(prompt, max_tokens=1200, task="answer", history=None, *, shopping=False):
     """Send one prompt to the configured provider, or None when unavailable.
 
     `task="classify"` marks the mechanical work - reading an intent, naming a
@@ -589,9 +591,11 @@ def request_ai_text(prompt, max_tokens=1200, task="answer", history=None):
     catalogue, so they go to `AI_FAST_MODEL` when one is set. Classification is
     the bulk of the traffic, so this is most of the token bill.
     """
-    # Keep WhatsApp pilot conversations out of external AI providers.
+    # Only explicitly allowed shopping calls can use AI from a WhatsApp webhook.
     if has_request_context() and getattr(g, "whatsapp_pilot", False):
-        return None
+        if not shopping or not getattr(g, "whatsapp_shopping", False):
+            return None
+        history = None
     settings = current_app.config
     resolved = provider_credentials(settings, task=task)
     provider = resolved["provider"]
@@ -712,7 +716,7 @@ def detect_chat_language(message):
         "carries no language signal, so answer en for it.\n\n"
         f"CUSTOMER MESSAGE:\n{message}"
     )
-    answer = request_ai_text(prompt, max_tokens=600, task="classify")
+    answer = request_ai_text(prompt, max_tokens=600, task="classify", shopping=True)
 
     if not answer:
         return None
@@ -728,7 +732,7 @@ _TRANSLATION_CACHE = {}
 _TRANSLATION_CACHE_LIMIT = 1000
 
 
-def translate_chat_message(text, language):
+def translate_chat_message(text, language, *, shopping=False):
     """Translate one deterministic chat reply, keeping every value verbatim.
 
     Only the wording is translated. Prices, order numbers, product names,
@@ -763,7 +767,7 @@ def translate_chat_message(text, language):
         "Keep the tone of a polite Sri Lankan shop assistant.\n\n"
         f"MESSAGE:\n{clean_text}"
     )
-    translation = request_ai_text(prompt, max_tokens=1500, task="classify")
+    translation = request_ai_text(prompt, max_tokens=1500, task="classify", shopping=shopping)
 
     if not translation:
         # A provider failure must never blank the reply. English is degraded,
@@ -886,7 +890,7 @@ def generate_storefront_intent(
         f"CUSTOMER MESSAGE:\n{message}"
     )
     result = parse_json_object(
-        request_ai_text(prompt, max_tokens=1200, task="classify", history=history),
+        request_ai_text(prompt, max_tokens=1200, task="classify", history=history, shopping=True),
     )
 
     if not result or result.get("intent") not in STOREFRONT_INTENTS:

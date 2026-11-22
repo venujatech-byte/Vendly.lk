@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import re
@@ -12,12 +13,15 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 
 from app.core.errors import ApiError
 from app.services.chat_event_service import notify_seller_attention
+from app.services.media_service import MAX_IMAGE_BYTES
 from app.services.order_service import can_report_chat_transfer
 from app.services.public_catalog_service import resolve_short_link
 from app.services.public_chat_service import (
-    answer_public_message, create_public_chat_session, save_chat_message, submit_chat_payment,
+    answer_public_message, attach_public_chat_image, create_public_chat_session, requested_language,
+    save_chat_message, submit_chat_payment,
 )
-from app.services.whatsapp_messages import format_reply, selected_action
+from app.services.whatsapp_connection_service import seller_whatsapp_config
+from app.services.whatsapp_messages import LANGUAGES, format_reply, language_prompt, selected_action
 
 
 def pilot_config():
@@ -128,7 +132,7 @@ def _release_event(database, sender_ref, lease):
     release(database.transaction())
 
 
-def _conversation(database, settings, sender_ref, business_id, sender_number):
+def _conversation(database, settings, sender_ref, business_id, sender_number, received_at):
     sender = sender_ref.get().to_dict() or {}
     seed = sender.get("seed") or secrets.token_hex(16)
     token = _digest(settings, f"chat:{sender_ref.id}:{seed}")
@@ -136,14 +140,22 @@ def _conversation(database, settings, sender_ref, business_id, sender_number):
     reference = database.collection("publicChatSessions").document(session_id) if session_id else None
     session = reference.get().to_dict() if reference else None
     now = datetime.now(timezone.utc)
+    channel_details = {
+        "whatsappNumber": sender_number,
+        "whatsappPhoneNumberId": settings["PHONE_NUMBER_ID"],
+        "whatsappSellerConnection": bool(settings.get("SESSION_SECRET")),
+        "whatsappLastInboundAt": received_at,
+    }
     if session and session.get("businessId") == business_id and session.get("channel") == "whatsapp":
         if session.get("status") in {"active", "completed"}:
             updates = {}
             # The verified sender can continue their own chat after its browser-token lifetime.
             if session.get("expiresAt") and session["expiresAt"] <= now:
                 updates["expiresAt"] = now + timedelta(hours=24)
-            # Older sessions were keyed by a hash. Recover the number from the next signed event.
-            if not session.get("whatsappNumber"):
+            # Only a verified inbound message can bind a reply recipient or open the reply window.
+            if not session.get("whatsappLastInboundAt") or received_at > session["whatsappLastInboundAt"]:
+                updates.update(channel_details)
+            elif not session.get("whatsappNumber"):
                 updates["whatsappNumber"] = sender_number
             if updates:
                 reference.update(updates)
@@ -154,14 +166,18 @@ def _conversation(database, settings, sender_ref, business_id, sender_number):
                                          whatsapp_token=token, whatsapp_number=sender_number)
     if session["business"]["id"] != business_id:
         raise ApiError("whatsapp_store_unavailable", "The configured store changed. Please retry.", 503)
+    database.collection("publicChatSessions").document(session["sessionId"]).update(channel_details)
     sender_ref.set({"seed": seed, "sessionId": session["sessionId"]}, merge=True)
-    return session["sessionId"], token, {}
+    return session["sessionId"], token, {"newWhatsAppChat": True}
 
 
 def _reply(database, settings, sender_ref, business_id, message):
     storefront = _store_url(settings)
     kind = message.get("type")
-    session_id, token, session = _conversation(database, settings, sender_ref, business_id, message["from"])
+    session_id, token, session = _conversation(
+        database, settings, sender_ref, business_id, message["from"],
+        datetime.fromtimestamp(int(message["timestamp"]), timezone.utc),
+    )
     if session.get("aiPaused"):
         # A seller taking over should still see customer messages, with no automated response.
         content = message.get("text") or {}
@@ -183,11 +199,44 @@ def _reply(database, settings, sender_ref, business_id, message):
         raw_body = action["text"]
     elif kind == "text":
         raw_body = (message.get("text") or {}).get("body")
+    elif kind == "image" and not session.get("newWhatsAppChat"):
+        if session.get("state") == "completed" and session.get("orderId"):
+            _, order, _ = _payment_order(database, database.collection("publicChatSessions").document(session_id),
+                                         session["orderId"], business_id)
+            if can_report_chat_transfer(order):
+                return f"Upload the receipt and enter the amount on Vendly: {_payment_url(settings, session_id, order['id'])}"
+        media = message.get("image") or {}
+        return attach_public_chat_image(database, session_id, token, {
+            "image": _download_image(settings, media.get("id")),
+            "caption": str(media.get("caption") or "")[:300],
+        })["message"]
     else:
-        return "Please send a text message. For bank details or receipt uploads, reply 'payment link'."
+        return language_prompt() if session.get("newWhatsAppChat") else (
+            "Please send a text message or photo. For bank details or receipt uploads, reply 'payment link'."
+        )
     body = raw_body.strip() if isinstance(raw_body, str) else ""
     if not body or len(body) > 2000:
         return "Please send a text message of up to 2,000 characters."
+
+    # A language choice is a preference, never a name, address or checkout instruction.
+    language = action.get("language") or {
+        "english": "en", "sinhala": "si", "සිංහල": "si", "tamil": "ta", "தமிழ்": "ta",
+    }.get(body.casefold())
+    if not language and not session.get("newWhatsAppChat"):
+        language = requested_language(body) if len(body.split()) <= 3 else None
+    if language in LANGUAGES:
+        database.collection("publicChatSessions").document(session_id).update({"language": language})
+        return {
+            "fallback": {
+                "en": "I’ll reply in English. Ask me about a product or type 'Show products'.",
+                "si": "මම සිංහලෙන් පිළිතුරු දෙන්නම්. ඔබට අවශ්‍ය නිෂ්පාදනය ගැන අහන්න.",
+                "ta": "நான் தமிழில் பதிலளிப்பேன். உங்களுக்குத் தேவையான பொருளைப் பற்றி கேளுங்கள்.",
+            }[language],
+            "preserveMenu": not action.get("language"),
+        }
+    if session.get("newWhatsAppChat"):
+        return language_prompt()
+
     if body.casefold() in {"help", "seller", "human"}:
         return f"Contact the seller directly through the store: {storefront}#contact"
 
@@ -200,6 +249,8 @@ def _reply(database, settings, sender_ref, business_id, message):
         return "There is no active order in this chat awaiting a bank transfer."
 
     product_choice = {"whatsapp_product_id": action["productId"]} if action.get("productId") else {}
+    if action:
+        product_choice["whatsapp_button"] = True
     response = answer_public_message(database, session_id, token, {"message": body}, **product_choice)
     if response.get("aiPaused"):
         return None
@@ -211,20 +262,90 @@ def _reply(database, settings, sender_ref, business_id, message):
     return format_reply(response, text, body, storefront, action)
 
 
-def _send_reply(settings, recipient, reply, event_ref):
-    def send(payload):
-        return httpx.post(
-            f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{settings['PHONE_NUMBER_ID']}/messages",
-            headers={"Authorization": f"Bearer {settings['ACCESS_TOKEN']}"},
-            params={"appsecret_proof": hmac.new(settings["APP_SECRET"].encode(), settings["ACCESS_TOKEN"].encode(),
-                                               hashlib.sha256).hexdigest()},
-            json={"messaging_product": "whatsapp", "to": recipient, **payload},
-            timeout=8,
+def _download_image(settings, media_id):
+    # Bind the lookup to this seller's number and send the bearer token only to Meta.
+    if not isinstance(media_id, str) or not re.fullmatch(r"[0-9]{1,30}", media_id):
+        raise ApiError("whatsapp_image_invalid", "This WhatsApp image could not be opened.", 422)
+    headers = {"Authorization": f"Bearer {settings['ACCESS_TOKEN']}"}
+    try:
+        lookup = httpx.get(
+            f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{media_id}",
+            headers=headers, params={"phone_number_id": settings["PHONE_NUMBER_ID"]}, timeout=5,
         )
+        lookup.raise_for_status()
+        url = lookup.json()["url"]
+        parts = urlsplit(url)
+        if (parts.scheme, parts.netloc) != ("https", "lookaside.fbsbx.com"):
+            raise ValueError("Unexpected media host")
+        with httpx.stream("GET", url, headers=headers, timeout=5) as response:
+            response.raise_for_status()
+            mime = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if mime not in {"image/jpeg", "image/png"}:
+                raise ValueError("Unsupported media type")
+            data = bytearray()
+            for chunk in response.iter_bytes(chunk_size=65536):
+                data.extend(chunk)
+                if len(data) > MAX_IMAGE_BYTES:
+                    raise ValueError("Image too large")
+        return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+        raise ApiError("whatsapp_image_invalid", "This WhatsApp image could not be opened.", 422) from error
 
-    def send_text(text):
-        return send({"type": "text", "text": {"body": text[:4096], "preview_url": False}})
 
+def _text_messages(text):
+    # WhatsApp caps each text message. Prefer existing line breaks for long descriptions.
+    while len(text) > 4096:
+        boundary = text.rfind("\n", 1, 4096)
+        cut = boundary + 1 if boundary >= 2048 else 4096
+        yield {"text": text[:cut]}
+        text = text[cut:]
+    if text:
+        yield {"text": text}
+
+
+def _post_message(settings, recipient, payload):
+    return httpx.post(
+        f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{settings['PHONE_NUMBER_ID']}/messages",
+        headers={"Authorization": f"Bearer {settings['ACCESS_TOKEN']}"},
+        params={"appsecret_proof": hmac.new(settings["APP_SECRET"].encode(), settings["ACCESS_TOKEN"].encode(),
+                                           hashlib.sha256).hexdigest()},
+        json={"messaging_product": "whatsapp", "to": recipient, **payload},
+        timeout=8,
+    )
+
+
+def _text_payload(text):
+    return {"type": "text", "text": {"body": text, "preview_url": False}}
+
+
+def send_whatsapp_seller_message(database, business_id, session, message):
+    # The browser cannot choose the recipient or the sending account.
+    recipient = session.get("whatsappNumber") or ""
+    phone_id = session.get("whatsappPhoneNumberId")
+    last_inbound = session.get("whatsappLastInboundAt")
+    if not phone_id or not isinstance(recipient, str) or not re.fullmatch(r"[0-9]{6,20}", recipient) or not last_inbound:
+        raise ApiError("whatsapp_recipient_unavailable", "Ask the customer to send a new WhatsApp message before replying.", 409)
+    if last_inbound <= datetime.now(timezone.utc) - timedelta(hours=24):
+        raise ApiError("whatsapp_window_closed", "The WhatsApp reply window has closed. The customer needs to message you again.", 409)
+    if session.get("whatsappSellerConnection"):
+        settings = seller_whatsapp_config(database, business_id)
+    else:
+        settings = pilot_config()
+        if resolve_short_link(database, settings["STORE_CODE"], "store")["businessId"] != business_id:
+            raise ApiError("whatsapp_unavailable", "WhatsApp connection is unavailable.", 404)
+    if settings["PHONE_NUMBER_ID"] != phone_id:
+        raise ApiError("whatsapp_connection_changed", "The connected WhatsApp number has changed. Ask the customer to message the new number.", 409)
+
+    try:
+        response = _post_message(settings, recipient, _text_payload(message))
+        response.raise_for_status()
+    except httpx.RequestError:
+        raise ApiError("whatsapp_delivery_unknown", "WhatsApp did not confirm the send. Check the conversation before trying again.", 503) from None
+    except httpx.HTTPStatusError:
+        raise ApiError("whatsapp_delivery_failed", "WhatsApp rejected the reply. Check the connection and try again.", 503) from None
+
+
+def _send_reply(settings, recipient, reply, event_ref):
     def rejected_format(response):
         if response.status_code != 400:
             return False
@@ -234,26 +355,33 @@ def _send_reply(settings, recipient, reply, event_ref):
             return False
 
     try:
+        # Older queued galleries still use the photos field. New replies can mix text and photos.
         if isinstance(reply, str):
-            response = send_text(reply)
-        elif "photos" in reply:
-            photos = reply["photos"]
-            for index, photo in enumerate(photos):
-                response = send({"type": "image", "image": {"link": photo}})
-                if rejected_format(response):
-                    response = send_text(photo)
-                response.raise_for_status()
-                # Resume after the last accepted photo if Meta retries the webhook.
-                event_ref.update({"reply": {**reply, "photos": photos[index + 1:]}})
-            return
-        elif not reply.get("interactive"):
-            response = send_text(reply["fallback"])
-        else:
-            response = send({"type": "interactive", "interactive": reply["interactive"]})
+            reply = {"fallback": reply}
+        followups = reply.get("followups") or [{"photo": photo} for photo in reply.get("photos", [])]
+        fallback = reply.get("fallback", "")
+        if reply.get("interactive"):
+            response = _post_message(settings, recipient, {"type": "interactive", "interactive": reply["interactive"]})
             if rejected_format(response):
-                # A rejected card can fall back to text without repeating the checkout turn.
-                response = send_text(reply["fallback"])
-        response.raise_for_status()
+                followups = [{"text": fallback}, *followups]
+            else:
+                response.raise_for_status()
+        elif fallback:
+            followups = [{"text": fallback}, *followups]
+        messages = []
+        for item in followups:
+            messages.extend(_text_messages(item["text"]) if "text" in item else [item])
+        for index, item in enumerate(messages):
+            # Checkpoint before each send so retries skip the accepted card and earlier messages.
+            if index or reply.get("interactive"):
+                event_ref.update({"reply": {"followups": messages[index:]}})
+            if "photo" in item:
+                response = _post_message(settings, recipient, {"type": "image", "image": {"link": item["photo"]}})
+                if rejected_format(response):
+                    response = _post_message(settings, recipient, _text_payload(item["photo"]))
+            else:
+                response = _post_message(settings, recipient, _text_payload(item["text"]))
+            response.raise_for_status()
     except httpx.HTTPError as error:
         # Avoid logging provider bodies, customer messages or access tokens.
         raise ApiError("whatsapp_delivery_failed", "WhatsApp reply could not be delivered.", 503) from error
@@ -287,8 +415,9 @@ def handle_whatsapp_event(database, settings, message, business_id):
             else:
                 try:
                     reply = _reply(database, settings, sender_ref, business_id, message)
-                except ApiError:
-                    reply = "Vendly could not finish that message. Ask for your order status or reply 'seller' for help."
+                except ApiError as error:
+                    reply = (str(error) if error.code == "whatsapp_image_invalid" else
+                             "Vendly could not finish that message. Ask for your order status or reply 'seller' for help.")
             # Persist the reply and its controls together. A later turn supersedes the menu.
             batch = database.batch()
             batch.update(event_ref, {"state": "ready", "reply": reply})
