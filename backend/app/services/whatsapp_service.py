@@ -188,7 +188,7 @@ def _reply(database, settings, sender_ref, business_id, message):
     if order.get("paymentRequest"):
         return f"{text}\n\nPay or upload your receipt on Vendly: {_payment_url(settings, session_id, order['id'])}"
 
-    return format_reply(response, text, body, storefront)
+    return format_reply(response, text, body, storefront, action)
 
 
 def _send_reply(settings, recipient, reply):

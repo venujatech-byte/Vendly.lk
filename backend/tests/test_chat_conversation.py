@@ -1622,6 +1622,23 @@ def test_a_named_category_is_compared_without_anything_on_screen(chat, monkeypat
     assert all(item["categoryName"] == "Earbuds" for item in reply["products"])
 
 
+def test_whatsapp_compares_the_current_product_in_readable_sections(chat, monkeypatch):
+    chat.session["channel"] = "whatsapp"
+    products = big_catalogue()
+    products[6]["warrantyPeriodMonths"] = 1
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *a: {
+        "business": {"name": "Test Store"}, "products": products,
+    })
+    response = answer_public_message(
+        FakeBusinessDatabase(chat.bank), "session-1", "token", {"message": "compare similar products"},
+        whatsapp_product_id="p6",
+    )
+    assert [product["id"] for product in response["products"]] == ["p6", "p0", "p3", "p9"]
+    assert "*Product 6*\nPrice: LKR 1,000.06 · Warranty: 1 month" in response["message"]
+    assert "Lowest price: *Product 0*" in response["message"]
+    assert "|" not in response["message"]
+
+
 def test_comparing_one_product_asks_what_to_compare_it_with(chat):
     chat.session["lastShownProductIds"] = ["buds"]
 

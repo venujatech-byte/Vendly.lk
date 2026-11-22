@@ -295,7 +295,7 @@ def test_store_product_list_photo_card_and_taps_use_vendly_actions(pilot, monkey
     assert message()["header"]["image"]["link"] == "https://images.example.test/mug.jpg"
     assert "Ceramic mug" in message()["body"]["text"]
     order = message()["action"]["buttons"][0]["reply"]
-    assert order["title"] == "Order now"
+    assert order["title"] == "Order this"
     assert tap("stale-list", "list_reply", row["id"]).status_code == 200
     assert answer.call_count == 2
     assert tap("order", "button_reply", order["id"]).status_code == 200
@@ -325,3 +325,50 @@ def test_rejected_photo_card_falls_back_without_repeating_the_bot_turn(pilot, mo
     answer.assert_called_once()
     assert sent.call_args_list[0].kwargs["json"]["type"] == "interactive"
     assert "The mug has a lid." in sent.call_args.kwargs["json"]["text"]["body"]
+
+
+def test_product_card_has_short_copy_and_its_gallery_and_actions_are_tappable(pilot, monkeypatch):
+    application, _, sent = pilot
+    client = application.test_client()
+    cover = "https://images.example.test/cover.jpg"
+    second = "https://images.example.test/angle.jpg"
+    product = {
+        "id": "mug", "name": "Test Mug", "sellingPriceMinor": 125000, "warrantyPeriodMonths": 1,
+        "description": "✨ Marketing title. Product Overview: Ceramic mug. Second sentence. Key Highlights: Extra copy.",
+        "media": [{"url": cover}, {"url": "http://insecure.example.test/file.jpg"}, {"url": second}, {"url": cover}],
+        "variants": [{"id": "variant"}],
+    }
+    detail = {"action": "show-product", "state": "browsing", "message": "Here are the details for Test Mug.",
+              "product": product}
+    review = {"action": "show-reviews", "state": "browsing", "message": "Verified reviews for Test Mug.",
+              "product": product, "reviewSummary": {"averageRating": 5, "reviewCount": 1},
+              "reviews": [{"rating": 5, "reviewText": "Good size", "customerName": "Private test reviewer"}]}
+    answer = Mock(side_effect=[detail, detail, detail, detail, review])
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+
+    def card():
+        return sent.call_args.kwargs["json"]["interactive"]
+
+    def button(title):
+        return next(item["reply"]["id"] for item in card()["action"]["buttons"] if item["reply"]["title"] == title)
+
+    def tap(event, kind, identifier):
+        assert webhook(client, message_id=event, interactive={
+            "type": kind, kind: {"id": identifier},
+        }).status_code == 200
+
+    assert webhook(client, text="Test Mug").status_code == 200
+    assert card()["header"]["image"]["link"] == cover
+    assert card()["body"]["text"] == "*Test Mug*\n*LKR 1,250.00*\nIn stock · Warranty: 1 month\n\nCeramic mug."
+    tap("photo-two", "button_reply", button("More photos"))
+    assert card()["header"]["image"]["link"] == second
+    assert "Photo 2 of 2" in card()["body"]["text"]
+    tap("back", "button_reply", button("Back to product"))
+    tap("options", "button_reply", button("More options"))
+    rows = {row["title"]: row["id"] for row in card()["action"]["sections"][0]["rows"]}
+    assert {"Show similar", "Compare similar", "Reviews", "Delivery fee?"} <= rows.keys()
+    tap("reviews", "list_reply", rows["Reviews"])
+    assert answer.call_args.args[3] == {"message": "show product reviews"}
+    assert answer.call_args.kwargs["whatsapp_product_id"] == "mug"
+    assert "Good size" in card()["body"]["text"]
+    assert "Private test reviewer" not in card()["body"]["text"]

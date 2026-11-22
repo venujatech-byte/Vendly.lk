@@ -1809,7 +1809,7 @@ def products_with_features(products, terms):
     ]
 
 
-def comparison_table(products):
+def comparison_table(products, *, whatsapp=False):
     """Build a spec table from stored facts, with no AI call.
 
     The model is the better comparer, but it is not always available - the free
@@ -1825,7 +1825,7 @@ def comparison_table(products):
         (
             "Warranty",
             [
-                f"{item['warrantyPeriodMonths']} months"
+                f"{item['warrantyPeriodMonths']} {'month' if whatsapp and item['warrantyPeriodMonths'] == 1 else 'months'}"
                 if item.get("warrantyPeriodMonths")
                 else "-"
                 for item in products
@@ -1843,6 +1843,15 @@ def comparison_table(products):
         ("Brand", [item.get("brand") or "-" for item in products]),
     ]
     rows = [(label, values) for label, values in rows if any(v != "-" for v in values)]
+    cheapest = min(products, key=lambda item: item.get("sellingPriceMinor", 0))
+    if whatsapp:
+        # WhatsApp can't render the storefront's Markdown table.
+        sections = []
+        for index, product in enumerate(products):
+            facts = [f"{label}: {values[index]}" for label, values in rows if values[index] != "-"]
+            sections.append(f"*{product['name']}*\n" + " · ".join(facts))
+        return "*Product comparison*\n\n" + "\n\n".join(sections) + f"\n\nLowest price: *{cheapest['name']}*."
+
     names = [item.get("name", "") for item in products]
     lines = [
         "| Spec | " + " | ".join(names) + " |",
@@ -1850,7 +1859,6 @@ def comparison_table(products):
     ]
     lines += ["| " + label + " | " + " | ".join(values) + " |" for label, values in rows]
 
-    cheapest = min(products, key=lambda item: item.get("sellingPriceMinor", 0))
     return (
         "Here is how they compare:\n\n"
         + "\n".join(lines)
@@ -4977,7 +4985,11 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
         named_scope = find_category_request(message, products, require_cue=False)
         on_screen = products_by_ids(products, session.get("lastShownProductIds"))
 
-        if len(matched_by_name) > 1:
+        if whatsapp_product_id:
+            to_compare = [whatsapp_product, *category_products(
+                products, whatsapp_product.get("categoryName"), whatsapp_product_id,
+            )]
+        elif len(matched_by_name) > 1:
             to_compare = matched_by_name
         elif named_scope:
             # "compare the power banks" carries its own scope, so it does not
@@ -5004,15 +5016,17 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
                 if item.get("id") not in picked
             ]
 
-        to_compare = to_compare[:MAX_COMPARE_PRODUCTS]
+        # Keep a whole comparison readable on a phone, with a tappable list below it.
+        is_whatsapp = session.get("channel") == "whatsapp"
+        to_compare = to_compare[:4 if is_whatsapp else MAX_COMPARE_PRODUCTS]
 
         if len(to_compare) > 1:
-            table = generate_comparison_answer(to_compare, language)
+            table = None if is_whatsapp else generate_comparison_answer(to_compare, language)
 
             # The model reads the descriptions and compares whatever features
             # the seller wrote about. Without it, the stored fields still make
             # a usable table - worse, but not nothing.
-            table = table or comparison_table(to_compare)
+            table = table or comparison_table(to_compare, whatsapp=is_whatsapp)
 
             if table:
                 for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
@@ -5061,7 +5075,10 @@ def answer_public_message(database, session_id, provided_token, payload, *, what
             # facts is worse than the model's reasoning but far better than
             # no answer.
             fell_back = not comparison
-            comparison = comparison or comparison_table(on_screen)
+            comparison = comparison or comparison_table(
+                on_screen[:4] if session.get("channel") == "whatsapp" else on_screen,
+                whatsapp=session.get("channel") == "whatsapp",
+            )
 
             if comparison:
                 for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):

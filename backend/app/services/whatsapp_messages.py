@@ -1,3 +1,4 @@
+import re
 import secrets
 from ipaddress import ip_address
 from urllib.parse import quote, urlsplit
@@ -15,11 +16,12 @@ def selected_action(message, menu):
     return menu.get(action_id) if isinstance(action_id, str) else None
 
 
-def product_photo(product):
+def product_photos(product):
     # Use seller-published images only. No file is downloaded by Vendly here.
     urls = [item.get("url") for item in product.get("media", []) if item.get("type", "image") == "image"]
     urls.extend(item.get("imageUrl") for item in product.get("variants", []))
-    for url in urls:
+    photos = []
+    for url in dict.fromkeys(urls):
         if not isinstance(url, str) or not url:
             continue
         try:
@@ -34,8 +36,8 @@ def product_photo(product):
                 pass
         except ValueError:
             continue
-        return url
-    return ""
+        photos.append(url)
+    return photos
 
 
 def _money(minor):
@@ -74,7 +76,74 @@ def _list(text, label, entries, fallback):
     return _interactive("list", text, {"button": label, "sections": [{"rows": rows}]}, choices, fallback=fallback)
 
 
-def format_reply(response, text, body, storefront):
+def _excerpt(text, limit):
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return (text[:limit].rsplit(" ", 1)[0] or text[:limit]).rstrip(",;:") + "…"
+
+
+def _product_reply(product, text, storefront, action):
+    pick_product = {"text": "show selected product", "productId": product["id"]}
+    link = f"{storefront.split('/s/', 1)[0]}/p/{quote(product['shortCode'], safe='')}" if product.get("shortCode") else ""
+    photos = product_photos(product)
+    if action.get("productOptions"):
+        rows = [
+            ("Show similar", "Browse alternatives", {**pick_product, "text": "show similar products"}),
+            ("Compare similar", "Compare prices, warranty and stock", {**pick_product, "text": "compare similar products"}),
+            ("Reviews", "Read approved buyer reviews", {**pick_product, "text": "show product reviews"}),
+            ("Delivery fee?", "Check the courier charge for your district", {"text": "delivery fee"}),
+            ("Browse products", "", {"text": "show products"}),
+            ("Back to product", "", pick_product),
+        ]
+        return _list(f"*{product['name']}*\nChoose what you would like to see.", "Choose an action", rows,
+                     "Type 'show similar products', 'compare similar products', 'reviews', or 'delivery fee'.")
+
+    if "photoIndex" in action and photos:
+        index = min(action["photoIndex"], len(photos) - 1)
+        buttons = []
+        if index > 0:
+            buttons.append(("Previous photo", {**pick_product, "photoIndex": index - 1}))
+        if index + 1 < len(photos):
+            buttons.append(("Next photo", {**pick_product, "photoIndex": index + 1}))
+        buttons.append(("Back to product", pick_product))
+        title = f"*{product['name']}*\nPhoto {index + 1} of {len(photos)}"
+        return _buttons(title, buttons, image=photos[index], fallback=f"{title}\n{photos[index]}")
+
+    variants = product.get("variants") or []
+    prices = {variant["sellingPriceMinor"] for variant in variants if variant.get("sellingPriceMinor")}
+    price = min(prices) if prices else product.get("sellingPriceMinor", 0)
+    price_label = ("From " if len(prices) > 1 else "") + _money(price)
+    description = str(product.get("description") or product.get("aiDescription") or "")
+    description = re.split(r"\bproduct overview\s*:\s*", description, maxsplit=1, flags=re.I)[-1]
+    description = re.split(r"\b(?:key highlights|key features|specifications)\s*:", description, maxsplit=1, flags=re.I)[0].strip()
+    first_sentence = re.split(r"(?<=[.!?])\s+", description, maxsplit=1)[0]
+
+    facts = ["In stock" if variants else "Out of stock"]
+    warranty = product.get("warrantyPeriodMonths")
+    if warranty:
+        facts.append(f"Warranty: {warranty} {'month' if warranty == 1 else 'months'}")
+    # Keep the shop facts prominent and use the public product page for the full description.
+    detail = f"*{product['name']}*\n*{price_label}*\n" + " · ".join(facts)
+    answer = "" if text.startswith("Here are the details for ") else _excerpt(text, 250)
+    for part in (answer, _excerpt(first_sentence, 175), f"Full details: {link}" if link else ""):
+        if part and part not in detail:
+            detail += f"\n\n{part}"
+
+    options = []
+    if variants:
+        options.append(("Order this", {**pick_product, "text": "I want to order"}))
+    if photos:
+        options.append(("More photos" if len(photos) > 1 else "View photo",
+                        {**pick_product, "photoIndex": 1 if len(photos) > 1 else 0}))
+    options.append(("More options", {**pick_product, "productOptions": True}))
+    fallback = detail + (f'\nReply "I want to order {product["name"]}" to choose a quantity.' if variants else "")
+    if photos:
+        fallback += f"\n\nProduct photo: {photos[0]}"
+    return _buttons(detail, options, image=photos[0] if photos else "", fallback=fallback)
+
+
+def format_reply(response, text, body, storefront, action=None):
     # Keep checkout state and amount validation in the existing storefront bot.
     state = response.get("state")
     product = response.get("product") or {}
@@ -104,27 +173,24 @@ def format_reply(response, text, body, storefront):
         return text
 
     if response.get("action") == "show-product" and product.get("id"):
-        photo = product_photo(product)
-        variants = product.get("variants") or []
-        prices = {variant["sellingPriceMinor"] for variant in variants if variant.get("sellingPriceMinor")}
-        price = min(prices) if prices else product.get("sellingPriceMinor", 0)
-        price_label = ("From " if len(prices) > 1 else "") + _money(price)
-        description = " ".join(str(product.get("description") or product.get("aiDescription") or "").split())[:550]
-        # Preserve the answer when a customer asks a specific product question.
-        answer = "" if text.startswith("Here are the details for ") else text
-        detail = "\n\n".join(filter(None, [f"*{product['name']}*\n{price_label}", answer, description]))
-        if product.get("shortCode"):
-            origin = storefront.split("/s/", 1)[0]
-            detail += f"\nMore details: {origin}/p/{quote(product['shortCode'], safe='')}"
-        order = [("Order now", {"text": "I want to order", "productId": product["id"]})] if variants else []
-        options = order + [
-            ("Compare similar", {"text": "show similar products"}),
-            ("Browse products", {"text": "show products"}),
-        ]
-        fallback = detail + (f'\nReply "I want to order {product["name"]}" to choose a quantity.' if order else "")
-        if photo:
-            fallback = f"{fallback}\n\nProduct photo: {photo}"
-        return _buttons(detail, options, image=photo, fallback=fallback)
+        return _product_reply(product, text, storefront, action or {})
+
+    if response.get("action") == "show-reviews" and product.get("id"):
+        summary = response.get("reviewSummary") or {}
+        count = summary.get("reviewCount", 0)
+        if count:
+            text += f"\n\n*{summary['averageRating']:.1f}/5* · {count} {'review' if count == 1 else 'reviews'}"
+        for review in (response.get("reviews") or [])[:3]:
+            comment = _excerpt(review.get("reviewText") or "Rating only.", 130)
+            text += f"\n\n*{review['rating']}/5*\n{comment}"
+        return _buttons(text, [
+            ("Back to product", {"text": "show selected product", "productId": product["id"]}),
+        ])
+
+    if response.get("action") == "product-answer":
+        # Separate the supplied product details from uncertainty and handoff copy.
+        return (text.replace(" If that does not answer", "\n\nIf that does not answer")
+                .replace(" One of our agents will contact", "\n\nOne of our agents will contact"))
 
     if response.get("cartSummary") and response.get("action") in {"show-cart", "start-order"}:
         return _buttons(text, [
