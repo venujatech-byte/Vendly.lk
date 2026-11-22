@@ -14,6 +14,7 @@ from app.core.errors import ApiError
 from app.services.order_service import can_report_chat_transfer
 from app.services.public_catalog_service import resolve_short_link
 from app.services.public_chat_service import answer_public_message, create_public_chat_session, submit_chat_payment
+from app.services.whatsapp_messages import format_reply, selected_action
 
 
 def pilot_config():
@@ -148,9 +149,21 @@ def _conversation(database, settings, sender_ref, business_id):
 
 def _reply(database, settings, sender_ref, business_id, message):
     storefront = _store_url(settings)
-    if message.get("type") != "text":
+    kind = message.get("type")
+    action = {}
+    if kind == "interactive":
+        sender = sender_ref.get().to_dict() or {}
+        menu = sender.get("menu") or {}
+        expires_at = sender.get("menuExpiresAt")
+        action = selected_action(message, menu) if expires_at and expires_at > datetime.now(timezone.utc) else None
+        if not action:
+            return {"fallback": "That choice has expired. Use your latest options or type what you would like.",
+                    "preserveMenu": True}
+        raw_body = action["text"]
+    elif kind == "text":
+        raw_body = (message.get("text") or {}).get("body")
+    else:
         return "Please send a text message. For bank details or receipt uploads, reply 'payment link'."
-    raw_body = (message.get("text") or {}).get("body")
     body = raw_body.strip() if isinstance(raw_body, str) else ""
     if not body or len(body) > 2000:
         return "Please send a text message of up to 2,000 characters."
@@ -166,7 +179,8 @@ def _reply(database, settings, sender_ref, business_id, message):
                 return f"Open your private Vendly payment page: {_payment_url(settings, session_id, session['orderId'])}"
         return "There is no active order in this chat awaiting a bank transfer."
 
-    response = answer_public_message(database, session_id, token, {"message": body})
+    product_choice = {"whatsapp_product_id": action["productId"]} if action.get("productId") else {}
+    response = answer_public_message(database, session_id, token, {"message": body}, **product_choice)
     if response.get("aiPaused"):
         return f"The seller is handling this conversation. Contact them here: {storefront}#contact"
     text = response.get("message") or "Ask for a product by name, or reply 'seller' for help."
@@ -174,25 +188,38 @@ def _reply(database, settings, sender_ref, business_id, message):
     if order.get("paymentRequest"):
         return f"{text}\n\nPay or upload your receipt on Vendly: {_payment_url(settings, session_id, order['id'])}"
 
-    # The storefront shows rich product cards. Give WhatsApp readers a usable text list.
-    products = response.get("products") or []
-    names = [product["name"] for product in products[:6] if product.get("name") and product["name"] not in text]
-    if names:
-        text += "\n\n" + "\n".join(f"• {name}" for name in dict.fromkeys(names))
-    return text
+    return format_reply(response, text, body, storefront)
 
 
-def _send_text(settings, recipient, reply):
-    try:
-        response = httpx.post(
+def _send_reply(settings, recipient, reply):
+    def send(payload):
+        return httpx.post(
             f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{settings['PHONE_NUMBER_ID']}/messages",
             headers={"Authorization": f"Bearer {settings['ACCESS_TOKEN']}"},
             params={"appsecret_proof": hmac.new(settings["APP_SECRET"].encode(), settings["ACCESS_TOKEN"].encode(),
                                                hashlib.sha256).hexdigest()},
-            json={"messaging_product": "whatsapp", "to": recipient, "type": "text",
-                  "text": {"body": reply[:4096], "preview_url": False}},
+            json={"messaging_product": "whatsapp", "to": recipient, **payload},
             timeout=8,
         )
+
+    def send_text(text):
+        return send({"type": "text", "text": {"body": text[:4096], "preview_url": False}})
+
+    try:
+        if isinstance(reply, str):
+            response = send_text(reply)
+        elif not reply.get("interactive"):
+            response = send_text(reply["fallback"])
+        else:
+            response = send({"type": "interactive", "interactive": reply["interactive"]})
+            if response.status_code == 400:
+                # A rejected card can fall back to text without repeating the checkout turn.
+                try:
+                    code = response.json().get("error", {}).get("code")
+                except (ValueError, AttributeError):
+                    code = None
+                if code in {100, 131009, 131051}:
+                    response = send_text(reply["fallback"])
         response.raise_for_status()
     except httpx.HTTPError as error:
         # Avoid logging provider bodies, customer messages or access tokens.
@@ -229,8 +256,15 @@ def handle_whatsapp_event(database, settings, message, business_id):
                     reply = _reply(database, settings, sender_ref, business_id, message)
                 except ApiError:
                     reply = "Vendly could not finish that message. Ask for your order status or reply 'seller' for help."
-            event_ref.update({"state": "ready", "reply": reply})
-        _send_text(settings, sender, reply)
+            # Persist the reply and its controls together. A later turn supersedes the menu.
+            batch = database.batch()
+            batch.update(event_ref, {"state": "ready", "reply": reply})
+            if isinstance(reply, str) or not reply.get("preserveMenu"):
+                menu = {} if isinstance(reply, str) else reply["menu"]
+                batch.update(sender_ref, {"menu": menu,
+                                          "menuExpiresAt": datetime.now(timezone.utc) + timedelta(minutes=20) if menu else None})
+            batch.commit()
+        _send_reply(settings, sender, reply)
         event_ref.update({"state": "sent", "reply": None})
     finally:
         _release_event(database, sender_ref, lease)

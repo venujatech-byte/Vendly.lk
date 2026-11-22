@@ -3056,7 +3056,7 @@ def _answer_chat_receipt_amount(database, session_reference, session, draft, mes
     return {"message": reply, "state": session["state"], "language": language}
 
 
-def answer_public_message(database, session_id, provided_token, payload):
+def answer_public_message(database, session_id, provided_token, payload, *, whatsapp_product_id=None):
     session_snapshot, session = authorize_public_chat_session(
         database,
         session_id,
@@ -3103,6 +3103,13 @@ def answer_public_message(database, session_id, provided_token, payload):
         }
     catalog = session_catalog(database, session)
     products = catalog["products"]
+    if whatsapp_product_id:
+        # Resolve a WhatsApp product tap against this store's current catalogue.
+        if session.get("channel") != "whatsapp" or current_state != "browsing":
+            raise ApiError("chat_action_expired", "This product choice has expired.", 409)
+        whatsapp_product = next((item for item in products if item["id"] == whatsapp_product_id), None)
+        if not whatsapp_product:
+            raise ApiError("chat_product_unavailable", "This product is no longer available.", 409)
     supplied_cart = (
         normalize_chat_cart(payload.get("cart"))
         if "cart" in payload
@@ -3275,6 +3282,13 @@ def answer_public_message(database, session_id, provided_token, payload):
             ),
             "customerDraft": customer_draft,
         }
+
+    if whatsapp_product_id and message == "show selected product":
+        # A list row selects its exact product even when its name matches a command or category.
+        return respond(
+            f"Here are the details for {whatsapp_product['name']}.",
+            "show-product", product=whatsapp_product, selected_product_id=whatsapp_product_id,
+        )
 
     # Change only the requested field while a new order is being collected.
     # The return state keeps the customer in the same checkout flow instead of
@@ -5107,6 +5121,9 @@ def answer_public_message(database, session_id, provided_token, payload):
 
     category_request = find_category_request(message, products)
     matching_products = find_matching_products(message, products)
+    if whatsapp_product_id:
+        category_request = None
+        matching_products = [whatsapp_product]
 
     # The classifier pulls the product out of a mixed sentence - "මට black bag
     # එකක් ඕන" yields "black bag" - which the catalogue matcher can then

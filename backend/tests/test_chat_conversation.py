@@ -948,6 +948,24 @@ def test_whatsapp_checkout_keeps_bank_details_in_vendly(chat, monkeypatch):
     assert create.call_args.args[3]["paymentMethod"] == "deposit"
 
 
+def test_whatsapp_photo_card_selects_and_orders_exact_catalog_product(chat):
+    chat.session["channel"] = "whatsapp"
+    database = FakeBusinessDatabase(chat.bank)
+    detail = answer_public_message(database, "session-1", "token", {"message": "show selected product"},
+                                   whatsapp_product_id="buds")
+    assert detail["action"] == "show-product"
+    assert detail["product"]["name"] == "GM2 Pro Earbuds"
+    assert chat.session["selectedProductId"] == "buds"
+
+    quantity = answer_public_message(database, "session-1", "token", {"message": "I want to order"},
+                                     whatsapp_product_id="buds")
+    assert quantity["state"] == "awaiting-item-quantity"
+    assert "4,500.00" in quantity["message"]
+    chat.say("2")
+    assert chat.cart == [{"variantId": "v-buds", "quantity": 2}]
+    assert chat.say("that's all")["state"] == "collecting-name"
+
+
 def test_the_recorded_payment_method_reaches_the_order(chat, monkeypatch):
     created = []
     monkeypatch.setattr(

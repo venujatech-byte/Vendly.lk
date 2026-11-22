@@ -102,6 +102,12 @@ connection metadata while credentials are encrypted in Firestore. To replace
 credentials, enter all fields again. Disconnect removes the stored credentials
 and stops webhook routing for that store.
 
+Products in WhatsApp are built from the store's published Vendly catalogue.
+Customers can open a product list, view a photo card, select a quantity and
+confirm an order with WhatsApp buttons. They can type replies if a button
+expires or their client cannot display it. A separate Meta catalogue is optional
+for other integrations and is not required by these cards.
+
 ### Optional server-configured WhatsApp pilot for one store
 
 Use Meta's WhatsApp Cloud API test number and an approved test recipient first.

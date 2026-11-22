@@ -46,10 +46,13 @@ def pilot(monkeypatch):
 
 
 def webhook(client, *, message_id=MESSAGE, phone_id=SETTINGS["PHONE_NUMBER_ID"], sender="94710000000",
-            text="Hi", signature=None, timestamp=None, path=WEBHOOK, app_secret=SETTINGS["APP_SECRET"]):
+            text="Hi", signature=None, timestamp=None, path=WEBHOOK, app_secret=SETTINGS["APP_SECRET"],
+            interactive=None):
     # Match the signed raw payload Meta posts to the webhook.
     message = {"from": sender, "id": message_id, "type": "text", "text": {"body": text},
                "timestamp": timestamp or str(int(datetime.now(timezone.utc).timestamp()))}
+    if interactive:
+        message.update(type="interactive", interactive=interactive)
     data = json.dumps({"object": "whatsapp_business_account", "entry": [{"changes": [
         {"field": "messages", "value": {"metadata": {"phone_number_id": phone_id}, "messages": [message]}},
     ]}]}).encode()
@@ -95,12 +98,13 @@ def test_verified_sender_gets_their_own_chat_and_support_link(pilot, monkeypatch
 
     def reply(_database, session_id, _token, _payload):
         assert ai_service.request_ai_text("synthetic") is None
-        return {"message": "Products available", "products": [{"name": "Test Mug"}]}
+        return {"message": "Products available", "state": "browsing",
+                "products": [{"id": "mug", "name": "Test Mug"}]}
 
     answer = Mock(side_effect=reply)
     monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
     assert webhook(client).status_code == 200
-    assert "Test Mug" in sent.call_args.kwargs["json"]["text"]["body"]
+    assert sent.call_args.kwargs["json"]["interactive"]["action"]["sections"][0]["rows"][0]["title"] == "Test Mug"
     assert webhook(client, message_id="second").status_code == 200
     assert webhook(client, message_id="another", sender="94720000000").status_code == 200
     first, second, other = (call.args[1] for call in answer.call_args_list)
@@ -251,3 +255,73 @@ def test_owner_can_connect_own_store_with_encrypted_secrets(pilot, monkeypatch):
     assert client.delete(route, headers=owner).json == {"configured": False}
     assert client.get(callback, query_string=query).status_code == 404
     assert client.put(other_route, headers=other, json=payload).status_code == 200
+
+
+def test_store_product_list_photo_card_and_taps_use_vendly_actions(pilot, monkeypatch):
+    application, _, sent = pilot
+    client = application.test_client()
+    product = {
+        "id": "mug", "shortCode": "mug-code", "name": "Test Mug", "sellingPriceMinor": 125000,
+        "description": "Ceramic mug", "media": [{"type": "image", "url": "https://images.example.test/mug.jpg"}],
+        "variants": [{"id": "mug-variant", "sellingPriceMinor": 125000}],
+    }
+    answer = Mock(side_effect=[
+        {"message": "Long greeting", "state": "browsing", "products": [product]},
+        {"message": "Here are the details for Test Mug.", "state": "browsing",
+         "action": "show-product", "product": product},
+        {"message": "How many?", "state": "awaiting-item-quantity", "product": product},
+        {"message": "Review your order", "state": "awaiting-confirmation", "action": "confirm-order"},
+        {"message": "Your order was placed.", "state": "completed"},
+    ])
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+
+    def message():
+        return sent.call_args.kwargs["json"]["interactive"]
+
+    def tap(event_id, kind, choice_id, **kwargs):
+        return webhook(client, message_id=event_id, interactive={
+            "type": kind, kind: {"id": choice_id, "title": "Injected display title"},
+        }, **kwargs)
+
+    assert webhook(client).status_code == 200
+    row = message()["action"]["sections"][0]["rows"][0]
+    assert row["title"] == "Test Mug"
+    assert row["description"] == "LKR 1,250.00"
+    assert tap("other-sender", "list_reply", row["id"], sender="94720000000").status_code == 200
+    assert "expired" in sent.call_args.kwargs["json"]["text"]["body"]
+    assert tap("product", "list_reply", row["id"]).status_code == 200
+    assert answer.call_args.args[3] == {"message": "show selected product"}
+    assert answer.call_args.kwargs["whatsapp_product_id"] == "mug"
+    assert message()["header"]["image"]["link"] == "https://images.example.test/mug.jpg"
+    assert "Ceramic mug" in message()["body"]["text"]
+    order = message()["action"]["buttons"][0]["reply"]
+    assert order["title"] == "Order now"
+    assert tap("stale-list", "list_reply", row["id"]).status_code == 200
+    assert answer.call_count == 2
+    assert tap("order", "button_reply", order["id"]).status_code == 200
+    assert answer.call_args.args[3] == {"message": "I want to order"}
+    quantity = message()["action"]["buttons"][1]["reply"]
+    assert tap("quantity", "button_reply", quantity["id"]).status_code == 200
+    assert answer.call_args.args[3] == {"message": "2"}
+    confirm = message()["action"]["buttons"][0]["reply"]
+    assert tap("confirm", "button_reply", confirm["id"]).status_code == 200
+    assert answer.call_args.args[3] == {"message": "confirm order"}
+    assert tap("duplicate-confirm", "button_reply", confirm["id"]).status_code == 200
+    assert answer.call_count == 5
+
+
+def test_rejected_photo_card_falls_back_without_repeating_the_bot_turn(pilot, monkeypatch):
+    application, _, sent = pilot
+    client = application.test_client()
+    answer = Mock(return_value={
+        "action": "show-product", "state": "browsing", "message": "The mug has a lid.",
+        "product": {"id": "mug", "name": "Test Mug", "description": "Ceramic mug",
+                    "media": [{"url": "https://images.example.test/mug.jpg"}]},
+    })
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    sent.side_effect = [httpx.Response(400, json={"error": {"code": 131009}}), sent.return_value]
+
+    assert webhook(client, text="Does it have a lid?").status_code == 200
+    answer.assert_called_once()
+    assert sent.call_args_list[0].kwargs["json"]["type"] == "interactive"
+    assert "The mug has a lid." in sent.call_args.kwargs["json"]["text"]["body"]
