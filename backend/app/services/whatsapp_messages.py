@@ -99,16 +99,9 @@ def _product_reply(product, text, storefront, action):
         return _list(f"*{product['name']}*\nChoose what you would like to see.", "Choose an action", rows,
                      "Type 'show similar products', 'compare similar products', 'reviews', or 'delivery fee'.")
 
-    if "photoIndex" in action and photos:
-        index = min(action["photoIndex"], len(photos) - 1)
-        buttons = []
-        if index > 0:
-            buttons.append(("Previous photo", {**pick_product, "photoIndex": index - 1}))
-        if index + 1 < len(photos):
-            buttons.append(("Next photo", {**pick_product, "photoIndex": index + 1}))
-        buttons.append(("Back to product", pick_product))
-        title = f"*{product['name']}*\nPhoto {index + 1} of {len(photos)}"
-        return _buttons(title, buttons, image=photos[index], fallback=f"{title}\n{photos[index]}")
+    if (action.get("showPhotos") or "photoIndex" in action) and photos:
+        # Keep the product card's order and options buttons usable after sending its gallery.
+        return {"photos": photos, "preserveMenu": True}
 
     variants = product.get("variants") or []
     prices = {variant["sellingPriceMinor"] for variant in variants if variant.get("sellingPriceMinor")}
@@ -135,7 +128,7 @@ def _product_reply(product, text, storefront, action):
         options.append(("Order this", {**pick_product, "text": "I want to order"}))
     if photos:
         options.append(("More photos" if len(photos) > 1 else "View photo",
-                        {**pick_product, "photoIndex": 1 if len(photos) > 1 else 0}))
+                        {**pick_product, "showPhotos": True}))
     options.append(("More options", {**pick_product, "productOptions": True}))
     fallback = detail + (f'\nReply "I want to order {product["name"]}" to choose a quantity.' if variants else "")
     if photos:

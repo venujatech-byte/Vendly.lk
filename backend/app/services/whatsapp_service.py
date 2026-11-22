@@ -211,7 +211,7 @@ def _reply(database, settings, sender_ref, business_id, message):
     return format_reply(response, text, body, storefront, action)
 
 
-def _send_reply(settings, recipient, reply):
+def _send_reply(settings, recipient, reply, event_ref):
     def send(payload):
         return httpx.post(
             f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{settings['PHONE_NUMBER_ID']}/messages",
@@ -225,21 +225,34 @@ def _send_reply(settings, recipient, reply):
     def send_text(text):
         return send({"type": "text", "text": {"body": text[:4096], "preview_url": False}})
 
+    def rejected_format(response):
+        if response.status_code != 400:
+            return False
+        try:
+            return response.json().get("error", {}).get("code") in {100, 131009, 131051, 131053}
+        except (ValueError, AttributeError):
+            return False
+
     try:
         if isinstance(reply, str):
             response = send_text(reply)
+        elif "photos" in reply:
+            photos = reply["photos"]
+            for index, photo in enumerate(photos):
+                response = send({"type": "image", "image": {"link": photo}})
+                if rejected_format(response):
+                    response = send_text(photo)
+                response.raise_for_status()
+                # Resume after the last accepted photo if Meta retries the webhook.
+                event_ref.update({"reply": {**reply, "photos": photos[index + 1:]}})
+            return
         elif not reply.get("interactive"):
             response = send_text(reply["fallback"])
         else:
             response = send({"type": "interactive", "interactive": reply["interactive"]})
-            if response.status_code == 400:
+            if rejected_format(response):
                 # A rejected card can fall back to text without repeating the checkout turn.
-                try:
-                    code = response.json().get("error", {}).get("code")
-                except (ValueError, AttributeError):
-                    code = None
-                if code in {100, 131009, 131051}:
-                    response = send_text(reply["fallback"])
+                response = send_text(reply["fallback"])
         response.raise_for_status()
     except httpx.HTTPError as error:
         # Avoid logging provider bodies, customer messages or access tokens.
@@ -291,7 +304,7 @@ def handle_whatsapp_event(database, settings, message, business_id):
                 if session_id else None
             )
             if not (active_session or {}).get("aiPaused"):
-                _send_reply(settings, sender, reply)
+                _send_reply(settings, sender, reply, event_ref)
         event_ref.update({"state": "sent", "reply": None})
     finally:
         _release_event(database, sender_ref, lease)

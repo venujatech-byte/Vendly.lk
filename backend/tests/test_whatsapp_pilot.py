@@ -332,11 +332,12 @@ def test_product_card_has_short_copy_and_its_gallery_and_actions_are_tappable(pi
     client = application.test_client()
     cover = "https://images.example.test/cover.jpg"
     second = "https://images.example.test/angle.jpg"
+    variant_photo = "https://images.example.test/variant.jpg"
     product = {
         "id": "mug", "name": "Test Mug", "sellingPriceMinor": 125000, "warrantyPeriodMonths": 1,
         "description": "✨ Marketing title. Product Overview: Ceramic mug. Second sentence. Key Highlights: Extra copy.",
         "media": [{"url": cover}, {"url": "http://insecure.example.test/file.jpg"}, {"url": second}, {"url": cover}],
-        "variants": [{"id": "variant"}],
+        "variants": [{"id": "variant", "imageUrl": variant_photo}],
     }
     detail = {"action": "show-product", "state": "browsing", "message": "Here are the details for Test Mug.",
               "product": product}
@@ -360,11 +361,26 @@ def test_product_card_has_short_copy_and_its_gallery_and_actions_are_tappable(pi
     assert webhook(client, text="Test Mug").status_code == 200
     assert card()["header"]["image"]["link"] == cover
     assert card()["body"]["text"] == "*Test Mug*\n*LKR 1,250.00*\nIn stock · Warranty: 1 month\n\nCeramic mug."
-    tap("photo-two", "button_reply", button("More photos"))
-    assert card()["header"]["image"]["link"] == second
-    assert "Photo 2 of 2" in card()["body"]["text"]
-    tap("back", "button_reply", button("Back to product"))
-    tap("options", "button_reply", button("More options"))
+    gallery = button("More photos")
+    options = button("More options")
+    before_gallery = sent.call_count
+    tap("gallery", "button_reply", gallery)
+    assert [call.kwargs["json"]["image"]["link"] for call in sent.call_args_list[before_gallery:]] == [
+        cover, second, variant_photo,
+    ]
+
+    # A redelivery resumes at the failed photo without re-running the bot or repeating the cover.
+    sent.side_effect = [sent.return_value, httpx.ReadTimeout("synthetic timeout"), sent.return_value, sent.return_value]
+    gallery_action = {"type": "button_reply", "button_reply": {"id": gallery}}
+    assert webhook(client, message_id="retry-gallery", interactive=gallery_action).status_code == 503
+    tap("retry-gallery", "button_reply", gallery)
+    assert [call.kwargs["json"]["image"]["link"] for call in sent.call_args_list[-4:]] == [
+        cover, second, second, variant_photo,
+    ]
+    assert answer.call_count == 3
+    sent.side_effect = None
+
+    tap("options", "button_reply", options)
     rows = {row["title"]: row["id"] for row in card()["action"]["sections"][0]["rows"]}
     assert {"Show similar", "Compare similar", "Reviews", "Delivery fee?"} <= rows.keys()
     tap("reviews", "list_reply", rows["Reviews"])
