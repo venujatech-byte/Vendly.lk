@@ -2586,7 +2586,8 @@ def _shared_customer_chat(database, business_id, customer_uid, new_reference, ne
     return save(database.transaction())
 
 
-def create_public_chat_session(database, payload, customer_uid=None, *, share_customer_chat=False, whatsapp_token=None):
+def create_public_chat_session(database, payload, customer_uid=None, *, share_customer_chat=False,
+                               whatsapp_token=None, whatsapp_number=None):
     store_code = payload.get("storeCode")
     product_code = payload.get("productCode")
 
@@ -2644,6 +2645,8 @@ def create_public_chat_session(database, payload, customer_uid=None, *, share_cu
     }
     if whatsapp_token:
         new_session["channel"] = "whatsapp"
+        # The signed webhook supplies this address. Checkout contact fields are separate.
+        new_session["whatsappNumber"] = whatsapp_number
     if customer_uid and share_customer_chat:
         session_reference, saved_session = _shared_customer_chat(
             database, business["id"], customer_uid, session_reference, new_session,

@@ -108,6 +108,10 @@ confirm an order with WhatsApp buttons. They can type replies if a button
 expires or their client cannot display it. A separate Meta catalogue is optional
 for other integrations and is not required by these cards.
 
+WhatsApp chats show their verified sender number in Vendly Messages. The chat's
+pause control stops bot replies while keeping new WhatsApp messages available
+in the seller inbox.
+
 ### Optional server-configured WhatsApp pilot for one store
 
 Use Meta's WhatsApp Cloud API test number and an approved test recipient first.

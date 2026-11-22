@@ -372,3 +372,60 @@ def test_product_card_has_short_copy_and_its_gallery_and_actions_are_tappable(pi
     assert answer.call_args.kwargs["whatsapp_product_id"] == "mug"
     assert "Good size" in card()["body"]["text"]
     assert "Private test reviewer" not in card()["body"]["text"]
+
+
+def test_seller_ai_switch_silences_whatsapp_but_keeps_number_and_messages(pilot, monkeypatch):
+    from app.services import message_service
+
+    application, store, sent = pilot
+    client = application.test_client()
+    answer = Mock(return_value={"message": "A normal bot response."})
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    notify = Mock()
+    monkeypatch.setattr(whatsapp_service, "notify_seller_attention", notify)
+    monkeypatch.setattr(message_service, "get_rtdb_reference", lambda _: None)
+    monkeypatch.setattr("app.api.messages.get_firestore_client", lambda: store.client)
+    monkeypatch.setattr("app.core.authorization.get_firestore_client", lambda: store.client)
+    monkeypatch.setattr("app.core.auth.firebase_auth.verify_id_token", lambda token, **_: {"uid": token})
+    store.put("businesses/pilot/members/owner", {"role": "owner", "status": "active"})
+    owner = {"Authorization": "Bearer owner"}
+
+    assert webhook(client).status_code == 200
+    session_path, = [path for path in store.documents if path.startswith("publicChatSessions/")]
+    assert store.documents[session_path]["whatsappNumber"] == "94710000000"
+    session_id = session_path.rsplit("/", 1)[-1]
+    chat_url = f"/api/v1/businesses/pilot/chat-sessions/{session_id}"
+
+    # An old chat recovers the sender from the next signed message without using the shipping phone.
+    session = {**store.documents[session_path], "customerDraft": {"phoneNumber": "94720000000"}}
+    del session["whatsappNumber"]
+    store.put(session_path, session)
+    assert client.patch(f"{chat_url}/ai", json={"paused": True}, headers=owner).json["aiPaused"]
+    assert webhook(client, message_id="while-paused", text="help").status_code == 200
+    assert webhook(client, message_id="while-paused", text="help").status_code == 200
+    answer.assert_called_once()
+    sent.assert_called_once()
+    notify.assert_called_once()
+
+    # The in-memory transport leaves Firestore's server timestamp transform unset.
+    message_path, = [path for path in store.documents if path.startswith(f"{session_path}/messages/")]
+    assert store.documents[message_path]["message"] == "help"
+    store.put(message_path, {**store.documents[message_path], "createdAt": datetime.now(timezone.utc)})
+    history = client.get(f"{chat_url}/messages", headers=owner)
+    assert history.status_code == 200
+    assert history.json["session"]["channel"] == "whatsapp"
+    assert history.json["session"]["customer"]["whatsappNumber"] == "94710000000"
+    assert history.json["session"]["customer"]["phoneNumber"] == "94720000000"
+    assert [message["message"] for message in history.json["messages"]] == ["help"]
+    assert client.get(f"{chat_url}/messages", headers={"Authorization": "Bearer outsider"}).status_code == 403
+
+    assert not client.patch(f"{chat_url}/ai", json={"paused": False}, headers=owner).json["aiPaused"]
+    assert webhook(client, message_id="resumed").status_code == 200
+    assert answer.call_count == sent.call_count == 2
+
+    # An automatic reply queued before the pause must not be delivered on retry.
+    sent.side_effect = httpx.ReadTimeout("synthetic timeout")
+    assert webhook(client, message_id="pending-reply").status_code == 503
+    assert client.patch(f"{chat_url}/ai", json={"paused": True}, headers=owner).json["aiPaused"]
+    assert webhook(client, message_id="pending-reply").status_code == 200
+    assert answer.call_count == sent.call_count == 3

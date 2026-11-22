@@ -11,9 +11,12 @@ from google.cloud import firestore
 from itsdangerous import BadData, URLSafeTimedSerializer
 
 from app.core.errors import ApiError
+from app.services.chat_event_service import notify_seller_attention
 from app.services.order_service import can_report_chat_transfer
 from app.services.public_catalog_service import resolve_short_link
-from app.services.public_chat_service import answer_public_message, create_public_chat_session, submit_chat_payment
+from app.services.public_chat_service import (
+    answer_public_message, create_public_chat_session, save_chat_message, submit_chat_payment,
+)
 from app.services.whatsapp_messages import format_reply, selected_action
 
 
@@ -101,7 +104,7 @@ def _claim_event(database, sender_ref, event_ref, lease):
     def claim(transaction):
         event = event_ref.get(transaction=transaction).to_dict() or {}
         if event.get("state") == "sent":
-            return "sent", ""
+            return "sent", "", None
         sender = sender_ref.get(transaction=transaction).to_dict() or {}
         if sender.get("leaseUntil") and sender["leaseUntil"] > now:
             raise ApiError("whatsapp_busy", "Please retry this WhatsApp event.", 503)
@@ -110,7 +113,7 @@ def _claim_event(database, sender_ref, event_ref, lease):
         transaction.set(sender_ref, {"lease": lease, "leaseUntil": now + timedelta(minutes=3)}, merge=True)
         if state == "new":
             transaction.set(event_ref, {"state": "processing", "expiresAt": now + timedelta(days=7)})
-        return state, event.get("reply", "")
+        return state, event.get("reply", ""), sender.get("sessionId")
 
     return claim(database.transaction())
 
@@ -125,22 +128,30 @@ def _release_event(database, sender_ref, lease):
     release(database.transaction())
 
 
-def _conversation(database, settings, sender_ref, business_id):
+def _conversation(database, settings, sender_ref, business_id, sender_number):
     sender = sender_ref.get().to_dict() or {}
     seed = sender.get("seed") or secrets.token_hex(16)
     token = _digest(settings, f"chat:{sender_ref.id}:{seed}")
     session_id = sender.get("sessionId")
-    session = database.collection("publicChatSessions").document(session_id).get().to_dict() if session_id else None
+    reference = database.collection("publicChatSessions").document(session_id) if session_id else None
+    session = reference.get().to_dict() if reference else None
     now = datetime.now(timezone.utc)
     if session and session.get("businessId") == business_id and session.get("channel") == "whatsapp":
         if session.get("status") in {"active", "completed"}:
+            updates = {}
             # The verified sender can continue their own chat after its browser-token lifetime.
             if session.get("expiresAt") and session["expiresAt"] <= now:
-                database.collection("publicChatSessions").document(session_id).update({"expiresAt": now + timedelta(hours=24)})
+                updates["expiresAt"] = now + timedelta(hours=24)
+            # Older sessions were keyed by a hash. Recover the number from the next signed event.
+            if not session.get("whatsappNumber"):
+                updates["whatsappNumber"] = sender_number
+            if updates:
+                reference.update(updates)
             return session_id, token, session
         seed = secrets.token_hex(16)
         token = _digest(settings, f"chat:{sender_ref.id}:{seed}")
-    session = create_public_chat_session(database, {"storeCode": settings["STORE_CODE"]}, whatsapp_token=token)
+    session = create_public_chat_session(database, {"storeCode": settings["STORE_CODE"]},
+                                         whatsapp_token=token, whatsapp_number=sender_number)
     if session["business"]["id"] != business_id:
         raise ApiError("whatsapp_store_unavailable", "The configured store changed. Please retry.", 503)
     sender_ref.set({"seed": seed, "sessionId": session["sessionId"]}, merge=True)
@@ -150,6 +161,16 @@ def _conversation(database, settings, sender_ref, business_id):
 def _reply(database, settings, sender_ref, business_id, message):
     storefront = _store_url(settings)
     kind = message.get("type")
+    session_id, token, session = _conversation(database, settings, sender_ref, business_id, message["from"])
+    if session.get("aiPaused"):
+        # A seller taking over should still see customer messages, with no automated response.
+        content = message.get("text") or {}
+        text = content.get("body") if kind == "text" else ""
+        text = str(text or "Customer sent a WhatsApp attachment or selected a button.")[:2000]
+        reference = database.collection("publicChatSessions").document(session_id)
+        save_chat_message(reference, "customer", text, session=session, remember_for_ai=False)
+        notify_seller_attention(database, reference, business_id, text, reason="ai-paused")
+        return None
     action = {}
     if kind == "interactive":
         sender = sender_ref.get().to_dict() or {}
@@ -170,7 +191,6 @@ def _reply(database, settings, sender_ref, business_id, message):
     if body.casefold() in {"help", "seller", "human"}:
         return f"Contact the seller directly through the store: {storefront}#contact"
 
-    session_id, token, session = _conversation(database, settings, sender_ref, business_id)
     if body.casefold() == "payment link":
         if session.get("orderId") and session.get("state") == "completed":
             reference = database.collection("publicChatSessions").document(session_id)
@@ -182,7 +202,7 @@ def _reply(database, settings, sender_ref, business_id, message):
     product_choice = {"whatsapp_product_id": action["productId"]} if action.get("productId") else {}
     response = answer_public_message(database, session_id, token, {"message": body}, **product_choice)
     if response.get("aiPaused"):
-        return f"The seller is handling this conversation. Contact them here: {storefront}#contact"
+        return None
     text = response.get("message") or "Ask for a product by name, or reply 'seller' for help."
     order = response.get("order") or {}
     if order.get("paymentRequest"):
@@ -243,7 +263,7 @@ def handle_whatsapp_event(database, settings, message, business_id):
     sender_ref = database.collection("whatsappConversations").document(key)
     event_ref = sender_ref.collection("whatsappEvents").document(hashlib.sha256(message_id.encode()).hexdigest())
     lease = secrets.token_hex(16)
-    state, reply = _claim_event(database, sender_ref, event_ref, lease)
+    state, reply, session_id = _claim_event(database, sender_ref, event_ref, lease)
     if state == "sent":
         return
 
@@ -259,12 +279,19 @@ def handle_whatsapp_event(database, settings, message, business_id):
             # Persist the reply and its controls together. A later turn supersedes the menu.
             batch = database.batch()
             batch.update(event_ref, {"state": "ready", "reply": reply})
-            if isinstance(reply, str) or not reply.get("preserveMenu"):
-                menu = {} if isinstance(reply, str) else reply["menu"]
+            if not isinstance(reply, dict) or not reply.get("preserveMenu"):
+                menu = reply.get("menu", {}) if isinstance(reply, dict) else {}
                 batch.update(sender_ref, {"menu": menu,
                                           "menuExpiresAt": datetime.now(timezone.utc) + timedelta(minutes=20) if menu else None})
             batch.commit()
-        _send_reply(settings, sender, reply)
+        if reply is not None:
+            # A seller may pause the conversation while a reply is being prepared or retried.
+            active_session = (
+                database.collection("publicChatSessions").document(session_id).get().to_dict()
+                if session_id else None
+            )
+            if not (active_session or {}).get("aiPaused"):
+                _send_reply(settings, sender, reply)
         event_ref.update({"state": "sent", "reply": None})
     finally:
         _release_event(database, sender_ref, lease)

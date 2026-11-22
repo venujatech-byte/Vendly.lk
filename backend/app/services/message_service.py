@@ -129,6 +129,7 @@ def _customer_details(database, session):
         "uid": session.get("customerUid"),
         "name": details.get("name") or account.get("displayName") or "Guest customer",
         "phoneNumber": details.get("phoneNumber") or "",
+        **({"whatsappNumber": session.get("whatsappNumber") or ""} if session.get("channel") == "whatsapp" else {}),
         "secondaryPhoneNumber": details.get("secondaryPhoneNumber") or "",
         "email": details.get("email") or account.get("email") or "",
         "address": address,
@@ -176,6 +177,7 @@ def list_chat_sessions(database, business_id, limit=10, before=None):
                 "lastMessageAt": session.get("updatedAt") or last_message.get("createdAt"),
                 "unreadCount": int(session.get("unreadBySeller") or 0),
                 "aiPaused": bool(session.get("aiPaused", False)),
+                "channel": session.get("channel", ""),
                 "needsSellerAttention": bool(
                     session.get("needsSellerAttention", False)
                 ),
@@ -199,6 +201,7 @@ def get_chat_messages(database, business_id, session_id, limit=20, before=None):
             "state": session.get("state", "browsing"),
             "status": session.get("status", "active"),
             "aiPaused": bool(session.get("aiPaused", False)),
+            "channel": session.get("channel", ""),
             "needsSellerAttention": bool(
                 session.get("needsSellerAttention", False)
             ),
