@@ -90,6 +90,11 @@ function closedChatPaymentOrder(metadata) {
 // Speech recognition and synthesis need a BCP 47 tag; the chat API answers with
 // a plain language code. The chat is the source of truth, so a reply in Sinhala
 // switches the microphone and the spoken reply to Sinhala too.
+// Older cached cards may still carry the previous availability field.
+const isAvailable = (item) => item?.inStock ?? ((item?.availableStock ?? 0) > 0);
+const availabilityText = (item) => isAvailable(item) ? "In stock" : "Out of stock";
+const MAX_CART_QUANTITY = 99;
+
 const VOICE_LANGUAGES = ["en-LK", "si-LK", "ta-LK"];
 
 const VOICE_LANGUAGE_LABELS = {
@@ -854,7 +859,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
           .toLowerCase()
           .includes(query);
       const matchesStock =
-        !catalogFilters.inStockOnly || product.availableStock > 0;
+        !catalogFilters.inStockOnly || isAvailable(product);
       const matchesBrand =
         !catalogFilters.brand || product.brand === catalogFilters.brand;
       // An empty box means "no limit", not "nothing under zero".
@@ -883,7 +888,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
       );
     if (catalogSort === "stock")
       return [...matching].sort(
-        (first, second) => second.availableStock - first.availableStock,
+        (first, second) => Number(isAvailable(second)) - Number(isAvailable(first)),
       );
 
     return matching;
@@ -930,14 +935,14 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   }
 
   function addToCart(product, variant) {
-    if (!variant || variant.availableStock < 1) return;
+    if (!isAvailable(variant)) return;
 
     cartEditedRef.current = true;
     setCart((current) => {
       const existing = current.find((item) => item.variantId === variant.id);
 
       if (existing) {
-        if (existing.quantity >= variant.availableStock) return current;
+        if (existing.quantity >= MAX_CART_QUANTITY) return current;
         return current.map((item) =>
           item.variantId === variant.id
             ? { ...item, quantity: item.quantity + 1 }
@@ -956,7 +961,6 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             variantImageUrl(variant) || publicMediaUrl(product.media?.[0]),
           sellingPriceMinor:
             variant.sellingPriceMinor ?? product.sellingPriceMinor,
-          availableStock: variant.availableStock,
           quantity: 1,
         },
       ];
@@ -970,7 +974,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         .map((item) => {
           if (item.variantId !== variantId) return item;
           const quantity = Math.min(
-            item.availableStock,
+            MAX_CART_QUANTITY,
             Math.max(0, item.quantity + amount),
           );
           return { ...item, quantity };
@@ -1323,11 +1327,11 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   }
 
   function addFromChat(product, variant) {
-    if (!variant || variant.availableStock < 1) return;
+    if (!isAvailable(variant)) return;
 
     const selectedItem = cart.find((item) => item.variantId === variant.id);
 
-    if (selectedItem?.quantity >= variant.availableStock) return;
+    if (selectedItem?.quantity >= MAX_CART_QUANTITY) return;
 
     addToCart(product, variant);
     setMessages((current) => {
@@ -2458,7 +2462,7 @@ function ProductDetailModal({
     ],
     product.productSize && [text.specSize, product.productSize],
     product.weightGrams > 0 && [text.specWeight, `${product.weightGrams} g`],
-    [text.specAvailability, `${product.availableStock} available`],
+    [text.specAvailability, availabilityText(product)],
   ].filter(Boolean);
 
   useEffect(() => {
@@ -2574,7 +2578,7 @@ function ProductDetailModal({
                         variant.id === selectedVariant?.id ? "is-selected" : ""
                       }
                       aria-pressed={variant.id === selectedVariant?.id}
-                      disabled={(variant.availableStock ?? 0) < 1}
+                      disabled={!isAvailable(variant)}
                       onClick={() => setSelectedVariant(variant)}
                     >
                       {variant.size || variant.sku}
@@ -2650,8 +2654,7 @@ function ProductCard({
       )
     : 0;
 
-  const isOutOfStock = (product.availableStock ?? 0) <= 0;
-  const isLowStock = !isOutOfStock && (product.availableStock ?? 0) <= 5;
+  const isOutOfStock = !isAvailable(product);
 
   return (
     <article className={`storefront-product-card ${isOutOfStock ? "is-out-of-stock" : ""}`}>
@@ -2678,10 +2681,6 @@ function ProductCard({
           {isOutOfStock ? (
             <span className="storefront-product-card__stock-badge is-out">
               Out of stock
-            </span>
-          ) : isLowStock ? (
-            <span className="storefront-product-card__stock-badge is-low">
-              Only {product.availableStock} left
             </span>
           ) : null}
         </div>
@@ -2835,7 +2834,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
   const variant = product.variants?.[0];
   const selectedItem = cart.find((item) => item.variantId === variant?.id);
   const quantity = selectedItem?.quantity ?? 0;
-  const availableStock = variant?.availableStock ?? product.availableStock ?? 0;
+  const inStock = isAvailable(variant ?? product);
   const imageUrl =
     variantImageUrl(variant) ||
     publicMediaUrl(product.media?.[0]);
@@ -2848,7 +2847,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
       className="storefront-chat-catalog-card__cart"
       title={quantity ? text.addedToCart : text.addToCart}
       aria-label={`${quantity ? text.addedToCart : text.addToCart}: ${product.name}`}
-      disabled={availableStock < 1}
+      disabled={!inStock}
       onClick={() => onQuickMessage(`I want to order ${product.name}`)}
     >
       {quantity ? <Check size={14} /> : <ShoppingCart size={14} />}
@@ -2865,7 +2864,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
         <div className="storefront-chat-catalog-card__details">
           <strong>{product.name}</strong>
           <span>{money(sellingPriceMinor)}</span>
-          <small>{availableStock} available</small>
+          <small>{inStock ? "In stock" : "Out of stock"}</small>
         </div>
         <button
           type="button"
@@ -2885,16 +2884,16 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
       <div className="storefront-chat-catalog-card__details">
         <strong>{product.name}</strong>
         <span>{money(sellingPriceMinor)}</span>
-        <small>{availableStock} available</small>
+        <small>{inStock ? "In stock" : "Out of stock"}</small>
       </div>
       {quantity === 0 ? (
         <button
           className="storefront-chat-catalog-card__select"
           type="button"
-          disabled={!variant || availableStock < 1}
+          disabled={!variant || !inStock}
           onClick={() => onAddFromChat(product, variant)}
         >
-          <Plus size={14} /> {availableStock > 0 ? "Add" : "Out of stock"}
+          <Plus size={14} /> {inStock ? "Add" : "Out of stock"}
         </button>
       ) : null}
       {!quantity && (
@@ -2914,7 +2913,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
           <div className="storefront-chat-catalog-card__quantity" aria-label={`Quantity for ${product.name}`}>
             <button type="button" aria-label={`Remove one ${product.name}`} onClick={() => onDecreaseItem(variant.id)}>-</button>
             <strong>{quantity}</strong>
-            <button type="button" aria-label={`Add one ${product.name}`} disabled={quantity >= availableStock} onClick={() => onIncreaseItem(variant.id)}>+</button>
+            <button type="button" aria-label={`Add one ${product.name}`} disabled={quantity >= MAX_CART_QUANTITY} onClick={() => onIncreaseItem(variant.id)}>+</button>
           </div>
         </>
       ) : null}
@@ -3053,7 +3052,7 @@ function ChatCartLines({
                 <button
                   type="button"
                   aria-label={`Add one ${line.productName}`}
-                  disabled={line.quantity >= (line.availableStock ?? Infinity)}
+                  disabled={line.quantity >= MAX_CART_QUANTITY}
                   onClick={() => onIncreaseItem(line.variantId)}
                 >
                   +
@@ -3101,7 +3100,7 @@ function VariantGallery({ product, chatLanguage, onChoose, selectedId }) {
       <small>{text.chooseOption}</small>
       <div>
         {shown.map((variant) => {
-          const inStock = (variant.availableStock ?? 0) > 0;
+          const inStock = isAvailable(variant);
 
           return (
             <button
@@ -3121,7 +3120,7 @@ function VariantGallery({ product, chatLanguage, onChoose, selectedId }) {
               </span>
               <strong>{variant.size || variant.sku}</strong>
               <small>
-                {inStock ? `${variant.availableStock} available` : "Out of stock"}
+                {inStock ? "In stock" : "Out of stock"}
               </small>
             </button>
           );
@@ -3151,7 +3150,7 @@ function ChatProductDetails({ product, reviews = [], summary, chatLanguage, onCh
     ],
     product?.productSize && [text.specSize, product.productSize],
     product?.weightGrams > 0 && [text.specWeight, `${product.weightGrams} g`],
-    [text.specAvailability, `${product?.availableStock ?? 0} available`],
+    [text.specAvailability, availabilityText(product)],
   ].filter(Boolean);
 
   return (
@@ -3498,7 +3497,7 @@ function ChatbotView({
                           const variantImage =
                             variantImageUrl(variant) ||
                             publicMediaUrl(message.product.media?.[0]);
-                          const inStock = (variant.availableStock ?? 0) > 0;
+                          const inStock = isAvailable(variant);
 
                           return (
                             <button
@@ -3518,7 +3517,7 @@ function ChatbotView({
                               <strong>{variant.size}</strong>
                               <small>
                                 {inStock
-                                  ? `${variant.availableStock} available`
+                                  ? "In stock"
                                   : "Out of stock"}
                               </small>
                             </button>

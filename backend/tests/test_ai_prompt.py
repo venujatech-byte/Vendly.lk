@@ -337,6 +337,31 @@ def test_the_comparison_prompt_asks_for_a_table_and_forbids_a_verdict():
     assert "30h battery" in prompt
     assert "Never invent a value" in prompt
     assert "put a dash" in prompt
+    assert "each useful specification its own row" in prompt
+
+
+def test_comparison_ai_uses_only_saved_description_text():
+    from app.services.ai_service import comparison_prompt
+
+    long_detail = "Extra feature " * 40 + "USB-C fast charging"
+    prompt = comparison_prompt([
+        {"name": "A", "description": long_detail, "aiDescription": "Seller says ANC 52dB.",
+         "categoryName": "Earbuds", "brand": "Hidden brand", "sellingPriceMinor": 500000,
+         "colourName": "Black", "productSize": "Medium", "weightGrams": 42,
+         "availableStock": 8, "variants": [{"size": "Black", "availableStock": 5}]},
+        {"name": "B", "description": "IPX4 water resistance", "categoryName": "Earbuds",
+         "availableStock": 3},
+    ])
+
+    assert "USB-C fast charging" in prompt
+    assert "ANC 52dB" in prompt
+    assert '"name": "A"' in prompt
+    assert "ONLY the supplied description" in prompt
+    assert "do not infer specifications from a name" in prompt
+    assert "Hidden brand" not in prompt
+    assert '"weightGrams"' not in prompt
+    assert '"availableStock"' not in prompt
+    assert '"priceText"' not in prompt
 
 
 def test_a_comparison_needs_at_least_two_products():

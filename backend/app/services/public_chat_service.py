@@ -66,6 +66,7 @@ from app.services.order_service import (
     update_order_status,
 )
 from app.services.public_catalog_service import (
+    customer_catalogue,
     get_public_product,
     get_public_store,
     public_product,
@@ -76,7 +77,7 @@ from app.services.review_service import (
     list_public_seller_reviews,
     write_order_review,
 )
-from app.services.whatsapp_messages import conversation_text
+from app.services.whatsapp_messages import comparison_grid, conversation_text
 
 
 # The review flow. Named `collecting-*` on purpose: those states are excluded
@@ -709,7 +710,7 @@ INTENT_CLASSIFIED_STATES = {
 }
 
 
-def storefront_intent(message, products, state, history=None):
+def storefront_intent(message, products, state, history=None, shown_products=None):
     """Classify a code-mixed message, or return an empty result on failure."""
     if state not in INTENT_CLASSIFIED_STATES:
         return {}
@@ -727,6 +728,7 @@ def storefront_intent(message, products, state, history=None):
         category_names,
         state,
         history,
+        [product.get("name", "") for product in (shown_products or [])],
     )
     return result or {}
 
@@ -741,17 +743,7 @@ STOCK_CONFLICT_CODES = {
 
 
 def reconcile_cart_stock(cart, products):
-    """Clamp a draft to what is still on the shelf, and report what changed.
-
-    Stock moves while a customer is deciding. A variant that sells out drops
-    out of the public catalogue entirely, so an unreported line simply vanished
-    from the cart; a partly-depleted line survived and failed inside the order
-    transaction with a raw "Only N unit(s) available for SKU ..." at the moment
-    of confirmation. Both are caught here instead.
-
-    Returns the corrected cart, the variant ids that are gone, and the lines
-    that had to be reduced.
-    """
+    """Remove unfulfillable lines without setting their quantity to the stock count."""
     variants = {
         variant["id"]: (product, variant)
         for product in products
@@ -776,8 +768,7 @@ def reconcile_cart_stock(cart, products):
             continue
 
         if line["quantity"] > available:
-            reduced_lines.append((product, variant, available))
-            updated.append({**line, "quantity": available})
+            reduced_lines.append((product, variant))
         else:
             updated.append(line)
 
@@ -908,9 +899,8 @@ def set_variant_quantity(cart, variant_id, quantity, available_stock, mode="tota
 
     A quantity of 0 in total mode removes the line, so "remove it" works.
 
-    Returns the new cart and the quantity the line ended up at, which may be
-    lower than asked. Stock is checked again inside the order transaction; this
-    only stops the customer building a draft that cannot be fulfilled.
+    A rejected quantity returns the original cart and no quantity. The order
+    transaction checks stock again before committing.
     """
     updated = [dict(line) for line in cart]
     existing = next(
@@ -927,7 +917,9 @@ def set_variant_quantity(cart, variant_id, quantity, available_stock, mode="tota
     if requested <= 0:
         return [line for line in updated if line["variantId"] != variant_id], 0
 
-    capped = max(1, min(requested, available_stock or requested, 99))
+    if min(requested, 99) > available_stock:
+        return cart, None
+    capped = min(requested, 99)
 
     if existing:
         existing["quantity"] = capped
@@ -1209,7 +1201,8 @@ def store_location_message(location, business_name):
 SUPERLATIVE_PHRASES = (
     "best", "which one", "recommend", "suggest", "top ", "good one",
     "cheapest", "most popular", "worth", "should i",
-    "hoodama", "hondama", "හොඳම", "වරේම", "சிறந்த", "எது",
+    # Common Latin-script Sinhala spellings used for recommendations.
+    "hoodama", "hondama", "vasima", "wasima", "waasima", "හොඳම", "වරේම", "சிறந்த", "எது",
 )
 
 
@@ -1651,7 +1644,9 @@ REFERS_TO_SHOWN_PHRASES = (
     "these", "those", "both", "among them", "of them", "any of these", "of these", "of those",
     "among these", "among those",
     "from the above", "above products", "products above", "above items", "items above",
-    "mevagen", "mewagen", "mavagen", "me wagen", "me vagen", "මේවාගෙන්", "මේවගෙන්", "meken", "මේවා", "මේකෙන්", "දෙකම", "இவை", "இரண்டும்",
+    "mevagen", "mewagen", "mavagen", "mevagenuth", "mewagenuth", "mvagenuth",
+    "me wagen", "me vagen", "මේවාගෙන්", "මේවගෙන්", "meken", "මේවා", "මේකෙන්", "දෙකම", "இவை", "இரண்டும்",
+    "uda", "උඩ",
     # Sinhala points at a list by counting it: "me hatharen" is "out of these
     # four", "me deken" is "out of these two". Without these the question was
     # scoped by whatever category happened to be remembered instead of by what
@@ -1901,62 +1896,27 @@ def products_with_features(products, terms):
     ]
 
 
-def comparison_table(products, *, whatsapp=False):
-    """Build a spec table from stored facts, with no AI call.
-
-    The model is the better comparer, but it is not always available - the free
-    provider tier runs out of tokens per minute. Falling through left the
-    customer with no answer at all, when the seller's own data already covers
-    price, warranty and stock.
-    """
+def comparison_table(products, *, whatsapp=False, markdown=""):
+    """Format technical specs from seller descriptions when a table is needed."""
     if len(products) < 2:
         return ""
 
-    rows = [
-        ("Price", [money_text(item.get("sellingPriceMinor", 0)) for item in products]),
-        (
-            "Warranty",
-            [
-                f"{item['warrantyPeriodMonths']} {'month' if whatsapp and item['warrantyPeriodMonths'] == 1 else 'months'}"
-                if item.get("warrantyPeriodMonths")
-                else "-"
-                for item in products
-            ],
-        ),
-        (
-            "Availability",
-            [
-                f"{item.get('availableStock', 0)} in stock"
-                if item.get("availableStock", 0) > 0
-                else "Out of stock"
-                for item in products
-            ],
-        ),
-        ("Brand", [item.get("brand") or "-" for item in products]),
-    ]
-    rows = [(label, values) for label, values in rows if any(v != "-" for v in values)]
-    cheapest = min(products, key=lambda item: item.get("sellingPriceMinor", 0))
+    rows = comparison_grid(products, markdown)
     if whatsapp:
-        # WhatsApp can't render the storefront's Markdown table.
+        # Reuse the image rows so the text also has the specs if delivery fails.
         sections = []
-        for index, product in enumerate(products):
-            facts = [f"{label}: {values[index]}" for label, values in rows if values[index] != "-"]
-            sections.append(f"*{product['name']}*\n" + " · ".join(facts))
-        return "*Product comparison*\n\n" + "\n\n".join(sections) + f"\n\nLowest price: *{cheapest['name']}*."
+        for index, product in enumerate(products, start=1):
+            facts = [f"{row[0]}: {row[index]}" for row in rows if row[index] not in {"", "-", "—", "–"}]
+            sections.append(f"*{product['name']}*\n" + "\n".join(facts or ["No comparable specs listed."]))
+        return "*Product comparison*\n\n" + "\n\n".join(sections)
 
-    names = [item.get("name", "") for item in products]
+    names = [" ".join(item.get("name", "").replace("|", "/").split()) for item in products]
     lines = [
         "| Spec | " + " | ".join(names) + " |",
         "|" + "---|" * (len(names) + 1),
     ]
-    lines += ["| " + label + " | " + " | ".join(values) + " |" for label, values in rows]
-
-    return (
-        "Here is how they compare:\n\n"
-        + "\n".join(lines)
-        + f"\n\n{cheapest.get('name', '')} is the lowest priced. "
-        "Tell me which one you would like, or ask about any spec."
-    )
+    lines.extend("| " + " | ".join(row) + " |" for row in rows)
+    return "\n".join(lines)
 
 
 def find_matching_products(message, products):
@@ -2914,6 +2874,7 @@ def save_chat_message(
     session_reference, role, message, metadata=None, session=None, session_updates=None,
     *, remember_for_ai=True,
 ):
+    metadata = customer_catalogue(metadata or {})
     session_id = getattr(session_reference, "id", None) or "session"
     now_iso = datetime.now(timezone.utc).isoformat()
     msg_data = {
@@ -3313,7 +3274,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         products,
         current_state,
         conversation_history,
+        products_by_ids(products, session.get("lastShownProductIds") or []),
     )
+    ai_recommendation = ai_intent.get("intent") == "recommend_product"
     search_terms = ai_intent.get("searchTerms") or ""
     if has_request_context():
         # Retrieval hints are read-only and scoped to the current message.
@@ -3369,6 +3332,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         accumulate_seen=False,
         private_values=None,
         offer_seller=False,
+        is_comparison=False,
+        comparison_markdown=None,
     ):
         state = next_state or current_state
         # Every deterministic reply is written in English in this file, so this
@@ -3520,6 +3485,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             ),
             "customerDraft": customer_draft,
             **({"offerSeller": True} if offer_seller else {}),
+            **({"comparison": True, "comparisonMarkdown": comparison_markdown or ""}
+               if is_comparison else {}),
         }
 
     def product_overview(product):
@@ -3560,7 +3527,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     ) or any(item["id"] not in shown_ids for item in named_items)
     use_shown_scope = (
         current_state == "browsing" and not whatsapp_button and not new_target
-        and points_to_list
+        and (points_to_list or ai_intent.get("productScope") == "shown")
     )
     shown_query = " ".join(SHOWN_REFERENCE.sub(" ", catalogue_query).split()).strip(" ,.?!")
     referenced_product = None
@@ -3643,11 +3610,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             quantity = (WHATSAPP_COUNTS.get(change[2]) or quantity_from_message(change[2])) if change else 0
             _, variant = find_variant(products, target["variantId"])
             cart, actual = set_variant_quantity(cart, target["variantId"], quantity, variant.get("availableStock", 0))
+            if actual is None:
+                return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
             cart_summary = summarize_chat_cart(cart, products)
             update = conversation_text("cart-changed" if actual else "cart-removed", language,
                                        product=target["productName"], quantity=actual)
-            if actual < quantity:
-                update += f" {conversation_text('cart-stock-limit', language)}"
             next_state = current_state
             if not cart_summary:
                 next_state = "browsing"
@@ -3745,10 +3712,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             for variant_id in sold_out_variant_ids
         ]
         notes += [
-            f"Only {available} of {product['name']}"
+            f"The requested quantity of {product['name']}"
             + (f" ({variant["size"]})" if variant.get("size") else "")
-            + f" are left, so I reduced that line to {available}."
-            for product, variant, available in reduced_lines
+            + " is unavailable, so I removed that line."
+            for product, variant in reduced_lines
         ]
 
         if cart_summary:
@@ -4897,7 +4864,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
             return respond(
                 "Of course. Here is the catalogue for your new order. Choose a "
-                "product to see its details, sizes and available stock.",
+                "product to see its details and available sizes.",
                 "start-another-order",
                 next_state="browsing",
                 response_products=products,
@@ -4967,6 +4934,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 wanted_quantity,
                 chosen_variant.get("availableStock", 0),
             )
+            if line_quantity is None:
+                return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
             cart_summary = summarize_chat_cart(cart, products)
             return respond(
                 f"Added {line_quantity} x {pending_product['name']}{label} to "
@@ -5071,6 +5040,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 wanted_quantity,
                 pending_variant.get("availableStock", 0),
             )
+            if line_quantity is None:
+                return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
             cart_summary = summarize_chat_cart(cart, products)
             size_label = (
                 f" ({pending_variant["size"]})"
@@ -5085,15 +5056,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 ),
                 0,
             )
-            capped_text = (
-                f" Only {line_quantity} left in stock, so that is what I have "
-                "put in your order."
-                if line_quantity < wanted_quantity
-                else ""
-            )
             return respond(
                 f"Added {line_quantity} x {pending_product['name']}{size_label} "
-                f"- LKR {line_total / 100:,.2f}.{capped_text} Would you like "
+                f"- LKR {line_total / 100:,.2f}. Would you like "
                 "anything else, or shall we take your delivery details?",
                 "start-order",
                 next_state="browsing",
@@ -5243,12 +5208,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 )
                 cart_summary = summarize_chat_cart(cart, products)
                 return respond(
-                    "Sorry - one of your items sold out while we were "
-                    "finishing the order, so I could not place it. I have "
-                    "updated your order to what is still available. Reply "
-                    "'confirm order' to place it, or tell me what to change.",
+                    "I couldn’t place the order because a requested quantity is unavailable. "
+                    "Review your cart and try a smaller quantity.",
                     "confirm-order",
-                    next_state="awaiting-confirmation",
+                    next_state="awaiting-confirmation" if cart_summary else "browsing",
                 )
             response_message = translate_chat_message(
                 f"Your order {order['orderNumber']} was placed successfully. "
@@ -5413,12 +5376,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         to_compare = to_compare[:4 if is_whatsapp else MAX_COMPARE_PRODUCTS]
 
         if len(to_compare) > 1:
-            table = None if is_whatsapp else generate_comparison_answer(to_compare, language)
-
-            # The model reads the descriptions and compares whatever features
-            # the seller wrote about. Without it, the stored fields still make
-            # a usable table - worse, but not nothing.
-            table = table or comparison_table(to_compare, whatsapp=is_whatsapp)
+            comparison_markdown = generate_comparison_answer(to_compare, language)
+            table = comparison_table(to_compare, whatsapp=is_whatsapp, markdown=comparison_markdown)
 
             if table:
                 for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
@@ -5430,6 +5389,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     next_state="browsing",
                     response_products=to_compare,
                     is_translated=True,
+                    is_comparison=is_whatsapp,
+                    comparison_markdown=comparison_markdown if is_whatsapp else None,
                 )
 
         if len(to_compare) == 1:
@@ -5452,7 +5413,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 response_products=[] if use_shown_scope else (alternatives or products)[:MAX_RESPONSE_PRODUCTS],
             )
 
-    if use_shown_scope and wants_a_recommendation(message):
+    if use_shown_scope and (wants_a_recommendation(message) or ai_recommendation):
         on_screen = shown_products
 
         if len(on_screen) > 1:
@@ -5490,7 +5451,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     if (use_shown_scope and shown_ids and not referenced_product and not wants_to_order
             and not wants_more_products(message) and not price_objection and not dissatisfied
-            and not wants_a_recommendation(message) and not intent_is("show_cart", "set_quantity")):
+            and not wants_a_recommendation(message) and not ai_recommendation
+            and not intent_is("show_cart", "set_quantity")):
         scope = shown_products
         if named_scope:
             scope = category_products(scope, named_scope)
@@ -5658,6 +5620,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             (target_variant or {}).get("availableStock", 0),
             ai_intent.get("quantityMode", "total"),
         )
+        if line_quantity is None:
+            return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
         cart_summary = summarize_chat_cart(cart, products)
 
         if line_quantity == 0:
@@ -5665,15 +5629,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 f"Removed {target_line['productName']} from your order."
             )
         else:
-            capped_text = (
-                f" Only {line_quantity} left in stock, so that is what I have "
-                "put in your order."
-                if line_quantity < asked_quantity
-                else ""
-            )
             response_message = (
                 f"Your order now has {line_quantity} x "
-                f"{target_line['productName']}.{capped_text}"
+                f"{target_line['productName']}."
             )
 
         return respond(
@@ -5919,17 +5877,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     variant.get("availableStock", 0),
                     ai_intent.get("quantityMode", "total"),
                 )
+                if line_quantity is None:
+                    return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
                 cart_summary = summarize_chat_cart(cart, products)
                 size_text = f" ({variant["size"]})" if variant.get("size") else ""
-                capped_text = (
-                    f" Only {line_quantity} left in stock, so that is what I "
-                    "have put in your order."
-                    if line_quantity < asked_quantity
-                    else ""
-                )
                 return respond(
                     f"Your order now has {line_quantity} x "
-                    f"{selected_product['name']}{size_text}.{capped_text} Would "
+                    f"{selected_product['name']}{size_text}. Would "
                     "you like anything else, or shall we take your delivery "
                     "details?",
                     "start-order",
@@ -6040,7 +5994,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             response_products=alternatives,
         )
 
-    if category_request and wants_a_recommendation(message):
+    if category_request and (wants_a_recommendation(message) or ai_recommendation):
         # "Best smart watch" wants one picked and justified, not a listing.
         scoped = category_products(products, category_request)
         recommendation = generate_catalogue_answer(
@@ -6106,7 +6060,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         return respond(
             "Here is everything we have. Choose a product to see its image, "
-            "description, price, available sizes and stock.",
+            "description, price and available sizes.",
             "show-catalog",
             next_state="browsing",
             response_products=products,
@@ -6773,14 +6727,19 @@ def create_public_chat_order(database, session_id, provided_token, payload):
                     403,
                 )
 
-    order = create_order(
-        database,
-        session["businessId"],
-        f"public-chat:{session_id}",
-        order_payload,
-        # This validated server argument cannot be selected through the order request body.
-        customer_contact=customer_contact,
-    )
+    try:
+        order = create_order(
+            database,
+            session["businessId"],
+            f"public-chat:{session_id}",
+            order_payload,
+            # This validated server argument cannot be selected through the order request body.
+            customer_contact=customer_contact,
+        )
+    except ApiError as error:
+        if error.code == "insufficient_stock":
+            raise ApiError(error.code, "The requested quantity is unavailable. Try a smaller quantity.", 409) from error
+        raise
     customer_summary = {
         "customerId": customer["id"],
         "name": customer_contact["name"],

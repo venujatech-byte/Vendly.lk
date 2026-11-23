@@ -83,6 +83,22 @@ def public_product(product):
     }
 
 
+def customer_catalogue(payload):
+    """Copy public product cards without exposing inventory counts."""
+    result = dict(payload)
+    stock = result.pop("availableStock", None)
+    if stock is not None:
+        result["inStock"] = stock > 0
+    result.pop("stockStatus", None)
+    for key in ("product", "metadata"):
+        if isinstance(result.get(key), dict):
+            result[key] = customer_catalogue(result[key])
+    for key in ("products", "variants", "messages"):
+        if isinstance(result.get(key), list):
+            result[key] = [customer_catalogue(item) for item in result[key]]
+    return result
+
+
 def public_business(snapshot):
     business = snapshot.to_dict()
     return {

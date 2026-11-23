@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+from io import BytesIO
 import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
@@ -12,6 +13,8 @@ import pytest
 from app import create_app
 from app.services import ai_service, public_chat_service, whatsapp_service
 from firestore_memory import MemoryFirestore
+from PIL import Image
+from app.services.whatsapp_messages import comparison_grid, render_comparison_image
 
 
 WEBHOOK = "/api/v1/webhooks/whatsapp"
@@ -65,6 +68,70 @@ def webhook(client, *, message_id=MESSAGE, phone_id=SETTINGS["PHONE_NUMBER_ID"],
 def start_chat(client, sent, **route):
     assert webhook(client, message_id="select-english", text="English", **route).status_code == 200
     sent.reset_mock()
+
+
+def test_comparison_image_is_a_small_png_with_seller_feature_rows():
+    products = [
+        {"id": "a", "name": "Basic Buds", "sellingPriceMinor": 200000,
+         "description": "Bluetooth 5.0. Battery life up to 4 hours."},
+        {"id": "b", "name": "Pro Buds", "sellingPriceMinor": 300000,
+         "description": "Bluetooth 5.3. Battery life up to 8 hours."},
+    ]
+    data = render_comparison_image(
+        products,
+        "| Spec | Basic Buds | Pro Buds |\n| --- | --- | --- |\n| Bluetooth | 5.0 | 5.3 |",
+        "en",
+    )
+
+    image = Image.open(BytesIO(data))
+    assert image.format == "PNG"
+    assert image.width >= 1000
+    assert len(data) < 500_000
+
+    tamil_table = "| அம்சம் | Basic Buds | Pro Buds |\n| --- | --- | --- |\n| இணைப்பு | 5.0 | 5.3 |"
+    assert ["இணைப்பு", "5.0", "5.3"] in comparison_grid(products, tamil_table)
+    assert ["Bluetooth connectivity", "Bluetooth 5.0", "Bluetooth 5.3"] in comparison_grid(products, "")
+    rows = comparison_grid(
+        products,
+        "| Spec | Basic Buds | Pro Buds |\n| --- | --- | --- |\n"
+        "| Bluetooth Version | 5.0 | 5.3 |\n| Stock | 16 | 8 |\n| Price | Free | Free |",
+    )
+    assert [row[0] for row in rows] == ["Price", "Warranty", "Bluetooth Version", "Battery life"]
+    assert rows[0] == ["Price", "LKR 2,000.00", "LKR 3,000.00"]
+
+
+def test_whatsapp_comparison_uploads_and_sends_the_image(pilot, monkeypatch):
+    application, _store, sent = pilot
+    client = application.test_client()
+
+    def fake_post(url, **kwargs):
+        request = httpx.Request("POST", url)
+        if url.endswith("/media"):
+            assert kwargs["data"] == {"messaging_product": "whatsapp", "type": "image/png"}
+            return httpx.Response(200, json={"id": "comparison-media-1"}, request=request)
+        return httpx.Response(200, request=request)
+
+    sent.side_effect = fake_post
+    start_chat(client, sent)
+    products = [
+        {"id": "a", "name": "Basic Buds", "sellingPriceMinor": 200000,
+         "description": "Bluetooth 5.0 and four hours of battery life."},
+        {"id": "b", "name": "Pro Buds", "sellingPriceMinor": 300000,
+         "description": "Bluetooth 5.3 and eight hours of battery life."},
+    ]
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", Mock(return_value={
+        "message": "Here is the comparison.", "action": "show-category", "state": "browsing",
+        "language": "en", "products": products, "comparison": True,
+        "comparisonMarkdown": "| Spec | Basic Buds | Pro Buds |\n| --- | --- | --- |\n| Battery life | 4 hours | 8 hours |",
+    }))
+
+    assert webhook(client, message_id="compare-image", text="compare these").status_code == 200
+    media_uploads = [call for call in sent.call_args_list if call.args[0].endswith("/media")]
+    image_messages = [call.kwargs["json"] for call in sent.call_args_list
+                      if call.kwargs.get("json", {}).get("type") == "image"]
+    assert len(media_uploads) == 1
+    assert image_messages == [{"messaging_product": "whatsapp", "to": "94710000000",
+                               "type": "image", "image": {"id": "comparison-media-1"}}]
 
 
 

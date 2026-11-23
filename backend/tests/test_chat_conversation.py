@@ -355,13 +355,13 @@ def test_changing_your_mind_escapes_the_variant_question(chat):
     assert chat.state != "awaiting-variant"
 
 
-def test_a_named_size_is_accepted_and_capped_at_stock(chat):
-    chat.say("I want 5 Runner Shoes size XL", intent="start_order",
+def test_a_named_size_with_unavailable_quantity_is_rejected(chat):
+    reply = chat.say("I want 5 Runner Shoes size XL", intent="start_order",
              productQuery="Runner Shoes", sizeQuery="XL", quantity=5,
              quantityMode="total")
 
-    # Only one XL exists.
-    assert chat.cart == [{"variantId": "v-xl", "quantity": 1}]
+    assert chat.cart == []
+    assert "try a smaller quantity" in reply["message"]
 
 
 def test_a_delivery_question_asks_for_the_district_then_quotes_it(chat):
@@ -1345,6 +1345,27 @@ def test_best_among_them_compares_the_products_on_screen(chat, monkeypatch):
     assert "wins on build quality" in reply["message"]
 
 
+def test_ai_can_resolve_an_unlisted_followup_to_the_products_just_shown(chat, monkeypatch):
+    scopes = []
+    monkeypatch.setattr(
+        public_chat_service,
+        "generate_catalogue_answer",
+        lambda question, scope, *a: scopes.append([item["id"] for item in scope])
+        or "GM2 Pro Earbuds are the best fit for you.",
+    )
+    chat.session["lastShownProductIds"] = ["buds", "shoes"]
+
+    reply = chat.say(
+        "oyala pennapu eken mata galapenne mokakda",
+        intent="recommend_product",
+        productScope="shown",
+        language="si",
+    )
+
+    assert scopes == [["buds", "shoes"]]
+    assert "best fit" in reply["message"]
+
+
 def test_a_comparison_needs_more_than_one_product_on_screen(chat, monkeypatch):
     scopes = []
     monkeypatch.setattr(
@@ -1590,7 +1611,7 @@ def test_the_best_product_path_is_untouched(chat, monkeypatch):
     assert calls[0][-1] == chat.session["recentTurns"][:2]
 
 
-def test_a_comparison_falls_back_to_stored_facts_when_the_ai_is_down(chat, monkeypatch):
+def test_comparison_still_includes_catalogue_prices_when_ai_is_down(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service, "generate_comparison_answer", lambda *a, **k: None,
     )
@@ -1598,11 +1619,8 @@ def test_a_comparison_falls_back_to_stored_facts_when_the_ai_is_down(chat, monke
 
     reply = chat.say("compare these two", intent="product_question")
 
-    # Rate limited is the normal case on the free tier. A table from stored
-    # fields is worse than the model reading the descriptions, but it is an
-    # answer.
-    assert "|" in reply["message"]
-    assert "Price" in reply["message"]
+    assert "| Price | LKR 4,500.00 | LKR 9,000.00 |" in reply["message"]
+    assert "Availability" not in reply["message"]
 
 
 def test_a_named_category_is_compared_without_anything_on_screen(chat, monkeypatch):
@@ -1623,7 +1641,7 @@ def test_a_named_category_is_compared_without_anything_on_screen(chat, monkeypat
     # what happened to be listed before it - here, nothing was.
     reply = chat.say("compare the earbuds", intent="product_question")
 
-    assert "compared |" in reply["message"]
+    assert "| Price |" in reply["message"]
     assert len(reply["products"]) > 1
     assert all(item["categoryName"] == "Earbuds" for item in reply["products"])
 
@@ -1631,7 +1649,8 @@ def test_a_named_category_is_compared_without_anything_on_screen(chat, monkeypat
 def test_whatsapp_compares_the_current_product_in_readable_sections(chat, monkeypatch):
     chat.session["channel"] = "whatsapp"
     products = big_catalogue()
-    products[6]["warrantyPeriodMonths"] = 1
+    products[6]["description"] = "Bluetooth 5.3. Up to 8 hours of playback."
+    monkeypatch.setattr(public_chat_service, "generate_comparison_answer", lambda *_a, **_k: None)
     monkeypatch.setattr(public_chat_service, "session_catalog", lambda *a: {
         "business": {"name": "Test Store"}, "products": products,
     })
@@ -1640,9 +1659,10 @@ def test_whatsapp_compares_the_current_product_in_readable_sections(chat, monkey
         whatsapp_product_id="p6",
     )
     assert [product["id"] for product in response["products"]] == ["p6", "p0", "p3", "p9"]
-    assert "*Product 6*\nPrice: LKR 1,000.06 · Warranty: 1 month" in response["message"]
-    assert "Lowest price: *Product 0*" in response["message"]
+    assert "*Product 6*\nPrice: LKR 1,000.06\nBluetooth connectivity: Bluetooth 5.3" in response["message"]
+    assert "Battery life: Up to 8 hours of playback" in response["message"]
     assert "|" not in response["message"]
+    assert response["comparison"] is True
 
 
 def test_comparing_one_product_asks_what_to_compare_it_with(chat):
@@ -2190,7 +2210,7 @@ def test_the_model_is_given_the_turns_before_the_current_message(chat, monkeypat
     monkeypatch.setattr(
         public_chat_service,
         "generate_storefront_intent",
-        lambda message, names, categories, state, history=None: seen.update(
+        lambda message, names, categories, state, history=None, shown_products=None: seen.update(
             {"message": message, "history": list(history or [])},
         ) or {"intent": "product_question", "language": "en"},
     )

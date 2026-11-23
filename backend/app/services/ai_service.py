@@ -222,7 +222,7 @@ def description_excerpt(value, terms, limit, *, relevant_only=False):
     return None if relevant_only else compact[:limit] or None
 
 
-def catalogue_entry(product, terms=()):
+def catalogue_entry(product, terms=(), description_limit=400):
     """A compact row with relevant facts from both public description fields."""
     description = product.get("description")
     seller_notes = product.get("aiDescription")
@@ -232,9 +232,9 @@ def catalogue_entry(product, terms=()):
         "brand": product.get("brand"),
         "colour": product.get("colourName") or None,
         "size": product.get("productSize") or None,
-        "description": description_excerpt(description or seller_notes, set(terms), 400),
+        "description": description_excerpt(description or seller_notes, set(terms), description_limit),
         "sellerAiDescription": (
-            description_excerpt(seller_notes, set(terms), 400)
+            description_excerpt(seller_notes, set(terms), description_limit)
             if description and seller_notes != description else None
         ),
         "priceLkr": product.get("sellingPriceMinor", 0) / 100,
@@ -572,7 +572,18 @@ def comparison_prompt(products, language="en"):
     the answer, and a recommendation the customer did not ask for buries the
     differences they wanted to read.
     """
-    catalogue = [catalogue_entry(product) for product in products]
+    catalogue = []
+    for product in products:
+        description = product.get("description")
+        seller_notes = product.get("aiDescription")
+        catalogue.append({
+            "name": product.get("name"),
+            "description": description_excerpt(description or seller_notes, set(), 1200),
+            "additionalSellerDescription": (
+                description_excerpt(seller_notes, set(), 1200)
+                if description and seller_notes != description else None
+            ),
+        })
     names = ", ".join(product.get("name", "") for product in products)
     return (
         "You are Vendly's assistant for a small Sri Lankan online business. "
@@ -585,16 +596,24 @@ def comparison_prompt(products, language="en"):
         "Layout: the first column is the feature name, then one column per "
         "product, in the order listed above. The first row of the table must "
         "be the header naming each product.\n"
-        "Choose the rows yourself by reading every description below and "
-        "pulling out the features they actually discuss - battery capacity, "
-        "charging speed, driver size, noise cancelling, water resistance, "
-        "connectivity, whatever the seller wrote about. Always include Price, "
-        "and include Warranty and Availability when the data has them.\n"
+        "Use ONLY the supplied description and additionalSellerDescription text "
+        "as evidence for comparison rows. Product names are column labels only; "
+        "do not infer specifications from a name, outside knowledge, or assumptions. "
+        "Prioritize technical specs. For earbuds, check for Bluetooth connectivity "
+        "and version, battery life per charge, battery life with the case, battery "
+        "capacity, charging time, charging port, audio technologies (ANC, ENC, "
+        "and codecs), driver size, and water resistance. Keep battery life, "
+        "capacity, and charging time separate and preserve conditions like 'up to'. "
+        "Include specs mentioned for just one product as well as specs shared by several. "
+        "For other products, use the relevant specs in their descriptions. "
+        "Give each useful specification its "
+        "own row, up to 12 rows total; do not collapse them into one details row.\n"
+        "Leave out commercial details such as price, stock, and warranty, "
+        "and catalogue labels such as brand and category.\n"
         "Use a feature only if at least one product states it. Where a product "
         "does not state it, put a dash. Never invent a value, and never carry "
         "a value across from another product.\n"
-        "Write prices exactly as they appear in priceText, never as a bare "
-        "decimal. Keep every cell short - a few words, not a sentence.\n\n"
+        "Keep every cell short - a few words, not a sentence.\n\n"
         f"PRODUCTS:\n{json.dumps(catalogue, ensure_ascii=False)}"
     )
 
@@ -607,6 +626,7 @@ def generate_comparison_answer(products, language="en"):
     return request_ai_text(
         comparison_prompt(products, language),
         max_tokens=1500,
+        shopping=True,
     )
 # The last provider failure, so the dashboard can show that the chatbot has
 # quietly dropped back to simplified English replies. A log line is only read
@@ -717,6 +737,8 @@ def request_ai_text(prompt, max_tokens=1200, task="answer", history=None, *, sho
     if has_request_context() and getattr(g, "whatsapp_pilot", False):
         if not shopping or not getattr(g, "whatsapp_shopping", False):
             return None
+    if shopping:
+        prompt = "Report inventory only as in stock or out of stock. Never disclose exact stock counts.\n\n" + prompt
     settings = current_app.config
     resolved = provider_credentials(settings, task=task)
     provider = resolved["provider"]
@@ -906,6 +928,7 @@ def translate_chat_message(text, language, *, shopping=False):
 
 STOREFRONT_INTENTS = {
     "product_question",
+    "recommend_product",
     "show_cart",
     "show_catalog",
     "show_category",
@@ -934,6 +957,7 @@ def generate_storefront_intent(
     category_names,
     state,
     history=None,
+    shown_products=None,
 ):
     """Classify one storefront message and identify its language in one call.
 
@@ -978,7 +1002,9 @@ def generate_storefront_intent(
         "Set categoryQuery to earbuds and leave searchTerms empty. A product availability question "
         "is discovery. Use start_order only "
         "when the customer expresses an intention to buy. "
-        "Use product_question for any question about a product's features, "
+        "Use recommend_product when the customer asks you to pick the best, most suitable, "
+        "or best-value option from products they just saw or a named category. This is a "
+        "recommendation, not a comparison table. Use product_question for any question about a product's features, "
         "price, stock, sizes, colours or warranty. Use show_catalog when the "
         "customer wants to see what is available, show_cart when they ask what "
         "is in their cart, basket or order so far, show_category for one named "
@@ -997,6 +1023,10 @@ def generate_storefront_intent(
         "order_status for an existing order's progress, cancel_order when they ""want to call off an order they already placed, new_order to start a "
         "fresh order after one was placed, greeting for a bare greeting, and "
         "unknown when nothing fits.\n"
+        "Set productScope to shown when the message refers to the products in the recent list below, "
+        "including indirect references in conversation or romanized Sinhala/Tamil. Use category "
+        "when it asks about a category, product when it asks about one named product, otherwise none. "
+        "A newly named category or product takes priority over older products in the conversation.\n"
         "Copy productQuery, categoryQuery, sizeQuery and district verbatim from "
         "the customer's own words when they name one, otherwise leave them "
         "empty. Never invent a product, category, size or district that is not "
@@ -1026,9 +1056,10 @@ def generate_storefront_intent(
         f"CONVERSATION STATE: {state}\n"
         f"PRODUCTS IN THIS STORE: {json.dumps(product_names, ensure_ascii=False)}\n"
         f"CATEGORIES: {json.dumps(category_names, ensure_ascii=False)}\n"
+        f"PRODUCTS JUST SHOWN TO CUSTOMER: {json.dumps((shown_products or [])[:12], ensure_ascii=False)}\n"
         'Example shape: {"intent":"start_order","productQuery":"black bag",'
         '"categoryQuery":"","sizeQuery":"XL","quantity":2,'
-        '"quantityMode":"total","district":"","language":"si"}\n\n'
+        '"quantityMode":"total","district":"","language":"si","productScope":"none"}\n\n'
         # A follow-up cannot be classified on its own: "the cheapest one",
         # "yes that", "and in black?" carry their meaning in the turn before.
         f"CUSTOMER MESSAGE:\n{message}"
@@ -1052,6 +1083,7 @@ def generate_storefront_intent(
         search_terms = ""
     return {
         "intent": result["intent"],
+        "productScope": result.get("productScope") if result.get("productScope") in {"shown", "category", "product", "none"} else "none",
         "searchTerms": search_terms.strip()[:160] if isinstance(search_terms, str) else "",
         "productQuery": str(result.get("productQuery") or "").strip(),
         "categoryQuery": str(result.get("categoryQuery") or "").strip(),

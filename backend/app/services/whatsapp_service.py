@@ -21,7 +21,10 @@ from app.services.public_chat_service import (
     save_chat_message, submit_chat_payment,
 )
 from app.services.whatsapp_connection_service import seller_whatsapp_config
-from app.services.whatsapp_messages import LANGUAGES, conversation_text, format_reply, language_prompt, selected_action
+from app.services.whatsapp_messages import (
+    LANGUAGES, conversation_text, format_reply, language_prompt,
+    render_comparison_image, selected_action,
+)
 
 
 def pilot_config():
@@ -277,7 +280,24 @@ def _reply(database, settings, sender_ref, business_id, message):
     if order.get("paymentRequest"):
         return f"{text}\n\nPay or upload your receipt on Vendly: {_payment_url(settings, session_id, order['id'])}"
 
-    return format_reply(response, text, body, storefront, action)
+    reply = format_reply(response, text, body, storefront, action)
+    if response.get("comparison"):
+        try:
+            image_bytes = render_comparison_image(
+                response.get("products"), response.get("comparisonMarkdown"), response.get("language", "en"),
+            )
+            media_id = _upload_whatsapp_image(settings, image_bytes) if image_bytes else None
+        except Exception as error:
+            current_app.logger.warning("WhatsApp comparison image preparation failed (%s).", type(error).__name__)
+            media_id = None
+        if media_id:
+            if isinstance(reply, str):
+                reply = {"fallback": reply}
+            reply["followups"] = [
+                *(reply.get("followups") or []),
+                {"comparisonMediaId": media_id},
+            ]
+    return reply
 
 
 def _download_image(settings, media_id):
@@ -330,6 +350,25 @@ def _post_message(settings, recipient, payload):
         json={"messaging_product": "whatsapp", "to": recipient, **payload},
         timeout=8,
     )
+
+
+def _upload_whatsapp_image(settings, image_bytes):
+    proof = hmac.new(
+        settings["APP_SECRET"].encode(), settings["ACCESS_TOKEN"].encode(), hashlib.sha256,
+    ).hexdigest()
+    response = httpx.post(
+        f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{settings['PHONE_NUMBER_ID']}/media",
+        headers={"Authorization": f"Bearer {settings['ACCESS_TOKEN']}"},
+        params={"appsecret_proof": proof},
+        data={"messaging_product": "whatsapp", "type": "image/png"},
+        files={"file": ("vendly-comparison.png", image_bytes, "image/png")},
+        timeout=8,
+    )
+    response.raise_for_status()
+    media_id = response.json().get("id")
+    if not isinstance(media_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", media_id):
+        raise ValueError("WhatsApp did not return a media ID")
+    return media_id
 
 
 def _text_payload(text):
@@ -393,7 +432,18 @@ def _send_reply(settings, recipient, reply, event_ref):
             # Checkpoint before each send so retries skip the accepted card and earlier messages.
             if index or reply.get("interactive"):
                 event_ref.update({"reply": {"followups": messages[index:]}})
-            if "photo" in item:
+            if "comparisonMediaId" in item:
+                try:
+                    response = _post_message(settings, recipient, {
+                        "type": "image", "image": {"id": item["comparisonMediaId"]},
+                    })
+                    response.raise_for_status()
+                except (httpx.HTTPError, ValueError, TypeError, KeyError) as error:
+                    current_app.logger.warning(
+                        "WhatsApp comparison image delivery failed (%s).", type(error).__name__,
+                    )
+                    continue
+            elif "photo" in item:
                 response = _post_message(settings, recipient, {"type": "image", "image": {"link": item["photo"]}})
                 if rejected_format(response):
                     response = _post_message(settings, recipient, _text_payload(item["photo"]))

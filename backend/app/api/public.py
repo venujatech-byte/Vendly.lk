@@ -7,7 +7,7 @@ from app.core.firebase import get_firestore_client
 from app.core.requests import get_json_object
 from app.core.rate_limit import guest_chat_ip_key, guest_chat_ip_limit_exempt, limiter, public_chat_key
 from app.services.media_service import chat_attachment_download_url
-from app.services.public_catalog_service import get_public_product, get_public_store
+from app.services.public_catalog_service import customer_catalogue, get_public_product, get_public_store
 from app.services.public_chat_service import (
     answer_public_message,
     attach_public_chat_image,
@@ -33,13 +33,13 @@ public_blueprint = Blueprint("public", __name__, url_prefix="/api/v1/public")
 @public_blueprint.get("/stores/<short_code>")
 @limiter.limit("120 per minute")
 def public_store(short_code):
-    return jsonify(get_public_store(get_firestore_client(), short_code))
+    return jsonify(customer_catalogue(get_public_store(get_firestore_client(), short_code)))
 
 
 @public_blueprint.get("/products/<short_code>")
 @limiter.limit("120 per minute")
 def public_product(short_code):
-    return jsonify(get_public_product(get_firestore_client(), short_code))
+    return jsonify(customer_catalogue(get_public_product(get_firestore_client(), short_code)))
 
 
 @public_blueprint.post("/chat/sessions")
@@ -53,7 +53,7 @@ def start_public_chat():
         # Only verified registered accounts share a store-wide conversation.
         share_customer_chat=bool(g.current_user) and g.current_user.get("firebase", {}).get("sign_in_provider") != "anonymous",
     )
-    return jsonify(session), 201
+    return jsonify(customer_catalogue(session)), 201
 
 
 @public_blueprint.post("/chat/sessions/<session_id>/messages")
@@ -76,7 +76,7 @@ def public_chat_message(session_id):
         session_token,
         get_json_object(),
     )
-    return jsonify(response)
+    return jsonify(customer_catalogue(response))
 
 
 @public_blueprint.post("/chat/sessions/<session_id>/images")
@@ -107,7 +107,7 @@ def public_chat_messages(session_id):
         before=request.args.get("before"),
         since=request.args.get("since"),
     )
-    return jsonify(messages)
+    return jsonify(customer_catalogue(messages))
 
 
 @public_blueprint.get("/chat/sessions/<session_id>/attachments/<asset_id>/<image_format>")

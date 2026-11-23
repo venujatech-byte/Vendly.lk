@@ -3804,6 +3804,10 @@ body:has(.storefront-chat-page) {
 
 .storefront-chat-table td {
   color: var(--sf-muted);
+  min-width: 7rem;
+  max-width: 12rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 640px) {

@@ -1,6 +1,12 @@
+import io
+import re
 import secrets
+from functools import lru_cache
 from ipaddress import ip_address
+from pathlib import Path
 from urllib.parse import quote, urlsplit
+
+from PIL import Image, ImageDraw, ImageFont
 
 GREETINGS = {"hi", "hello", "hey", "good morning", "good afternoon", "good evening", "ayubowan", "vanakkam"}
 LANGUAGES = {"en": "English", "si": "සිංහල", "ta": "தமிழ்"}
@@ -123,7 +129,6 @@ CONVERSATION_TEXT = {
     "cart-changed": ("{product} is now ×{quantity}.", "{product} දැන් ×{quantity}.", "{product} இப்போது ×{quantity}."),
     "cart-removed": ("I removed {product} from your cart.", "{product} cart එකෙන් අයින් කළා.",
                      "{product} உங்கள் கூடையிலிருந்து நீக்கப்பட்டது."),
-    "cart-stock-limit": ("That’s all the stock available.", "Stock තියෙන්නේ එච්චරයි.", "கையிருப்பில் அவ்வளவுதான் உள்ளது."),
     "cart-empty": ("Your cart is empty. What else would you like?", "Cart එක දැන් හිස්. වෙන මොනවද ඕන?",
                    "இப்போது உங்கள் கூடை காலியாக உள்ளது. வேறு என்ன வேண்டும்?"),
     "collecting-name": ("What’s your full name?", "ඔයාගේ සම්පූර්ණ නම මොකක්ද?", "உங்கள் முழுப் பெயர் என்ன?"),
@@ -232,6 +237,226 @@ def product_photos(product):
 
 def _money(minor):
     return f"LKR {minor // 100:,}.{minor % 100:02d}"
+
+
+@lru_cache(maxsize=48)
+def _comparison_font_path(script):
+    font_root = Path("/usr/share/fonts")
+    pattern = {
+        "si": "NotoSansSinhala*.ttf",
+        "ta": "NotoSansTamil*.ttf",
+        "default": "DejaVuSans.ttf",
+    }[script]
+    paths = list(font_root.rglob(pattern)) if font_root.exists() else []
+    return str(paths[0]) if paths else None
+
+
+@lru_cache(maxsize=48)
+def _comparison_font(size, script):
+    paths = [_comparison_font_path(script)]
+    if script != "default" and not paths[0]:
+        paths = [_comparison_font_path("default")]
+    for path in paths:
+        if not path:
+            continue
+        try:
+            return ImageFont.truetype(path, size=size, layout_engine=ImageFont.Layout.RAQM)
+        except (OSError, ValueError):
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def _comparison_text_font(text, size):
+    if any("\u0d80" <= char <= "\u0dff" for char in text):
+        return _comparison_font(size, "si")
+    if any("\u0b80" <= char <= "\u0bff" for char in text):
+        return _comparison_font(size, "ta")
+    return _comparison_font(size, "default")
+
+
+def _comparison_cell_lines(draw, text, width, size):
+    clean = " ".join(str(text or "-").replace("|", " ").split())[:220]
+    font = _comparison_text_font(clean, size)
+    lines, current = [], ""
+    for word in clean.split():
+        candidate = f"{current} {word}".strip()
+        if current and draw.textbbox((0, 0), candidate, font=font)[2] > width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines or ["-"], font
+
+
+def comparison_grid(products, markdown):
+    count = len(products)
+    parsed_rows = []
+    for line in str(markdown or "").splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [re.sub(r"[*_`]", "", value.strip()) for value in line.strip().strip("|").split("|")]
+        if len(cells) != count + 1 or all(re.fullmatch(r":?-{2,}:?", cell) for cell in cells):
+            continue
+        parsed_rows.append(cells)
+    # Match the source columns before attaching model values to catalogue products.
+    def column_name(value):
+        return " ".join(re.sub(r"[*_`]", "", value).casefold().split())
+
+    names = [column_name(item.get("name", "")) for item in products]
+    technical = []
+    if parsed_rows and [column_name(cell) for cell in parsed_rows[0][1:]] == names:
+        technical = [
+            row for row in parsed_rows[1:]
+            if not re.search(
+                r"\b(?:price|cost|warranty|stock|inventory|availability)\b|මිල|වගකීම|තොග|விலை|உத்தரவாதம்|கையிருப்பு",
+                row[0], re.I,
+            )
+            and any(cell not in {"", "-", "—", "–"} for cell in row[1:])
+        ]
+
+    # Add clearly stated specs that a short AI response may have missed.
+    labels = {row[0].casefold() for row in technical}
+    for row in comparison_feature_rows(products):
+        aliases = {row[0].casefold()}
+        if row[0] == "Bluetooth connectivity":
+            aliases.update(("bluetooth", "bluetooth version"))
+        if not aliases & labels:
+            technical.append(row)
+
+    prices = [_money(item["sellingPriceMinor"]) if item.get("sellingPriceMinor") is not None else "-" for item in products]
+    warranties = []
+    for item in products:
+        months = item.get("warrantyPeriodMonths")
+        warranties.append(f"{months} {'month' if months == 1 else 'months'}" if months else "-")
+
+    return [["Price", *prices], ["Warranty", *warranties], *technical[:12]]
+
+
+# shortcut: recognize explicit English spec phrases when AI is unavailable, extend when seller formats require it.
+_COMPARISON_SPECS = {
+    "Bluetooth connectivity": r"\bBluetooth(?:\s+(?:version\s*)?[:v]?\s*\d+(?:\.\d+){0,2})?",
+    "Battery life": (
+        r"\b(?:battery life|playback(?: time)?|runtime)\s*(?:of|:)?\s*(?:up to\s+)?"
+        r"\d+(?:\.\d+)?\s*(?:hours?|hrs?|h)\b"
+        r"|\b(?:up to\s+)?\d+(?:\.\d+)?\s*(?:hours?|hrs?|h)\s+(?:of\s+)?(?:playback|battery life|runtime)\b"
+    ),
+    "Battery capacity": r"\b[\d,]+(?:\.\d+)?\s*mAh\b",
+    "Charging time": (
+        r"\b(?:full charge|charging time|recharge time|charges? fully)\s*(?:in|of|:)?\s*"
+        r"(?:up to\s+|about\s+)?\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?|h)\b"
+    ),
+    "Charging port": r"\b(?:USB[- ]?C|Micro[- ]?USB)\s+charg(?:ing|er)\b",
+    "Water resistance": r"\bIP(?:[0-6]|X)[0-9]K?\b",
+    "Technologies": r"\b(?:active noise cancellation|adaptive noise cancellation|ANC|ENC|LDAC|aptX|AAC|multipoint|touch controls)\b",
+}
+
+
+def comparison_feature_rows(products):
+    """Extract short, explicit specs from each seller description."""
+    descriptions = [
+        "\n".join(str(item.get(field) or "") for field in ("description", "aiDescription"))
+        for item in products
+    ]
+    rows = []
+    for label, pattern in _COMPARISON_SPECS.items():
+        values = []
+        for description in descriptions:
+            matches = []
+            for clause in re.split(r"[;!?\n]+|\.\s+", description):
+                # Keep claims with negation or conditions out of the simple fallback.
+                if re.search(r"\b(?:no|not|without|unsupported|lacks?|only if|optional|except|sold separately)\b", clause, re.I):
+                    continue
+                matches.extend(match.group() for match in re.finditer(pattern, clause, re.I))
+            values.append(", ".join(dict.fromkeys(matches[:3])) or "-")
+        if any(value != "-" for value in values):
+            rows.append([label, *values])
+    return rows
+
+
+def render_comparison_image(products, markdown="", language="en"):
+    products = [item for item in (products or [])[:4] if item.get("name")]
+    if len(products) < 2:
+        return None
+    image_text = " ".join([
+        str(markdown or ""),
+        *(str(item.get("name") or "") for item in products),
+        *(str(item.get("description") or item.get("aiDescription") or "") for item in products),
+    ])
+    if language in {"si", "ta"} and not _comparison_font_path(language):
+        return None
+    if any("\u0d80" <= char <= "\u0dff" for char in image_text) and not _comparison_font_path("si"):
+        return None
+    if any("\u0b80" <= char <= "\u0bff" for char in image_text) and not _comparison_font_path("ta"):
+        return None
+
+    rows = comparison_grid(products, markdown)
+    if not rows:
+        return None
+    margin, label_width = 36, 220
+    product_width = 420 if len(products) == 2 else 315
+    width = margin * 2 + label_width + product_width * len(products)
+    padding, header_top = 20, 156
+    probe = Image.new("RGB", (width, 1), "white")
+    draw = ImageDraw.Draw(probe)
+    prepared = []
+    feature_label = {"si": "විශේෂාංග", "ta": "அம்சம்"}.get(language, "Feature")
+    header_lines, _ = _comparison_cell_lines(draw, feature_label, label_width - padding * 2, 26)
+    header_cells = [header_lines] + [
+        _comparison_cell_lines(draw, item["name"], product_width - padding * 2, 25)[0]
+        for item in products
+    ]
+    header_height = max(94, max(len(lines) for lines in header_cells) * 38 + padding * 2)
+    for row in rows:
+        cell_lines = [_comparison_cell_lines(draw, value, label_width - padding * 2, 23)[0]
+                      for value in row]
+        value_lines = [
+            _comparison_cell_lines(draw, value, product_width - padding * 2, 22)[0]
+            for value in row[1:]
+        ]
+        prepared.append((cell_lines, value_lines,
+                         max(76, max(map(len, cell_lines + value_lines)) * 34 + padding * 2)))
+    height = header_top + header_height + sum(item[2] for item in prepared) + 54
+    image = Image.new("RGB", (width, height), "#f2f6fb")
+    draw = ImageDraw.Draw(image)
+    title = {"si": "නිෂ්පාදන සංසන්දනය", "ta": "தயாரிப்பு ஒப்பீடு"}.get(language, "Product comparison")
+    title_font = _comparison_font(36, "si" if language == "si" else "ta" if language == "ta" else "default")
+    draw.text((margin, 48), title, font=title_font, fill="#12324a")
+
+    x0, y0 = margin, header_top
+    columns = [label_width, *([product_width] * len(products))]
+    draw.rectangle((x0, y0, x0 + sum(columns), y0 + header_height), fill="#0c4a6e")
+    x = x0
+    for index, column_width in enumerate(columns):
+        text = feature_label if index == 0 else products[index - 1]["name"]
+        lines, font = _comparison_cell_lines(draw, text, column_width - padding * 2, 26 if index == 0 else 25)
+        for line_index, line in enumerate(lines):
+            draw.text((x + padding, y0 + padding + line_index * 38), line, font=font, fill="white")
+        x += column_width
+    y = y0 + header_height
+    for row_index, (labels, values, row_height) in enumerate(prepared):
+        draw.rectangle((x0, y, x0 + sum(columns), y + row_height),
+                       fill="white" if row_index % 2 == 0 else "#eaf1f8")
+        x = x0
+        for index, column_width in enumerate(columns):
+            text_lines = labels[0] if index == 0 else values[index - 1]
+            text = " ".join(text_lines)
+            if index == 0:
+                font = _comparison_text_font(text, 23)
+                fill = "#17496b"
+            else:
+                font = _comparison_text_font(text, 22)
+                fill = "#23384b"
+            for line_index, line in enumerate(text_lines):
+                draw.text((x + padding, y + padding + line_index * 34), line, font=font, fill=fill)
+            x += column_width
+        draw.line((x0, y + row_height, x0 + sum(columns), y + row_height), fill="#d2deea", width=2)
+        y += row_height
+
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    return output.getvalue()
 
 
 def _interactive(kind, text, action, menu=None, header=None, fallback=None):
