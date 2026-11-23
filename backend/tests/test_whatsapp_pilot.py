@@ -121,7 +121,7 @@ def test_verified_sender_gets_their_own_chat_and_support_link(pilot, monkeypatch
     first, second, other = (call.args[1] for call in answer.call_args_list)
     assert first == second
     assert other != first
-    assert webhook(client, message_id="help", text="seller").status_code == 200
+    assert webhook(client, message_id="help", text="help").status_code == 200
     assert sent.call_args.kwargs["json"]["text"]["body"].endswith("/s/pilot-store#contact")
 
 
@@ -490,8 +490,14 @@ def test_whatsapp_language_choice_and_romanized_followup_use_storefront_answer(p
 
     def model(prompt, *_args, **kwargs):
         assert kwargs["history"] is None
+        if "CUSTOMER MESSAGE:\nWhat is ANC?" in prompt:
+            return '{"intent":"general_question","language":"en"}'
+        if "CUSTOMER QUESTION:\nWhat is ANC?" in prompt:
+            assert "Capacity: 300 mL." not in prompt
+            return "ANC stands for active noise cancellation."
         if "CUSTOMER QUESTION:" in prompt:
             assert "Capacity: 300 mL." in prompt
+            assert '"selected": "Test Mug"' in prompt
             return f"මේ කෝප්පයට 300 mL අල්ලනවා. {ai_service.ANSWERED_MARKER}"
         if "CUSTOMER MESSAGE:" in prompt and "meke" in prompt:
             return '{"intent":"product_question","language":"si","productQuery":""}'
@@ -520,6 +526,9 @@ def test_whatsapp_language_choice_and_romanized_followup_use_storefront_answer(p
     assert store.documents[session_path]["language"] == "si"
     assert webhook(client, message_id="phone", text="my phone number is 077 123 4567").status_code == 200
     assert all("077 123 4567" not in call.args[0] for call in generate.call_args_list)
+    assert webhook(client, message_id="general-question", text="What is ANC?").status_code == 200
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "ANC stands for active noise cancellation."
+    assert store.documents[session_path]["language"] == "en"
 
 
 def test_seller_reply_uses_verified_whatsapp_recipient_while_bot_is_paused(pilot, monkeypatch):
@@ -571,3 +580,94 @@ def test_signed_whatsapp_review_photo_uses_storefront_attachment_flow(pilot, mon
     download.assert_called_once()
     assert ready.call_args.args[-1] == {"image": download.return_value, "caption": "Customer photo"}
     assert sent.call_args.kwargs["json"]["text"]["body"] == "Added to your review."
+
+
+def test_built_in_rules_continue_budget_and_checkout_when_ai_fails(pilot, monkeypatch):
+    application, store, sent = pilot
+    application.config.update(WHATSAPP_SHOPPING_AI_ENABLED=True, AI_PROVIDER="groq", AI_API_KEY="synthetic")
+    monkeypatch.setattr(
+        ai_service, "generate_openai_compatible_answer",
+        Mock(side_effect=httpx.ConnectError("synthetic outage")),
+    )
+    monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
+    products = [
+        {"id": item, "name": name, "categoryName": "Earbuds", "sellingPriceMinor": price,
+         "description": "Battery capacity: 300 mAh.", "variants": [
+             {"id": item + "-variant", "availableStock": 5, "sellingPriceMinor": price, "size": ""},
+         ]}
+        for item, name, price in [("a", "Basic Buds", 200000), ("b", "Plus Buds", 300000), ("c", "Pro Buds", 500000)]
+    ]
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "products": products, "business": {"name": "Test seller"},
+    })
+    monkeypatch.setattr(public_chat_service, "list_public_product_reviews", lambda *_: [])
+    client = application.test_client()
+    start_chat(client, sent)
+
+    assert webhook(client, text="I need cheap earbuds").status_code == 200
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "What’s your budget in LKR?"
+    assert webhook(client, message_id="budget", text="3500").status_code == 200
+    listing = sent.call_args.kwargs["json"]["interactive"]
+    assert [row["title"] for row in listing["action"]["sections"][0]["rows"]] == ["Basic Buds", "Plus Buds"]
+    assert webhook(client, message_id="choice", text="the cheaper one").status_code == 200
+    session_path, = (path for path in store.documents if path.startswith("publicChatSessions/")
+                     and "/messages/" not in path)
+    session = store.documents[session_path]
+    assert session["selectedProductId"] == "a"
+    assert session["whatsappPreferences"]["budget"] == 3500
+
+    assert webhook(client, message_id="followup", text="meke battery life eka kohomada").status_code == 200
+    answer = sent.call_args.kwargs["json"]["interactive"]["body"]["text"]
+    assert "Battery capacity: 300 mAh." in answer
+    assert "sellerගෙන්" in answer
+
+    store.put(session_path, {**store.documents[session_path],
+                            "state": "collecting-address", "cart": [{"variantId": "a-variant", "quantity": 1}],
+                            "customerDraft": {"name": "Test buyer"}})
+    assert webhook(client, message_id="edit-cart", text="make it two").status_code == 200
+    session = store.documents[session_path]
+    assert session["cart"] == [{"variantId": "a-variant", "quantity": 2}]
+    assert session["state"] == "collecting-address"
+    assert session["customerDraft"] == {"name": "Test buyer"}
+    assert "ලිපිනය" in sent.call_args.kwargs["json"]["text"]["body"]
+
+    assert webhook(client, message_id="remove-cart", text="cancel this item").status_code == 200
+    assert not store.documents[session_path]["cart"]
+    assert store.documents[session_path]["state"] == "browsing"
+
+    quote = Mock(return_value={"district": "Gampaha", "deliveryFeeMinor": 45000, "isEstimate": True})
+    monkeypatch.setattr(public_chat_service, "delivery_quote", quote)
+    assert webhook(client, message_id="delivery", text="delivery eka kiyada").status_code == 200
+    assert "දිස්ත්‍රික්කයද" in sent.call_args.kwargs["json"]["text"]["body"]
+    quote.assert_not_called()
+    assert webhook(client, message_id="district", text="Gampaha").status_code == 200
+    quote.assert_called_once()
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "Gampaha වලට 1 kg delivery එක LKR 450.00 ඉඳන්."
+
+
+def test_unknown_question_is_forwarded_once_after_customer_agrees(pilot, monkeypatch):
+    application, _, sent = pilot
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "products": [], "business": {"name": "Test seller"},
+    })
+    monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
+    auto_notify = Mock()
+    seller_notify = Mock(return_value=True)
+    monkeypatch.setattr(public_chat_service, "notify_seller_attention", auto_notify)
+    monkeypatch.setattr(whatsapp_service, "notify_seller_attention", seller_notify)
+    client = application.test_client()
+    start_chat(client, sent)
+
+    question = "Can you engrave a logo on my order?"
+    assert webhook(client, text=question).status_code == 200
+    reply = sent.call_args.kwargs["json"]["interactive"]
+    assert reply["body"]["text"].endswith("Would you like me to ask the seller?")
+    auto_notify.assert_not_called()
+    seller_notify.assert_not_called()
+    button = reply["action"]["buttons"][0]["reply"]["id"]
+    action = {"type": "button_reply", "button_reply": {"id": button}}
+    for _ in range(2):
+        assert webhook(client, message_id="consent", interactive=action).status_code == 200
+    seller_notify.assert_called_once()
+    assert seller_notify.call_args.args[3] == question
+    assert "I’ve sent your question" in sent.call_args.kwargs["json"]["text"]["body"]

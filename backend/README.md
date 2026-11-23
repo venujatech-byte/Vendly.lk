@@ -107,6 +107,9 @@ conversation offers English, Sinhala and Tamil. Product details arrive as
 a card, full description, photo gallery and the approved review preview.
 Customers can use the action menus for cart, similar products, reviews and
 delivery fees. Bank transfers still use the private Vendly payment page.
+The bot remembers the products it showed, the customer's budget and simple
+shopping preferences. It asks one follow-up when it needs a budget or delivery
+district, and asks before forwarding an unanswered question to the seller.
 
 Set `WHATSAPP_SHOPPING_AI_ENABLED=true` in the Flask environment to use the
 configured storefront AI for focused shopping answers and language detection
@@ -114,7 +117,9 @@ on WhatsApp, including Romanized Sinhala and Tamil. This sends current shopping
 text and relevant public catalogue facts to the configured provider. It omits
 WhatsApp chat history, checkout inputs and receipts. Selected checkout prompts
 can be translated using placeholders for personal details. With the setting
-off, the bot uses local language detection and rules-based shopping replies.
+off, or when the AI calls fail, Vendly's rules handle product selection,
+prices, budget matching, delivery and checkout. General knowledge answers
+require the AI provider and do not receive the seller catalogue.
 
 WhatsApp chats show their verified sender number in Vendly Messages. The chat's
 pause control stops bot replies while keeping new WhatsApp messages available

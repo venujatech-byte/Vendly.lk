@@ -21,7 +21,7 @@ from app.services.public_chat_service import (
     save_chat_message, submit_chat_payment,
 )
 from app.services.whatsapp_connection_service import seller_whatsapp_config
-from app.services.whatsapp_messages import LANGUAGES, format_reply, language_prompt, selected_action
+from app.services.whatsapp_messages import LANGUAGES, conversation_text, format_reply, language_prompt, selected_action
 
 
 def pilot_config():
@@ -237,7 +237,25 @@ def _reply(database, settings, sender_ref, business_id, message):
     if session.get("newWhatsAppChat"):
         return language_prompt()
 
-    if body.casefold() in {"help", "seller", "human"}:
+    # Forward the original question only after an explicit handoff request.
+    pending = session.get("whatsappPendingHandoff") or {}
+    pending_valid = bool(pending.get("expiresAt") and pending["expiresAt"] > datetime.now(timezone.utc))
+    text_key = body.casefold().rstrip(" !.؟?")
+    language = session.get("language", "en")
+    if pending_valid and text_key in {"no", "no thanks", "එපා", "வேண்டாம்"}:
+        database.collection("publicChatSessions").document(session_id).update({"whatsappPendingHandoff": None})
+        return conversation_text("declined", language)
+    if action.get("sellerHandoff") or text_key in {"ask the seller", "seller", "human", "sellerගෙන් අහන්න", "விற்பவரிடம் கேள்"} or (
+        pending_valid and text_key in {"yes", "yes please", "ඔව්", "හරි", "ஆம்", "சரி", "ow", "hari", "aam"}
+    ):
+        reference = database.collection("publicChatSessions").document(session_id)
+        save_chat_message(reference, "customer", body, session=session, remember_for_ai=False)
+        question = pending["question"] if pending_valid else "Customer asked to speak with the seller in WhatsApp."
+        notified = notify_seller_attention(database, reference, business_id, question, reason="customer-requested")
+        reference.update({"whatsappPendingHandoff": None})
+        return conversation_text("sent-to-seller" if notified else "already-with-seller", language)
+
+    if text_key == "help":
         return f"Contact the seller directly through the store: {storefront}#contact"
 
     if body.casefold() == "payment link":

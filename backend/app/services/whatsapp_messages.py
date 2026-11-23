@@ -5,6 +5,100 @@ from urllib.parse import quote, urlsplit
 GREETINGS = {"hi", "hello", "hey", "good morning", "good afternoon", "good evening", "ayubowan", "vanakkam"}
 LANGUAGES = {"en": "English", "si": "සිංහල", "ta": "தமிழ்"}
 
+# These short replies still work during an AI outage.
+CONVERSATION_TEXT = {
+    "ask-seller": (
+        "Would you like me to ask the seller?",
+        "මේ ගැන sellerගෙන් අහලා දෙන්නද?",
+        "இதை விற்பனையாளரிடம் கேட்கட்டுமா?",
+    ),
+    "sent-to-seller": (
+        "I’ve sent your question to the seller. They can reply here.",
+        "ඔයාගේ ප්‍රශ්නය sellerට යැව්වා. එයාලට මෙතනින් reply කරන්න පුළුවන්.",
+        "உங்கள் கேள்வியை விற்பனையாளருக்கு அனுப்பிவிட்டேன். அவர்கள் இங்கே பதிலளிக்கலாம்.",
+    ),
+    "already-with-seller": (
+        "The seller already has this conversation in their inbox.",
+        "මේ chat එක දැනටමත් sellerගේ inbox එකේ තියෙනවා.",
+        "இந்த உரையாடல் ஏற்கனவே விற்பனையாளரின் inbox-ல் இருக்கிறது.",
+    ),
+    "declined": ("No problem. What else can I help with?", "හරි. වෙන මොනවද දැනගන්න ඕන?",
+                 "சரி. வேறு என்ன தெரிந்துகொள்ள விரும்புகிறீர்கள்?"),
+    "unknown": (
+        "I couldn’t confirm that from the information I have.",
+        "මා ළඟ තියෙන විස්තරවලින් ඒක හරියටම කියන්න බැහැ.",
+        "என்னிடம் உள்ள தகவலில் இருந்து அதை உறுதியாகச் சொல்ல முடியவில்லை.",
+    ),
+    "budget": ("What’s your budget in LKR?", "ඔයාගේ budget එක රුපියල් කීයක් වගේද?",
+               "உங்கள் பட்ஜெட் எத்தனை ரூபாய்?"),
+    "budget-matches": ("Here’s what fits your budget of {amount}.", "{amount} budget එකට මේවා ගන්න පුළුවන්.",
+                       "{amount} பட்ஜெட்டுக்குள் இவை கிடைக்கின்றன."),
+    "budget-missing": ("I couldn’t find an in-stock match within {amount}. Want to try a different budget?",
+                       "{amount} අඩුවෙන් stock තියෙන එකක් හම්බ වුණේ නැහැ. වෙන budget එකක් බලමුද?",
+                       "{amount} பட்ஜெட்டுக்குள் கையிருப்பில் எதுவும் இல்லை. வேறு பட்ஜெட்டைப் பார்க்கலாமா?"),
+    "district": ("Which district should I check for delivery?", "Delivery එකට මොන දිස්ත්‍රික්කයද බලන්න ඕන?",
+                 "டெலிவரிக்கு எந்த மாவட்டத்தைப் பார்க்க வேண்டும்?"),
+    "delivery-estimate": (
+        "Delivery to {district} starts at {amount} for 1 kg.",
+        "{district} වලට 1 kg delivery එක {amount} ඉඳන්.",
+        "{district} டெலிவரி 1 கிலோவுக்கு {amount} முதல்.",
+    ),
+    "delivery-total": (
+        "Delivery to {district} for your cart is {amount}.",
+        "ඔයාගේ cart එක {district} වලට deliver කරන්න {amount}.",
+        "உங்கள் கூடைக்கு {district} டெலிவரி கட்டணம் {amount}.",
+    ),
+    "delivery-time": (
+        "It usually takes about {days} working day(s).",
+        "සාමාන්‍යයෙන් වැඩ කරන දවස් {days}ක් වගේ යනවා.",
+        "பொதுவாக சுமார் {days} வேலை நாட்கள் ஆகும்.",
+    ),
+    "delivery-time-unknown": (
+        "The seller hasn’t confirmed a delivery time for {district}.",
+        "Seller {district} වලට delivery දවස් ගාණක් තහවුරු කරලා නැහැ.",
+        "{district} டெலிவரி நேரத்தை விற்பனையாளர் உறுதிப்படுத்தவில்லை.",
+    ),
+    "thanks": ("You’re welcome!", "හරි, ඕන වෙලාවක අහන්න!", "பரவாயில்லை, எப்போது வேண்டுமானாலும் கேளுங்கள்!"),
+    "in-stock": ("{product} is in stock.", "{product} stock තියෙනවා.", "{product} கையிருப்பில் உள்ளது."),
+    "out-of-stock": ("{product} is out of stock right now.", "{product} දැනට stock නැහැ.",
+                     "{product} இப்போது கையிருப்பில் இல்லை."),
+    "price": ("{product} costs {amount}.", "{product} එක {amount}.", "{product} விலை {amount}."),
+    "price-from": ("{product} starts at {amount}.", "{product} එකේ මිල {amount} ඉඳන්.",
+                   "{product} விலை {amount} முதல்."),
+    "warranty": ("The seller lists a warranty of {months} month(s).", "Seller දාලා තියෙන්නේ මාස {months}ක warranty එකක්.",
+                 "விற்பனையாளர் {months} மாத உத்தரவாதத்தைக் குறிப்பிட்டுள்ளார்."),
+    "cart-choose": (
+        "Which item should I change? Type 'make <product name> 2' or 'remove <product name>'.",
+        "වෙනස් කරන්න ඕන මොන item එකද? 'make <product name> 2' හෝ 'remove <product name>' කියලා එවන්න.",
+        "எந்தப் பொருளை மாற்ற வேண்டும்? 'make <product name> 2' அல்லது 'remove <product name>' என அனுப்புங்கள்.",
+    ),
+    "cart-changed": ("{product} is now ×{quantity}.", "{product} දැන් ×{quantity}.", "{product} இப்போது ×{quantity}."),
+    "cart-removed": ("I removed {product} from your cart.", "{product} cart එකෙන් අයින් කළා.",
+                     "{product} உங்கள் கூடையிலிருந்து நீக்கப்பட்டது."),
+    "cart-stock-limit": ("That’s all the stock available.", "Stock තියෙන්නේ එච්චරයි.", "கையிருப்பில் அவ்வளவுதான் உள்ளது."),
+    "cart-empty": ("Your cart is empty. What else would you like?", "Cart එක දැන් හිස්. වෙන මොනවද ඕන?",
+                   "இப்போது உங்கள் கூடை காலியாக உள்ளது. வேறு என்ன வேண்டும்?"),
+    "collecting-name": ("What’s your full name?", "ඔයාගේ සම්පූර්ණ නම මොකක්ද?", "உங்கள் முழுப் பெயர் என்ன?"),
+    "collecting-phone": ("What’s your mobile number?", "ඔයාගේ mobile number එක මොකක්ද?",
+                         "உங்கள் மொபைல் எண் என்ன?"),
+    "collecting-secondary-phone": ("Send a second phone number or type 'skip'.",
+                                   "තව number එකක් තියෙනවා නම් එවන්න. නැත්නම් 'skip' කියලා එවන්න.",
+                                   "இன்னொரு தொலைபேசி எண்ணை அனுப்புங்கள் அல்லது 'skip' என அனுப்புங்கள்."),
+    "collecting-address": ("What’s your street address?", "ඔයාගේ ලිපිනය මොකක්ද?", "உங்கள் தெரு முகவரி என்ன?"),
+    "collecting-district": ("Which district should we deliver to?", "Delivery එක මොන දිස්ත්‍රික්කයටද?",
+                            "எந்த மாவட்டத்திற்கு டெலிவரி செய்ய வேண்டும்?"),
+    "collecting-nearest-city": ("What’s the nearest city?", "ළඟම නගරය මොකක්ද?", "அருகிலுள்ள நகரம் எது?"),
+    "collecting-delivery-note": ("Send a delivery note or type 'skip'.",
+                                 "Delivery note එකක් තියෙනවා නම් එවන්න. නැත්නම් 'skip' කියලා එවන්න.",
+                                 "டெலிவரிக் குறிப்பை அனுப்புங்கள் அல்லது 'skip' என அனுப்புங்கள்."),
+    "choosing-payment": ("How would you like to pay?", "කොහොමද ගෙවන්න කැමති?", "எப்படி பணம் செலுத்த விரும்புகிறீர்கள்?"),
+}
+
+
+def conversation_text(key, language, **values):
+    return CONVERSATION_TEXT[key][{"en": 0, "si": 1, "ta": 2}.get(language, 0)].format(**values)
+
+
 # Keep buttons usable in all three languages without calling the AI provider.
 LABELS = {
     "Order this": ("ඇණවුම් කරන්න", "ஆர்டர் செய்ய"),
@@ -36,6 +130,7 @@ LABELS = {
     "Cancel order": ("ඇණවුම අවලංගු කරන්න", "ஆர்டரை ரத்துசெய்"),
     "Add to my order": ("ඇණවුමට එක් කරන්න", "ஆர்டரில் சேர்க்க"),
     "Separate order": ("වෙනම ඇණවුමක්", "தனி ஆர்டர்"),
+    "Ask the seller": ("Sellerගෙන් අහන්න", "விற்பவரிடம் கேள்"),
 }
 
 
@@ -170,6 +265,8 @@ def _product_reply(response, text, storefront, action, language):
     if response["action"] == "product-answer":
         if variants:
             options[0] = ("Order this", "", order)
+        if response.get("offerSeller"):
+            options.insert(0, ("Ask the seller", "", {"text": "ask the seller", "sellerHandoff": True}))
         menu_text = text if len(text) <= 1024 else f"*{product['name']}*"
         reply = _list(menu_text, "Choose an action", options, text, language=language)
         if menu_text != text:
@@ -253,6 +350,11 @@ def format_reply(response, text, body, storefront, action=None):
         if "skip" in response.get("suggestions", []):
             return _buttons(text, [("Skip", {"text": "skip"})], language=language)
         return text
+
+    if response.get("offerSeller") and not product:
+        return _buttons(text, [
+            ("Ask the seller", {"text": "ask the seller", "sellerHandoff": True}),
+        ], language=language)
 
     if response.get("action") in {"show-product", "product-answer"} and product.get("id"):
         return _product_reply(response, text, storefront, action or {}, language)
