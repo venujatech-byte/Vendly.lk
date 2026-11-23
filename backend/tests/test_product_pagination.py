@@ -1,4 +1,4 @@
-"""Use real SDK queries/cursors to verify private product pagination and the public catalogue bound."""
+"""Use real SDK queries and cursors to verify private and public catalogue pagination."""
 
 from unittest.mock import Mock
 
@@ -103,18 +103,34 @@ def test_foreign_cursor_id_never_changes_the_query_tenant():
     assert request["structured_query"].start_at.values[0].reference_value.endswith(f"/{BUSINESS}/products/private-product")
 
 
-def test_public_catalogue_retains_the_200_active_product_cap_and_safe_projection(monkeypatch):
-    store = seed(501)
+def test_public_catalogue_pages_are_complete_and_share_the_chat_cache(monkeypatch):
+    from app.services.public_chat_service import find_matching_products, session_catalog
+
+    store = seed(901)
     monkeypatch.setattr(public_catalog_service, "_STORE_CACHE", {})
-    monkeypatch.setattr(public_catalog_service, "resolve_short_link", Mock(return_value={"businessId": "business-a"}))
-    result = public_catalog_service.get_public_store(store.client, "synthetic-store")
-    assert len(result["products"]) == 200
-    assert all("costPriceMinor" not in row and "supplierId" not in row for row in result["products"])
-    expected = [f"product-{index:04d}" for index in range(501) if index % 3 != 0][:200]
-    assert [row["id"] for row in result["products"]] == expected
-    request = store.client._firestore_api.run_query.call_args.kwargs["request"]
-    assert request["structured_query"].limit == 200
-    assert request["structured_query"].where.field_filter.value.string_value == "active"
+    monkeypatch.setattr("app.initialize_firebase", Mock())
+    monkeypatch.setattr("app.api.public.get_firestore_client", lambda: store.client)
+    store.put(BUSINESS, {"status": "active", "shortCode": "synthetic-store"})
+    store.put("shortLinks/synthetic-store", {"businessId": "business-a", "status": "active", "type": "store"})
+    client = create_app({"TESTING": True}).test_client()
+    path = "/api/v1/public/stores/synthetic-store"
+    page = client.get(path).get_json()
+    query_calls = store.client._firestore_api.run_query.call_count
+    rows = []
+    while True:
+        assert len(page["products"]) <= 200
+        rows.extend(page["products"])
+        if not page["nextCursor"]:
+            break
+        page = client.get(path, query_string={"after": page["nextCursor"]}).get_json()
+
+    expected = [f"product-{index:04d}" for index in range(901) if index % 3 != 0]
+    assert [row["id"] for row in rows] == expected
+    assert all(not ({"costPriceMinor", "supplierId", "availableStock"} & row.keys()) for row in rows)
+    chat_products = session_catalog(store.client, {"businessId": "business-a"})["products"]
+    assert [row["id"] for row in find_matching_products("Show me Product 0899", chat_products)] == ["product-0899"]
+    assert store.client._firestore_api.run_query.call_count == query_calls
+    assert query_calls == 2
 
 
 def test_existing_inventory_export_accepts_a_product_beyond_the_first_200():

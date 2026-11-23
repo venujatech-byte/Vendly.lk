@@ -29,7 +29,7 @@ import {
   registerWithEmail,
   sendPasswordReset,
 } from "../services/authService";
-import { getPublicProduct, getPublicStore } from "../services/publicService";
+import { getPublicProduct, getPublicStorePage } from "../services/publicService";
 import StorefrontPage from "./StorefrontPage";
 import PasswordRequirements from "../components/PasswordRequirements";
 import EmailVerificationPromptModal from "../components/EmailVerificationPromptModal";
@@ -90,7 +90,7 @@ function CustomerAuthGate({ linkType }) {
   useEffect(() => {
     let active = true;
     if (storeCode) {
-      getPublicStore(storeCode)
+      getPublicStorePage(storeCode)
         .then((data) => {
           if (active && data?.store?.name) {
             setStoreName(data.store.name);

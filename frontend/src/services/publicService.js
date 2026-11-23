@@ -1,9 +1,24 @@
 import { apiRequest } from "./apiClient";
 
-export function getPublicStore(storeCode) {
-  return apiRequest(`/public/stores/${storeCode}`, {
-    requiresAuthentication: false,
-  });
+export function getPublicStorePage(storeCode, { after, signal } = {}) {
+  const path = `/public/stores/${storeCode}`;
+  const query = after ? `?${new URLSearchParams({ after })}` : "";
+  return apiRequest(path + query, { requiresAuthentication: false, signal });
+}
+
+export async function getPublicStore(storeCode, { signal } = {}) {
+  const first = await getPublicStorePage(storeCode, { signal });
+  const products = [...first.products];
+
+  // Search and sort in the browser after loading the same complete catalogue as chat.
+  let cursor = first.nextCursor;
+  while (cursor) {
+    const page = await getPublicStorePage(storeCode, { after: cursor, signal });
+    if (page.nextCursor === cursor) throw new Error("The catalogue could not finish loading.");
+    products.push(...page.products);
+    cursor = page.nextCursor;
+  }
+  return { business: first.business, products };
 }
 
 export function getPublicProduct(productCode) {

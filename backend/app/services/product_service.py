@@ -254,7 +254,7 @@ def _product_query(database, business_id, category_id=None, status=None):
 def stream_products(database, business_id, category_id=None, status=None, *, limit=None):
     query = _product_query(database, business_id, category_id, status)
     if limit is not None:
-        # Public catalogue callers retain their existing explicit cap rather than exposing the full scan.
+        # Callers that need a sample can still request an explicit cap.
         snapshots = query.limit(limit).stream()
     else:
         # List callers exhaust consistent bounded scans; search can stop after enough matches.
@@ -265,7 +265,6 @@ def stream_products(database, business_id, category_id=None, status=None, *, lim
 
 
 def list_products(database, business_id, category_id=None, status=None, *, limit=None):
-    # Existing catalogue/export callers retain complete lists and their explicit public caps.
     return list(stream_products(database, business_id, category_id, status, limit=limit))
 
 

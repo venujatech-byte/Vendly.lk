@@ -322,6 +322,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
 
   useEffect(() => {
     let requestIsCurrent = true;
+    const catalogAbort = new AbortController();
 
     async function loadStorefront() {
       if (isAuthLoading) return;
@@ -332,7 +333,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         const catalogRequest =
           linkType === "product"
             ? getPublicProduct(productCode)
-            : getPublicStore(storeCode);
+            : getPublicStore(storeCode, { signal: catalogAbort.signal });
         const reviewRequest =
           linkType === "product"
             ? getPublicProductReviews(productCode)
@@ -425,6 +426,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
     loadStorefront();
     return () => {
       requestIsCurrent = false;
+      catalogAbort.abort();
     };
   }, [activeProductCode, isAuthLoading, linkType, linkedProductCode, productCode, storeCode, user]);
 

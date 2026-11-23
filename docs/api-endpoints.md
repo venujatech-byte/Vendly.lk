@@ -121,6 +121,11 @@ POST   /public/chat/sessions/{sessionId}/messages
 POST   /public/chat/sessions/{sessionId}/orders
 ```
 
+Store responses include up to 200 active products and a `nextCursor` value.
+Pass that value in `?after=` until it is null. Storefront search and the chatbot
+use the complete catalogue. Flask reads it in bounded Firestore batches and
+shares a short cache across page requests and chat turns in the same worker.
+
 Chat message and checkout requests must include the secret returned when the
 session was created:
 

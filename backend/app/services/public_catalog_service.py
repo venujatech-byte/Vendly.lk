@@ -1,8 +1,10 @@
 import re
 import time
+from bisect import bisect_right
+from operator import itemgetter
 
 from app.core.errors import ApiError
-from app.services.product_service import get_product, list_products
+from app.services.product_service import PRODUCT_PAGE_SIZE, get_product, list_products
 
 _STORE_CACHE = {}
 _STORE_CACHE_TTL = 60  # seconds
@@ -170,14 +172,36 @@ def get_public_store(database, short_code):
     if not business_snapshot.exists or business_snapshot.to_dict().get("status") != "active":
         raise ApiError("store_not_found", "This Vendly store is unavailable.", 404)
 
-    # Keep the public catalogue's existing bound while authenticated inventory lists load all pages.
-    products = list_products(database, business_snapshot.id, status="active", limit=200)
+    # Share one bounded Firestore scan across storefront pages and chatbot lookups.
+    products = list_products(database, business_snapshot.id, status="active")
     store_data = {
         "business": public_business(business_snapshot),
         "products": [public_product(product) for product in products],
     }
-    _STORE_CACHE[short_code] = (now, store_data)
+    # Complete catalogues are larger, so release expired entries as stores are loaded.
+    for code, (cached_at, _) in list(_STORE_CACHE.items()):
+        if now - cached_at >= _STORE_CACHE_TTL:
+            _STORE_CACHE.pop(code, None)
+    _STORE_CACHE[short_code] = (time.time(), store_data)
     return store_data
+
+
+def get_public_store_page(database, short_code, after=""):
+    """Return a bounded response with a cursor scoped to this store's active products."""
+    if "/" in after or len(after.encode("utf-8")) > 1500:
+        raise ApiError("invalid_product_cursor", "The catalogue cursor is invalid.", 422)
+
+    catalog = get_public_store(database, short_code)
+    products = catalog["products"]
+    # The Firestore scan uses document ID order. A removed cursor still has a valid position.
+    start = bisect_right(products, after, key=itemgetter("id")) if after else 0
+    end = start + PRODUCT_PAGE_SIZE
+    page = products[start:end]
+    return {
+        "business": catalog["business"],
+        "products": page,
+        "nextCursor": page[-1]["id"] if end < len(products) else None,
+    }
 
 
 def get_public_product(database, short_code):

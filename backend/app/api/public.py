@@ -7,7 +7,7 @@ from app.core.firebase import get_firestore_client
 from app.core.requests import get_json_object
 from app.core.rate_limit import guest_chat_ip_key, guest_chat_ip_limit_exempt, limiter, public_chat_key
 from app.services.media_service import chat_attachment_download_url
-from app.services.public_catalog_service import customer_catalogue, get_public_product, get_public_store
+from app.services.public_catalog_service import customer_catalogue, get_public_product, get_public_store_page
 from app.services.public_chat_service import (
     answer_public_message,
     attach_public_chat_image,
@@ -33,7 +33,8 @@ public_blueprint = Blueprint("public", __name__, url_prefix="/api/v1/public")
 @public_blueprint.get("/stores/<short_code>")
 @limiter.limit("120 per minute")
 def public_store(short_code):
-    return jsonify(customer_catalogue(get_public_store(get_firestore_client(), short_code)))
+    page = get_public_store_page(get_firestore_client(), short_code, request.args.get("after", ""))
+    return jsonify(customer_catalogue(page))
 
 
 @public_blueprint.get("/products/<short_code>")
