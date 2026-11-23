@@ -717,7 +717,6 @@ def request_ai_text(prompt, max_tokens=1200, task="answer", history=None, *, sho
     if has_request_context() and getattr(g, "whatsapp_pilot", False):
         if not shopping or not getattr(g, "whatsapp_shopping", False):
             return None
-        history = None
     settings = current_app.config
     resolved = provider_credentials(settings, task=task)
     provider = resolved["provider"]
@@ -973,7 +972,11 @@ def generate_storefront_intent(
         f"Allowed intents: {', '.join(sorted(intents))}.\n"
         f"{general_instruction}"
         "Use show_category for 'Oyalage ANC thiyena earbuds monada' with categoryQuery 'earbuds' "
-        "and language si. A product availability question is discovery. Use start_order only "
+        "and language si. 'Ewanavada' means 'can you send/show me' in a shopping request. "
+        "If the customer corrects the category, use the requested category only. For example, "
+        "'powerbanks neme mata earbuds vala visthara dana ganna ona' asks to see earbuds. "
+        "Set categoryQuery to earbuds and leave searchTerms empty. A product availability question "
+        "is discovery. Use start_order only "
         "when the customer expresses an intention to buy. "
         "Use product_question for any question about a product's features, "
         "price, stock, sizes, colours or warranty. Use show_catalog when the "

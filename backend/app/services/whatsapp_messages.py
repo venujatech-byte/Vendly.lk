@@ -33,6 +33,41 @@ CONVERSATION_TEXT = {
         "Here’s what the seller lists.", "Seller දාලා තියෙන විස්තර මෙන්න.",
         "விற்பனையாளர் குறிப்பிட்ட விவரங்கள் இதோ.",
     ),
+    "category-products": (
+        "Here are the available products in {category}.",
+        "{category} වල දැනට තියෙන products මෙන්න.",
+        "{category} பிரிவில் தற்போது கிடைக்கும் பொருட்கள் இதோ.",
+    ),
+    "shown-feature-matches": (
+        "Of the products above, these match based on the seller’s descriptions.",
+        "උඩින් පෙන්නපු products වලින්, sellerගේ විස්තර අනුව මේවා ගැළපෙනවා.",
+        "மேலே காட்டிய பொருட்களில், விற்பனையாளர் விவரங்களின்படி இவை பொருந்துகின்றன.",
+    ),
+    "shown-unconfirmed": (
+        "I couldn’t confirm that for the products above. Want me to check other options?",
+        "උඩින් පෙන්නපු products වල ඒක තහවුරු කරන්න බැහැ. වෙන options බලමුද?",
+        "மேலே காட்டிய பொருட்களில் அதை உறுதிப்படுத்த முடியவில்லை. வேறு தேர்வுகளைப் பார்க்கலாமா?",
+    ),
+    "shown-item-unavailable": (
+        "That item from the list is no longer available. Which other one would you like to see?",
+        "List එකේ ඒ item එක දැන් නැහැ. වෙන මොන එකද බලන්න ඕන?",
+        "பட்டியலில் உள்ள அந்தப் பொருள் இப்போது கிடைக்கவில்லை. வேறு எதைப் பார்க்க விரும்புகிறீர்கள்?",
+    ),
+    "cheaper-alternatives": (
+        "There’s a lower-priced option in the same category. {product} is {amount}. Want to see its details?",
+        "ඒ category එකේ අඩු මිල option එකක් තියෙනවා. {product} එක {amount}. විස්තර බලමුද?",
+        "அதே பிரிவில் குறைந்த விலைத் தேர்வு உள்ளது. {product} விலை {amount}. விவரங்களைப் பார்க்கலாமா?",
+    ),
+    "other-options": (
+        "Here are some other options in the same category. Which one would you like to look at?",
+        "ඒ category එකේ තව options තියෙනවා. මොන එකද බලන්න කැමති?",
+        "அதே பிரிவில் வேறு சில தேர்வுகள் உள்ளன. எதைப் பார்க்க விரும்புகிறீர்கள்?",
+    ),
+    "shown-cheapest": (
+        "{product} is the lowest-priced option above at {amount}.",
+        "උඩින් පෙන්නපු ඒවගෙන් අඩුම මිල {product}, {amount}.",
+        "மேலே காட்டியவற்றில் {product} தான் குறைந்த விலை, {amount}.",
+    ),
     "feature-matches": (
         "The seller lists {feature} on these products.", "Seller මේ products වල {feature} තියෙනවා කියලා දාලා තියෙනවා.",
         "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",

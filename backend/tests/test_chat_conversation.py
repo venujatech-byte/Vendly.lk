@@ -1567,10 +1567,15 @@ def test_compare_returns_a_table_and_no_verdict(chat, monkeypatch):
 
 
 def test_the_best_product_path_is_untouched(chat, monkeypatch):
+    calls = []
+    chat.session["recentTurns"] = [
+        {"role": "customer", "text": "show me these earbuds", "aiHistoryVersion": 1},
+        {"role": "assistant", "text": "Here are the earbuds.", "aiHistoryVersion": 1},
+    ]
     monkeypatch.setattr(
         public_chat_service,
         "generate_catalogue_answer",
-        lambda *a, **k: "The GM2 Pro Earbuds are the better buy. [ANSWERED]",
+        lambda *a, **k: calls.append(a) or "The GM2 Pro Earbuds are the better buy. [ANSWERED]",
     )
     monkeypatch.setattr(
         public_chat_service,
@@ -1582,6 +1587,7 @@ def test_the_best_product_path_is_untouched(chat, monkeypatch):
     reply = chat.say("what is best from these", intent="product_question")
 
     assert "better buy" in reply["message"]
+    assert calls[0][-1] == chat.session["recentTurns"][:2]
 
 
 def test_a_comparison_falls_back_to_stored_facts_when_the_ai_is_down(chat, monkeypatch):
@@ -1726,6 +1732,34 @@ def test_storefront_availability_uses_the_named_feature(
     assert chat.cart == []
     assert "ANC" in reply["message"]
     assert "oyala" not in reply["message"].casefold()
+
+
+@pytest.mark.parametrize("correction", [
+    "powerbanks neme mata earbuds vala visthara dana ganna ona.",
+    "Not powerbanks, but show me earbuds.",
+])
+def test_storefront_follows_the_corrected_category_after_an_anc_search(chat, monkeypatch, correction):
+    earbuds = {**catalogue()[0], "description": "ENC for calls."}
+    power_bank = {**catalogue()[1], "name": "Travel Power Bank", "categoryName": "PowerBanks"}
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": [power_bank, earbuds],
+    })
+
+    chat.say("show me powerbanks")
+    anc = chat.say("mata anc thiyena earbuds ewanavada")
+    assert anc["products"] == []
+    assert "ANC" in anc["message"]
+    assert "ewanavada" not in anc["message"].casefold()
+
+    # The explicit correction wins even when the classifier returns the prior category.
+    reply = chat.say(correction, intent="show_category", categoryQuery="PowerBanks")
+    assert [item["id"] for item in reply["products"]] == ["buds"]
+    assert chat.session["lastCategoryShown"] == "Earbuds"
+    assert "Earbuds" in reply["message"]
+    if "neme" in correction:
+        assert reply["language"] == "si"
+        assert "මෙන්න" in reply["message"]
+    assert chat.cart == []
 
 
 def test_storefront_answers_anc_for_the_named_product(chat, monkeypatch):
@@ -1974,6 +2008,25 @@ def test_a_new_product_question_without_punctuation_gets_a_focused_answer(chat, 
     assert chat.cart == []
 
 
+def test_a_classified_product_question_does_not_need_question_marks_or_search_terms(chat, monkeypatch):
+    monkeypatch.setattr(
+        public_chat_service,
+        "generate_product_answer",
+        lambda *_args, **_kwargs: "The listing does not mention aptX support. "
+        + public_chat_service.MISSING_FACT_MARKER,
+    )
+
+    reply = chat.say(
+        "Does the GM2 Pro Earbuds support aptX",
+        intent="product_question",
+        productQuery="GM2 Pro Earbuds",
+    )
+
+    assert reply["action"] == "product-answer"
+    assert "aptX" in reply["message"]
+    assert chat.cart == []
+
+
 def test_storewide_search_uses_catalogue_instead_of_a_remembered_product(chat, monkeypatch):
     chat.session.update(selectedProductId="buds", lastCategoryShown="Earbuds")
     monkeypatch.setattr(
@@ -1987,6 +2040,83 @@ def test_storewide_search_uses_catalogue_instead_of_a_remembered_product(chat, m
                      searchTerms="running shoes wet grip slip resistance")
 
     assert [item["id"] for item in reply["products"]] == ["shoes"]
+    assert chat.cart == []
+
+
+@pytest.fixture
+def followup_catalogue(chat, monkeypatch):
+    earbuds, other = catalogue()
+    items = [
+        {**earbuds, "id": "pro", "name": "Pro Earbuds", "sellingPriceMinor": 800000,
+         "description": "ANC. Water-resistant housing."},
+        {**earbuds, "id": "lite", "name": "Lite Earbuds", "sellingPriceMinor": 400000,
+         "description": "ANC available. Water resistance: not supported."},
+        {**earbuds, "id": "unseen", "name": "Sport Earbuds", "sellingPriceMinor": 300000,
+         "description": "Water resistant."},
+        {**other, "id": "bank", "name": "Travel Power Bank", "categoryName": "PowerBanks"},
+    ]
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": items,
+    })
+    chat.session.update(lastShownProductIds=["lite", "pro"], lastCategoryShown="Earbuds", language="si")
+
+
+@pytest.mark.parametrize("message", [
+    "mavagen water resistant thiyenne monavalada",
+    "Which of the above products are water resistant?",
+    "Which of these earbuds has water resistance?",
+])
+def test_feature_followup_checks_only_the_visible_matches(chat, followup_catalogue, message):
+    reply = chat.say(message)
+
+    assert [item["id"] for item in reply["products"]] == ["pro"]
+    assert chat.cart == []
+
+
+def test_a_followup_that_cannot_be_confirmed_does_not_widen_the_list(chat, followup_catalogue):
+    reply = chat.say("which of these has ENC?")
+    assert reply["products"] == []
+    assert chat.session["lastShownProductIds"] == ["lite", "pro"]
+
+
+def test_a_second_item_question_uses_display_order_and_answers_the_feature(chat, followup_catalogue):
+    reply = chat.say("is the second one water resistant?")
+    assert reply["action"] == "product-answer"
+    assert reply["product"]["id"] == "pro"
+
+
+def test_a_sold_out_item_does_not_shift_the_visible_positions(chat, followup_catalogue):
+    chat.session["lastShownProductIds"] = ["lite", "sold-out", "pro"]
+    reply = chat.say("the second one")
+    assert reply["product"] is None
+    assert reply["products"] == []
+    assert chat.session["lastShownProductIds"] == ["lite", "sold-out", "pro"]
+
+
+@pytest.mark.parametrize("question", [
+    "which of these is cheapest?",
+    "mavagen aduma eka",
+    "which of these is under LKR 5,000?",
+])
+def test_a_price_followup_ignores_an_unseen_cheaper_product(chat, followup_catalogue, question):
+    reply = chat.say(question)
+    assert [item["id"] for item in reply["products"]] == ["lite"]
+
+
+def test_new_category_overrides_visible_products_and_stale_classifier(chat, followup_catalogue):
+    reply = chat.say("show me powerbanks instead", intent="show_category", categoryQuery="Earbuds")
+    assert [item["id"] for item in reply["products"]] == ["bank"]
+    assert chat.session["lastShownProductIds"] == ["bank"]
+
+
+@pytest.mark.parametrize("question", ["that is too expensive", "I don't like this one"])
+def test_a_shopper_objection_offers_genuinely_cheaper_options(chat, followup_catalogue, question):
+    chat.session.update(selectedProductId="pro", language="en")
+    reply = chat.say(question)
+
+    assert reply["action"] == "suggest-alternatives"
+    assert [item["id"] for item in reply["products"]] == ["unseen", "lite"]
+    assert "LKR 3,000.00" in reply["message"]
     assert chat.cart == []
 
 

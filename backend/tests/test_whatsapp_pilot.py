@@ -489,7 +489,6 @@ def test_whatsapp_language_choice_and_romanized_followup_use_storefront_answer(p
     monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
 
     def model(prompt, *_args, **kwargs):
-        assert kwargs["history"] is None
         if "CUSTOMER MESSAGE:\nWhat is ANC?" in prompt:
             return '{"intent":"general_question","language":"en"}'
         if "CUSTOMER QUESTION:\nWhat is ANC?" in prompt:
@@ -500,6 +499,8 @@ def test_whatsapp_language_choice_and_romanized_followup_use_storefront_answer(p
             assert '"selected": "Test Mug"' in prompt
             return f"මේ කෝප්පයට 300 mL අල්ලනවා. {ai_service.ANSWERED_MARKER}"
         if "CUSTOMER MESSAGE:" in prompt and "meke" in prompt:
+            assert kwargs["history"] is not None
+            assert any("Test Mug" in turn["text"] for turn in kwargs["history"])
             return '{"intent":"product_question","language":"si","productQuery":""}'
         return ""
 
@@ -529,6 +530,11 @@ def test_whatsapp_language_choice_and_romanized_followup_use_storefront_answer(p
     assert webhook(client, message_id="general-question", text="What is ANC?").status_code == 200
     assert sent.call_args.kwargs["json"]["text"]["body"] == "ANC stands for active noise cancellation."
     assert store.documents[session_path]["language"] == "en"
+    assert all(
+        "077 123 4567" not in turn.get("text", "")
+        for call in generate.call_args_list
+        for turn in (call.kwargs.get("history") or [])
+    )
 
 
 def test_seller_reply_uses_verified_whatsapp_recipient_while_bot_is_paused(pilot, monkeypatch):
@@ -683,11 +689,15 @@ def test_whatsapp_reads_seller_specs_for_anc_enc_and_battery(pilot, monkeypatch,
                         "Battery Capacity (Earbuds): ≈40 mAh per earbud.",
          "aiDescription": "Playback: up to 5 hours on a charge.", "variants": []},
         {"id": "pro", "name": "Buds Pro", "categoryName": "Earbuds", "sellingPriceMinor": 600000,
-         "description": "Compact earbuds with a charging case. " * 16 + "\nActive noise cancellation (ANC) included.",
+         "description": "Compact earbuds with a charging case. " * 16 + "\nActive noise cancellation (ANC) included. Water resistant.",
          "variants": []},
     ]
     monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
-        "products": earbuds, "business": {"name": "Test seller"},
+        "products": [
+            *earbuds,
+            {"id": "bank", "name": "Travel Power Bank", "categoryName": "PowerBanks",
+             "sellingPriceMinor": 400000, "variants": []},
+        ], "business": {"name": "Test seller"},
     })
     monkeypatch.setattr(public_chat_service, "list_public_product_reviews", lambda *_: [])
     monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
@@ -695,10 +705,11 @@ def test_whatsapp_reads_seller_specs_for_anc_enc_and_battery(pilot, monkeypatch,
     category_questions = [
         "Oyalalaga anc thiyena earbud monada",
         "Oyalage anc thiyena earbuds monada",
+        "mata anc thiyena earbuds ewanavada",
     ]
 
     def model(prompt, *_args, **kwargs):
-        assert kwargs["history"] is None
+        assert kwargs["history"] is not None
         if "CUSTOMER QUESTION:\nEnc thiyenawada" in prompt:
             assert "ENC for clear calls" in prompt
             return f"Calls වලට ENC තියෙනවා. {ai_service.ANSWERED_MARKER}"
@@ -741,6 +752,12 @@ def test_whatsapp_reads_seller_specs_for_anc_enc_and_battery(pilot, monkeypatch,
         assert [row["title"] for row in rows] == ["Buds Pro"]
         assert "oyala" not in category["body"]["text"].casefold()
         assert "තියෙනවා" in category["body"]["text"]
+    corrected = ask("category-correction", "powerbanks neme mata earbuds vala visthara dana ganna ona.")
+    rows = corrected["action"]["sections"][0]["rows"]
+    assert [row["title"] for row in rows] == ["Buds Lite", "Buds Pro"]
+    assert "මෙන්න" in corrected["body"]["text"]
+    followup = ask("shown-water-resistance", "mavagen water resistant thiyenne monavalada")
+    assert [row["title"] for row in followup["action"]["sections"][0]["rows"]] == ["Buds Pro"]
     assert bool(generate.call_count) is ai_enabled
 
 
@@ -760,7 +777,7 @@ def test_whatsapp_retrieves_specs_for_an_unlisted_code_mixed_question(pilot, mon
     reply = "Phone එක DisplayPort Alt Mode support කරනවා නම් HDMI monitor එකට connect කරන්න පුළුවන්."
 
     def model(prompt, *_args, **kwargs):
-        assert kwargs["history"] is None
+        assert kwargs["history"] is not None
         if f"CUSTOMER MESSAGE:\n{question}" in prompt:
             return ('{"intent":"product_question","productQuery":"Travel Hub",'
                     '"language":"si","searchTerms":"monitor HDMI video DisplayPort"}')
