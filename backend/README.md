@@ -159,3 +159,13 @@ WhatsApp settings blank to disable the pilot.
 The webhook stores a deduplication record for each incoming message. Before a
 wider rollout, configure Firestore TTL for the `expiresAt` field on the
 `whatsappEvents` collection group to remove delivery records after seven days.
+
+### Remove old stock counts from chat history
+
+After deploying the backend that removes stock counts from new messages, run
+`python scripts/redact_legacy_chat_stock.py --project PROJECT_ID --database-url DATABASE_URL`
+from the backend virtual environment. This dry run only prints how many saved
+messages would change. Run again with `--apply` to update Realtime Database and
+Firestore chat history, then repeat the dry run to check for remaining records.
+The script keeps the conversation and removes recognised stock count fields
+and wording in older assistant replies.

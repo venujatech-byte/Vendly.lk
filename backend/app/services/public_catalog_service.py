@@ -1,3 +1,4 @@
+import re
 import time
 
 from app.core.errors import ApiError
@@ -85,6 +86,8 @@ def public_product(product):
 
 def customer_catalogue(payload):
     """Copy public product cards without exposing inventory counts."""
+    if not isinstance(payload, dict):
+        return payload
     result = dict(payload)
     stock = result.pop("availableStock", None)
     if stock is not None:
@@ -96,7 +99,40 @@ def customer_catalogue(payload):
     for key in ("products", "variants", "messages"):
         if isinstance(result.get(key), list):
             result[key] = [customer_catalogue(item) for item in result[key]]
+    if result.get("role") == "assistant":
+        for key in ("message", "text"):
+            if isinstance(result.get(key), str):
+                result[key] = redact_legacy_stock_text(result[key])
     return result
+
+
+def redact_legacy_stock_text(text):
+    """Remove explicit counts used by previous generated stock replies."""
+    text = re.sub(
+        r"\bOnly [\d,]+\s+(?:units?\s+)?(?:left in stock|in stock|available)\b",
+        "The requested quantity is unavailable", text, flags=re.I,
+    )
+    text = re.sub(
+        r"\bOnly [\d,]+ of ([^\r\n]+?) are left, so I reduced that line to [\d,]+\.",
+        r"The requested quantity of \1 was unavailable, so I adjusted that line.",
+        text, flags=re.I,
+    )
+    def stock_label(count):
+        return "In stock" if int(count.replace(",", "")) else "Out of stock"
+
+    text = re.sub(
+        r"\b(\d[\d,]*)\s+(?:units?\s+)?in stock\b",
+        lambda match: stock_label(match[1]), text, flags=re.I,
+    )
+    return re.sub(
+        r"(?m)^(\s*\|\s*(?:stock|available stock|availability)\s*\|)([^\r\n]*)",
+        lambda match: match[1] + re.sub(
+            r"(?<=\|)([ \t]*)(\d[\d,]*)(?:\s+(?:units?\s+)?available)?([ \t]*)(?=\|)",
+            lambda cell: cell[1] + stock_label(cell[2]) + cell[3],
+            "|" + match[2], flags=re.I,
+        )[1:],
+        text, flags=re.I,
+    )
 
 
 def public_business(snapshot):

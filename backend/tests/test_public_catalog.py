@@ -1231,3 +1231,50 @@ def test_a_variant_without_a_photo_reports_an_empty_string():
     # The storefront falls back to the product photo on a falsy value, so this
     # must not be None or the key missing.
     assert public_variant({"id": "v1", "size": "S"})["imageUrl"] == ""
+
+
+def test_legacy_history_redacts_stock_in_assistant_text_and_keeps_order_quantities():
+    from app.services.public_catalog_service import customer_catalogue
+
+    reply = {
+        "role": "assistant",
+        "message": "Added 2 items. Only 4 left in stock.\n| Availability | 6 available | 0 |\n",
+        "metadata": {"product": {"availableStock": 4, "name": "Example"}},
+    }
+    redacted = customer_catalogue(reply)
+    assert redacted["message"] == (
+        "Added 2 items. The requested quantity is unavailable.\n| Availability | In stock | Out of stock |\n"
+    )
+    assert redacted["metadata"]["product"] == {"inStock": True, "name": "Example"}
+    assert customer_catalogue(redacted) == redacted
+    customer_reply = {**reply, "role": "customer"}
+    assert customer_catalogue(customer_reply)["message"] == reply["message"]
+
+
+def test_legacy_stock_migration_checks_each_realtime_page_and_is_idempotent(monkeypatch):
+    from unittest.mock import Mock
+
+    from scripts import redact_legacy_chat_stock as migration
+
+    monkeypatch.setattr(migration, "PAGE_SIZE", 2)
+    root = Mock()
+    root.get.return_value = {"session": True}
+    history = {str(index): {"role": "assistant", "message": "3 in stock"} for index in range(5)}
+
+    def page(cursor):
+        return {key: history[key] for key in sorted(history) if cursor is None or key >= cursor}
+
+    thread = root.child.return_value
+    query = thread.order_by_key.return_value
+    query.limit_to_first.return_value.get.side_effect = lambda: dict(list(page(None).items())[:3])
+    query.start_at.side_effect = lambda cursor: Mock(**{
+        "limit_to_first.return_value.get.return_value": dict(list(page(cursor).items())[:3]),
+    })
+    thread.child.side_effect = lambda key: Mock(**{
+        "transaction.side_effect": lambda redact: history.update({key: redact(history[key])}),
+    })
+
+    assert migration.redact_realtime(root) == 5
+    thread.child.assert_not_called()
+    assert migration.redact_realtime(root, apply=True) == 5
+    assert migration.redact_realtime(root) == 0
