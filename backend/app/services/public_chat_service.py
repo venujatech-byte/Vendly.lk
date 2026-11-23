@@ -4134,6 +4134,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             cart_weight_grams(cart_summary),
         )
 
+        # Save the same amounts shown to the customer for the order transaction.
+        customer_draft["confirmedAmounts"] = {
+            "subtotalMinor": subtotal_minor,
+            "deliveryFeeMinor": quote["deliveryFeeMinor"] if quote else 0,
+        }
         if quote:
             totals_text = (
                 f"Items: LKR {subtotal_minor / 100:,.2f}\nDelivery to "
@@ -5193,8 +5198,31 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                         != "cod",
                         "depositChoice": customer_draft.get("depositChoice", ""),
                     },
+                    confirmed_amounts=customer_draft.get("confirmedAmounts") or {},
                 )
             except ApiError as error:
+                if error.code == "checkout_quote_changed":
+                    amounts = error.details
+                    subtotal = amounts["subtotalMinor"]
+                    delivery = amounts["deliveryFeeMinor"]
+                    customer_draft["confirmedAmounts"] = {
+                        "subtotalMinor": subtotal,
+                        "deliveryFeeMinor": delivery,
+                    }
+                    # Use the transaction's prices in the storefront confirmation card.
+                    for line in cart_summary:
+                        price = amounts["unitPricesMinor"][line["variantId"]]
+                        line["unitPriceMinor"] = price
+                        line["lineTotalMinor"] = price * line["quantity"]
+                    return respond(
+                        "Please confirm the latest order total.\n"
+                        f"Items: {money_text(subtotal)}\n"
+                        f"Delivery: {money_text(delivery)}\n"
+                        f"Total: {money_text(subtotal + delivery)}\n\n"
+                        "Reply 'confirm order' to submit, or 'change order' to edit.",
+                        "confirm-order",
+                        next_state="awaiting-confirmation",
+                    )
                 # Someone else can still take the last unit between the summary
                 # and the transaction. The raw message names an SKU the customer
                 # has never seen, so it must not be what they read at the very
@@ -6606,7 +6634,7 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
     }
 
 
-def create_public_chat_order(database, session_id, provided_token, payload):
+def create_public_chat_order(database, session_id, provided_token, payload, *, confirmed_amounts=None):
     session_snapshot, session = authorize_public_chat_session(
         database,
         session_id,
@@ -6735,6 +6763,7 @@ def create_public_chat_order(database, session_id, provided_token, payload):
             order_payload,
             # This validated server argument cannot be selected through the order request body.
             customer_contact=customer_contact,
+            confirmed_amounts=confirmed_amounts,
         )
     except ApiError as error:
         if error.code == "insufficient_stock":

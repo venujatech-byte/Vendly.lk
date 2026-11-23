@@ -971,7 +971,7 @@ def test_the_recorded_payment_method_reaches_the_order(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service,
         "create_public_chat_order",
-        lambda _db, _sid, _tok, payload: created.append(payload)
+        lambda _db, _sid, _tok, payload, **_kwargs: created.append(payload)
         or {"id": "o1", "orderNumber": "VD-000014", "subtotalMinor": 900000,
             "deliveryFeeMinor": 45000, "totalAmountMinor": 945000},
     )
@@ -1002,7 +1002,7 @@ def test_a_plain_order_is_still_cash_on_delivery(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service,
         "create_public_chat_order",
-        lambda _db, _sid, _tok, payload: created.append(payload)
+        lambda _db, _sid, _tok, payload, **_kwargs: created.append(payload)
         or {"id": "o1", "orderNumber": "VD-000015", "subtotalMinor": 900000,
             "deliveryFeeMinor": 45000, "totalAmountMinor": 945000},
     )
@@ -1028,7 +1028,7 @@ def test_the_stated_deposit_amount_is_captured_and_sent_to_the_order(chat, monke
     monkeypatch.setattr(
         public_chat_service,
         "create_public_chat_order",
-        lambda _db, _sid, _tok, payload: created.append(payload)
+        lambda _db, _sid, _tok, payload, **_kwargs: created.append(payload)
         or {"id": "o1", "orderNumber": "VD-000016", "subtotalMinor": 900000,
             "deliveryFeeMinor": 45000, "totalAmountMinor": 945000},
     )
@@ -1049,6 +1049,36 @@ def test_the_stated_deposit_amount_is_captured_and_sent_to_the_order(chat, monke
 
     assert created[0]["depositChoice"] == "part"
     assert created[0]["paymentMethod"] == "deposit"
+
+
+def test_chat_shows_the_new_price_before_accepting_confirmation(chat, monkeypatch):
+    from app.core.errors import ApiError
+
+    create = Mock(side_effect=[
+        ApiError("checkout_quote_changed", "Price changed.", 409, {
+            "subtotalMinor": 500000, "deliveryFeeMinor": 45000,
+            "unitPricesMinor": {"v-buds": 500000},
+        }),
+        {"id": "o1", "orderNumber": "VD-TEST", "subtotalMinor": 500000,
+         "deliveryFeeMinor": 45000, "totalAmountMinor": 545000},
+    ])
+    monkeypatch.setattr(public_chat_service, "create_public_chat_order", create)
+
+    for message in ["I want to order GM2 Pro Earbuds", "1", "that's all",
+                    "Test Customer", "0771234567", "skip", "1 Example Road",
+                    "Colombo", "Nugegoda", "skip", "cash on delivery"]:
+        chat.say(message)
+    assert chat.state == "awaiting-confirmation"
+
+    quote = chat.say("confirm order")
+    assert chat.state == "awaiting-confirmation"
+    assert "Total: LKR 5,450.00" in quote["message"]
+    assert quote["cartSummary"][0]["lineTotalMinor"] == 500000
+    assert create.call_args.kwargs["confirmed_amounts"]["subtotalMinor"] == 450000
+
+    chat.say("confirm order")
+    assert chat.state == "completed"
+    assert create.call_args.kwargs["confirmed_amounts"]["subtotalMinor"] == 500000
 
 
 def test_a_full_transfer_is_captured_as_full(chat):

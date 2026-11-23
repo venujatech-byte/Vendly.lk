@@ -341,7 +341,7 @@ def choose_courier(database, business_id, courier_id, weight_grams, district):
     return recommendations[0]["courier"]
 
 
-def create_order(database, business_id, uid, payload, *, customer_contact=None):
+def create_order(database, business_id, uid, payload, *, customer_contact=None, confirmed_amounts=None):
     request_data = validate_order_request(payload)
     business_reference = database.collection("businesses").document(business_id)
     customer_reference = business_reference.collection("customers").document(
@@ -544,6 +544,22 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None):
             + delivery_fee_minor
             + tax_minor
         )
+        # Compare against the customer's quote before committing stock or order writes.
+        if confirmed_amounts is not None:
+            current_amounts = {
+                "subtotalMinor": subtotal_minor,
+                "deliveryFeeMinor": delivery_fee_minor,
+            }
+            if current_amounts != confirmed_amounts:
+                raise ApiError(
+                    "checkout_quote_changed",
+                    "The order price needs your confirmation.",
+                    409,
+                    details={
+                        **current_amounts,
+                        "unitPricesMinor": {item["variantId"]: item["unitPriceMinor"] for item in items},
+                    },
+                )
         timestamp = firestore.SERVER_TIMESTAMP
 
         for requested_item in request_data["items"]:

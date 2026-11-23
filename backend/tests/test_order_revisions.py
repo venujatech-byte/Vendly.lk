@@ -98,6 +98,32 @@ def test_first_order_creates_its_revision_without_a_migration(store):
     assert len(revision(store)) == 32
 
 
+@pytest.mark.parametrize("stale_quote", [
+    {"subtotalMinor": 1900, "deliveryFeeMinor": 100},
+    {"subtotalMinor": 2000, "deliveryFeeMinor": 80},
+])
+def test_stale_chat_quote_does_not_write_an_order_or_reserve_stock(store, stale_quote):
+    payload = {
+        "customerId": "customer-a", "courierId": "courier-a",
+        "items": [{"variantId": store.variant_id, "quantity": 1}],
+    }
+    before = deepcopy(store.documents)
+
+    with pytest.raises(ApiError) as failure:
+        order_service.create_order(
+            store.client, "business-a", "public-chat:session", payload,
+            confirmed_amounts=stale_quote,
+        )
+
+    assert failure.value.code == "checkout_quote_changed"
+    assert store.documents == before
+    order = order_service.create_order(
+        store.client, "business-a", "public-chat:session", payload,
+        confirmed_amounts={"subtotalMinor": 2000, "deliveryFeeMinor": 100},
+    )
+    assert order["totalAmountMinor"] == 2100
+
+
 @pytest.mark.parametrize("action", ["edit", "waybill-edit", "confirmed", "packed", "shipped", "delivered", "returned", "cancelled", "items", "payment", "cod", "receipt", "fraud", "courier-issue", "waybill", "email", "history"])
 def test_order_writers_publish_revisions_in_the_same_commit(store, action):
     order_id = create_order(store)["id"]
