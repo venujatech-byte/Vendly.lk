@@ -29,6 +29,19 @@ CONVERSATION_TEXT = {
         "මා ළඟ තියෙන විස්තරවලින් ඒක හරියටම කියන්න බැහැ.",
         "என்னிடம் உள்ள தகவலில் இருந்து அதை உறுதியாகச் சொல்ல முடியவில்லை.",
     ),
+    "seller-specs": (
+        "Here’s what the seller lists.", "Seller දාලා තියෙන විස්තර මෙන්න.",
+        "விற்பனையாளர் குறிப்பிட்ட விவரங்கள் இதோ.",
+    ),
+    "feature-matches": (
+        "The seller lists {feature} on these products.", "Seller මේ products වල {feature} තියෙනවා කියලා දාලා තියෙනවා.",
+        "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",
+    ),
+    "feature-unconfirmed": (
+        "I couldn’t verify {feature} on any of these products from their descriptions.",
+        "මේ products වල {feature} තියෙනවා කියලා descriptions වලින් තහවුරු කරන්න බැහැ.",
+        "இந்தப் பொருட்களில் {feature} இருப்பதை அவற்றின் விவரங்களிலிருந்து உறுதிப்படுத்த முடியவில்லை.",
+    ),
     "budget": ("What’s your budget in LKR?", "ඔයාගේ budget එක රුපියල් කීයක් වගේද?",
                "உங்கள் பட்ஜெட் எத்தனை ரூபாய்?"),
     "budget-matches": ("Here’s what fits your budget of {amount}.", "{amount} budget එකට මේවා ගන්න පුළුවන්.",

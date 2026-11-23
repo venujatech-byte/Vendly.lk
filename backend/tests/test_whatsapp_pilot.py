@@ -671,3 +671,68 @@ def test_unknown_question_is_forwarded_once_after_customer_agrees(pilot, monkeyp
     seller_notify.assert_called_once()
     assert seller_notify.call_args.args[3] == question
     assert "I’ve sent your question" in sent.call_args.kwargs["json"]["text"]["body"]
+
+
+@pytest.mark.parametrize("ai_enabled", [True, False])
+def test_whatsapp_reads_seller_specs_for_anc_enc_and_battery(pilot, monkeypatch, ai_enabled):
+    application, _, sent = pilot
+    application.config.update(WHATSAPP_SHOPPING_AI_ENABLED=ai_enabled, AI_PROVIDER="groq", AI_API_KEY="synthetic")
+    earbuds = [
+        {"id": "lite", "name": "Buds Lite", "categoryName": "Earbuds", "sellingPriceMinor": 300000,
+         "description": "No ANC, ENC for clear calls.\nANC is not supported.\n"
+                        "Battery Capacity (Earbuds): ≈40 mAh per earbud.",
+         "aiDescription": "Playback: up to 5 hours on a charge.", "variants": []},
+        {"id": "pro", "name": "Buds Pro", "categoryName": "Earbuds", "sellingPriceMinor": 600000,
+         "description": "Compact earbuds with a charging case. " * 16 + "\nActive noise cancellation (ANC) included.",
+         "variants": []},
+    ]
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "products": earbuds, "business": {"name": "Test seller"},
+    })
+    monkeypatch.setattr(public_chat_service, "list_public_product_reviews", lambda *_: [])
+    monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
+
+    def model(prompt, *_args, **kwargs):
+        assert kwargs["history"] is None
+        if "CUSTOMER QUESTION:\nEnc thiyenawada" in prompt:
+            assert "ENC for clear calls" in prompt
+            return f"Calls වලට ENC තියෙනවා. {ai_service.ANSWERED_MARKER}"
+        if "CUSTOMER QUESTION:\nOyalalaga anc thiyena earbud monada" in prompt:
+            assert "Active noise cancellation (ANC) included." in prompt
+            assert '"name": "Buds Lite"' not in prompt
+            return f"Buds Pro එකේ ANC තියෙනවා. {ai_service.ANSWERED_MARKER}"
+        if "CUSTOMER QUESTION:\nMeke anc thiyenawada" in prompt:
+            return f"ANC තියෙනවා. {ai_service.ANSWERED_MARKER}"
+        if "CUSTOMER QUESTION:\nMeke battery eka kohomada" in prompt:
+            assert "≈40 mAh" in prompt and "up to 5 hours" in prompt
+            return f"Battery එක ගැන හරියටම කියන්න බැහැ. {ai_service.MISSING_FACT_MARKER}"
+        return ""
+
+    generate = Mock(side_effect=model)
+    monkeypatch.setattr(ai_service, "generate_openai_compatible_answer", generate)
+    client = application.test_client()
+    start_chat(client, sent)
+    assert webhook(client, message_id="overview", text="Buds Lite").status_code == 200
+
+    def ask(event, question):
+        assert webhook(client, message_id=event, text=question).status_code == 200
+        return sent.call_args.kwargs["json"]["interactive"]
+
+    anc = ask("anc", "Meke anc thiyenawada")
+    assert "No ANC" in anc["body"]["text"]
+    assert "ANC තියෙනවා." not in anc["body"]["text"]
+    assert "sellerගෙන්" not in anc["body"]["text"]
+    enc = ask("enc", "Enc thiyenawada")
+    assert ("Calls වලට ENC තියෙනවා." if ai_enabled else "ENC for clear calls") in enc["body"]["text"]
+    assert "sellerගෙන්" not in enc["body"]["text"]
+
+    battery = ask("battery", "Meke battery eka kohomada")
+    assert "≈40 mAh" in battery["body"]["text"] and "up to 5 hours" in battery["body"]["text"]
+    assert "sellerගෙන්" not in battery["body"]["text"]
+
+    category = ask("category", "Oyalalaga anc thiyena earbud monada")
+    rows = category["action"]["sections"][0]["rows"]
+    assert [row["title"] for row in rows] == ["Buds Pro"]
+    assert "Oyalalaga" not in category["body"]["text"]
+    assert "තියෙනවා" in category["body"]["text"]
+    assert bool(generate.call_count) is ai_enabled
