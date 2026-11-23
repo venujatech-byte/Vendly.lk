@@ -1698,6 +1698,54 @@ def test_a_feature_request_filters_the_category_without_calling_the_ai(chat, mon
     assert "water resistant" in reply["message"]
 
 
+@pytest.mark.parametrize(("question", "language", "single_product", "expected_ids"), [
+    ("Oyalage anc thiyena earbuds monada", "si", False, ["pro"]),
+    ("ඔයාලගේ ANC තියෙන earbuds මොනවාද?", "si", False, ["pro"]),
+    ("Ungalidam ANC earbuds irukka?", "ta", False, ["pro"]),
+    ("Do you have ANC earbuds?", "en", True, []),
+    ("Do you have ANC earbuds under LKR 5,000?", "en", False, []),
+    ("Do you have ANC earbuds under LKR 7,000?", "en", False, ["pro"]),
+])
+def test_storefront_availability_uses_the_named_feature(
+    chat, monkeypatch, question, language, single_product, expected_ids,
+):
+    lite = {**catalogue()[0], "name": "Buds Lite Earbuds", "description": "ENC for calls. No ANC."}
+    pro = {**lite, "id": "pro", "name": "Buds Pro ANC Earbuds", "sellingPriceMinor": 600000,
+           "description": "Active noise cancellation is supported."}
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"},
+        "products": [lite] if single_product else [lite, pro],
+    })
+
+    # Availability stays read-only even if the classifier guesses an order.
+    reply = chat.say(question, intent="start_order")
+
+    assert [item["id"] for item in reply["products"]] == expected_ids
+    assert chat.session["language"] == language
+    assert chat.state == "browsing"
+    assert chat.cart == []
+    assert "ANC" in reply["message"]
+    assert "oyala" not in reply["message"].casefold()
+
+
+def test_storefront_answers_anc_for_the_named_product(chat, monkeypatch):
+    lite = {**catalogue()[0], "description": "ENC for calls. No ANC."}
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": [lite],
+    })
+    monkeypatch.setattr(
+        public_chat_service, "generate_product_answer",
+        lambda *_: "It has ANC. " + public_chat_service.ANSWERED_MARKER,
+    )
+
+    reply = chat.say("Do you have ANC on the GM2 Pro Earbuds?", intent="product_question")
+
+    assert reply["action"] == "product-answer"
+    assert "No ANC" in reply["message"]
+    assert "It has ANC" not in reply["message"]
+    assert chat.cart == []
+
+
 def test_a_feature_nobody_has_is_said_plainly(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service,
@@ -1710,9 +1758,8 @@ def test_a_feature_nobody_has_is_said_plainly(chat, monkeypatch):
                      intent="show_category", categoryQuery="Smart watch")
 
     # The AI is stubbed to None here, standing in for a rate limited provider.
-    # A plain "we do not have it" plus alternatives beats both a wrong yes and
-    # a dead end.
-    assert "do not have any" in reply["message"]
+    # Missing specifications cannot prove the seller has no matches.
+    assert "couldn’t verify" in reply["message"]
     assert reply["products"], "an outright no with nothing beside it ends the chat"
 
 
@@ -1823,7 +1870,7 @@ def test_a_sinhala_feature_question_is_not_answered_with_products_lacking_it(
     # Both watches matched on "smart watch" and the bot asked which one was
     # meant - about two products that neither take a SIM. The Sinhala request
     # words were also being read as features, so nothing could ever match.
-    assert "do not have any" in reply["message"]
+    assert "couldn’t verify" in reply["message"]
     assert "which one" not in reply["message"].lower()
 
 
@@ -1912,6 +1959,35 @@ def test_a_question_about_one_product_is_not_treated_as_a_filter(chat, monkeypat
 
     # Naming one product is a question about it, not a filter over a group.
     assert reply["action"] in {"show-product", "product-answer"}
+
+
+def test_a_new_product_question_without_punctuation_gets_a_focused_answer(chat, monkeypatch):
+    monkeypatch.setattr(
+        public_chat_service, "generate_product_answer",
+        lambda *_: "The case supports wireless charging. [ANSWERED]",
+    )
+    reply = chat.say("GM2 Pro Earbuds case eka wireless charge karanna puluwanda",
+                     intent="product_question", searchTerms="case wireless charging")
+
+    assert reply["action"] == "product-answer"
+    assert reply["message"] == "The case supports wireless charging."
+    assert chat.cart == []
+
+
+def test_storewide_search_uses_catalogue_instead_of_a_remembered_product(chat, monkeypatch):
+    chat.session.update(selectedProductId="buds", lastCategoryShown="Earbuds")
+    monkeypatch.setattr(
+        public_chat_service, "generate_catalogue_answer",
+        lambda question, products, *_: (
+            "Runner Shoes meet that requirement. [ANSWERED]"
+            if {item["id"] for item in products} == {"buds", "shoes"} else None
+        ),
+    )
+    reply = chat.say("what do you have that grips wet pavement", intent="show_catalog",
+                     searchTerms="running shoes wet grip slip resistance")
+
+    assert [item["id"] for item in reply["products"]] == ["shoes"]
+    assert chat.cart == []
 
 
 def test_a_product_overview_does_not_repeat_what_the_card_shows(chat):

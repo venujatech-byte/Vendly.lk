@@ -278,6 +278,28 @@ def test_a_long_description_is_trimmed_not_dropped():
     assert row["description"] and len(row["description"]) <= 400
 
 
+def test_search_terms_retrieve_late_specs_from_both_description_fields():
+    from flask import Flask, g
+    from app.services.ai_service import catalogue_prompt
+
+    question = "Phone ekak gahala monitor ekata pennanna puluwanda"
+    product = {
+        "name": "Travel Hub",
+        "description": "Compact aluminium enclosure. " * 180 + "DisplayPort Alt Mode is required.",
+        "aiDescription": "Easy to carry. " * 160 + "HDMI output supports 4K at 30 Hz.",
+    }
+
+    with Flask(__name__).test_request_context():
+        g.shopping_search = (question, "displayport HDMI video output")
+        for prompt in (catalogue_prompt(question, [product]), product_prompt(question, product)):
+            assert "DisplayPort Alt Mode is required." in prompt
+            assert "HDMI output supports 4K at 30 Hz." in prompt
+            assert "Compact aluminium enclosure." not in prompt
+
+        # Search terms from a previous or unrelated question cannot affect this one.
+        assert "DisplayPort Alt Mode" not in catalogue_prompt("warranty?", [product])
+
+
 def test_a_product_with_no_description_says_none():
     from app.services.ai_service import catalogue_entry
 

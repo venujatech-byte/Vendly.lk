@@ -692,12 +692,17 @@ def test_whatsapp_reads_seller_specs_for_anc_enc_and_battery(pilot, monkeypatch,
     monkeypatch.setattr(public_chat_service, "list_public_product_reviews", lambda *_: [])
     monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
 
+    category_questions = [
+        "Oyalalaga anc thiyena earbud monada",
+        "Oyalage anc thiyena earbuds monada",
+    ]
+
     def model(prompt, *_args, **kwargs):
         assert kwargs["history"] is None
         if "CUSTOMER QUESTION:\nEnc thiyenawada" in prompt:
             assert "ENC for clear calls" in prompt
             return f"Calls වලට ENC තියෙනවා. {ai_service.ANSWERED_MARKER}"
-        if "CUSTOMER QUESTION:\nOyalalaga anc thiyena earbud monada" in prompt:
+        if any(f"CUSTOMER QUESTION:\n{question}" in prompt for question in category_questions):
             assert "Active noise cancellation (ANC) included." in prompt
             assert '"name": "Buds Lite"' not in prompt
             return f"Buds Pro එකේ ANC තියෙනවා. {ai_service.ANSWERED_MARKER}"
@@ -730,9 +735,44 @@ def test_whatsapp_reads_seller_specs_for_anc_enc_and_battery(pilot, monkeypatch,
     assert "≈40 mAh" in battery["body"]["text"] and "up to 5 hours" in battery["body"]["text"]
     assert "sellerගෙන්" not in battery["body"]["text"]
 
-    category = ask("category", "Oyalalaga anc thiyena earbud monada")
-    rows = category["action"]["sections"][0]["rows"]
-    assert [row["title"] for row in rows] == ["Buds Pro"]
-    assert "Oyalalaga" not in category["body"]["text"]
-    assert "තියෙනවා" in category["body"]["text"]
+    for index, question in enumerate(category_questions):
+        category = ask(f"category-{index}", question)
+        rows = category["action"]["sections"][0]["rows"]
+        assert [row["title"] for row in rows] == ["Buds Pro"]
+        assert "oyala" not in category["body"]["text"].casefold()
+        assert "තියෙනවා" in category["body"]["text"]
     assert bool(generate.call_count) is ai_enabled
+
+
+def test_whatsapp_retrieves_specs_for_an_unlisted_code_mixed_question(pilot, monkeypatch):
+    application, _, sent = pilot
+    application.config.update(WHATSAPP_SHOPPING_AI_ENABLED=True, AI_PROVIDER="groq", AI_API_KEY="synthetic")
+    product = {
+        "id": "hub", "name": "Travel Hub", "categoryName": "Adapters", "sellingPriceMinor": 750000,
+        "description": "Brushed aluminium shell. " * 160 + "DisplayPort Alt Mode is required.",
+        "aiDescription": "HDMI output supports 4K at 30 Hz.", "variants": [],
+    }
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "products": [product], "business": {"name": "Test seller"},
+    })
+    monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
+    question = "Travel Hub eken phone eka monitor ekata gahanna puluwanda"
+    reply = "Phone එක DisplayPort Alt Mode support කරනවා නම් HDMI monitor එකට connect කරන්න පුළුවන්."
+
+    def model(prompt, *_args, **kwargs):
+        assert kwargs["history"] is None
+        if f"CUSTOMER MESSAGE:\n{question}" in prompt:
+            return ('{"intent":"product_question","productQuery":"Travel Hub",'
+                    '"language":"si","searchTerms":"monitor HDMI video DisplayPort"}')
+        if f"CUSTOMER QUESTION:\n{question}" in prompt:
+            assert "DisplayPort Alt Mode is required." in prompt
+            assert "HDMI output supports 4K at 30 Hz." in prompt
+            assert "Brushed aluminium shell." not in prompt
+            return f"{reply} {ai_service.ANSWERED_MARKER}"
+        return ""
+
+    monkeypatch.setattr(ai_service, "generate_openai_compatible_answer", model)
+    client = application.test_client()
+    start_chat(client, sent)
+    assert webhook(client, message_id="monitor", text=question).status_code == 200
+    assert sent.call_args.kwargs["json"]["interactive"]["body"]["text"] == reply
