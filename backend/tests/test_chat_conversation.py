@@ -2077,6 +2077,25 @@ def test_a_classified_product_question_does_not_need_question_marks_or_search_te
     assert chat.cart == []
 
 
+def test_romanized_product_reply_keeps_the_answer_and_flags_the_missing_detail(chat, monkeypatch):
+    product = {**catalogue()[0], "description": "Up to 8 hours of playback."}
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": [product],
+    })
+    answer = "Playback eka up to 8 hours. Water resistance gana listing eke sadahan wela na."
+    monkeypatch.setattr(public_chat_service, "generate_product_answer", lambda *_: f"{answer} [NO_DATA]")
+    questions = []
+    monkeypatch.setattr(public_chat_service, "notify_seller_attention", lambda *args: questions.append(args[3]))
+    message = "GM2 Pro Earbuds battery eka kochchara da? Wessata use karanna puluwanda?"
+
+    reply = chat.say(message, intent="product_question", language="si")
+
+    assert reply["message"] == f"{answer} E gana mama balala kiyannam."
+    assert reply["language"] == "si"
+    assert questions == [message]
+    assert chat.cart == []
+
+
 def test_storewide_search_uses_catalogue_instead_of_a_remembered_product(chat, monkeypatch):
     chat.session.update(selectedProductId="buds", lastCategoryShown="Earbuds")
     monkeypatch.setattr(

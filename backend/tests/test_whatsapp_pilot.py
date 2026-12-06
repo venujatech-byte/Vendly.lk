@@ -692,7 +692,7 @@ def test_built_in_rules_continue_budget_and_checkout_when_ai_fails(pilot, monkey
     assert webhook(client, message_id="followup", text="meke battery life eka kohomada").status_code == 200
     answer = sent.call_args.kwargs["json"]["interactive"]["body"]["text"]
     assert "Battery capacity: 300 mAh." in answer
-    assert "sellerගෙන්" in answer
+    assert "E gana balala kiyannada?" in answer
 
     store.put(session_path, {**store.documents[session_path],
                             "state": "collecting-address", "cart": [{"variantId": "a-variant", "quantity": 1}],
@@ -734,7 +734,8 @@ def test_unknown_question_is_forwarded_once_after_customer_agrees(pilot, monkeyp
     question = "Can you engrave a logo on my order?"
     assert webhook(client, text=question).status_code == 200
     reply = sent.call_args.kwargs["json"]["interactive"]
-    assert reply["body"]["text"].endswith("Would you like me to ask the seller?")
+    assert reply["body"]["text"].endswith("Want us to check that for you?")
+    assert reply["action"]["buttons"][0]["reply"]["title"] == "Check for me"
     auto_notify.assert_not_called()
     seller_notify.assert_not_called()
     button = reply["action"]["buttons"][0]["reply"]["id"]
@@ -743,7 +744,7 @@ def test_unknown_question_is_forwarded_once_after_customer_agrees(pilot, monkeyp
         assert webhook(client, message_id="consent", interactive=action).status_code == 200
     seller_notify.assert_called_once()
     assert seller_notify.call_args.args[3] == question
-    assert "I’ve sent your question" in sent.call_args.kwargs["json"]["text"]["body"]
+    assert "I’ll get back to you here" in sent.call_args.kwargs["json"]["text"]["body"]
 
 
 @pytest.mark.parametrize("ai_enabled", [True, False])

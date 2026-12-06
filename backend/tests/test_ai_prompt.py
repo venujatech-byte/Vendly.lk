@@ -29,7 +29,7 @@ def test_product_prompt_asks_for_one_language_only():
     # Replying in two languages at once made every English customer read
     # Sinhala too. The customer's own language is now the only one used.
     english = product_prompt("Is it waterproof?", sample_product(), "en")
-    sinhala = product_prompt("Is it waterproof?", sample_product(), "si")
+    sinhala = product_prompt("මේක waterproof ද?", sample_product(), "si")
     tamil = product_prompt("Is it waterproof?", sample_product(), "ta")
 
     assert "Reply only in English" in english
@@ -54,7 +54,17 @@ def test_product_prompt_forces_a_choice_between_both_status_markers():
     assert MISSING_FACT_MARKER in prompt
     assert ANSWERED_MARKER in prompt
     assert "never both and never neither" in prompt
-    assert "not provided that information yet" in prompt
+    assert "our listing does not specify" in prompt
+
+
+def test_product_prompt_matches_sinhala_writing_style():
+    romanized = product_prompt("Meke playback eka kochchara da?", sample_product(), "si")
+    sinhala = product_prompt("මේකේ playback එක කොච්චරද?", sample_product(), "si")
+
+    assert "Reply in casual Romanized Sinhala" in romanized
+    assert "Write as the shop in first person" in romanized
+    assert "give that part and name the missing detail" in romanized
+    assert "Reply only in Sinhala" in sinhala
 
 
 def test_a_configuration_error_is_logged_as_one_actionable_line(caplog, monkeypatch):

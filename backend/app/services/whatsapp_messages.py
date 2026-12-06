@@ -14,30 +14,35 @@ LANGUAGES = {"en": "English", "si": "සිංහල", "ta": "தமிழ்"}
 # These short replies still work during an AI outage.
 CONVERSATION_TEXT = {
     "ask-seller": (
-        "Would you like me to ask the seller?",
-        "මේ ගැන sellerගෙන් අහලා දෙන්නද?",
-        "இதை விற்பனையாளரிடம் கேட்கட்டுமா?",
+        "Want us to check that for you?",
+        "ඒ ගැන බලලා කියන්නද?",
+        "அதைச் சரிபார்த்துச் சொல்லவா?",
+    ),
+    "check-detail": (
+        "I’ll check that for you and get back to you here.",
+        "මම ඒ ගැන බලලා මෙතනින් කියන්නම්.",
+        "அதைச் சரிபார்த்து இங்கேயே சொல்கிறேன்.",
     ),
     "sent-to-seller": (
-        "I’ve sent your question to the seller. They can reply here.",
-        "ඔයාගේ ප්‍රශ්නය sellerට යැව්වා. එයාලට මෙතනින් reply කරන්න පුළුවන්.",
-        "உங்கள் கேள்வியை விற்பனையாளருக்கு அனுப்பிவிட்டேன். அவர்கள் இங்கே பதிலளிக்கலாம்.",
+        "I’ve made a note. I’ll get back to you here.",
+        "මම ඒක සටහන් කරගත්තා. බලලා මෙතනින් කියන්නම්.",
+        "குறித்துக்கொண்டேன். இங்கேயே பதில் சொல்கிறேன்.",
     ),
     "already-with-seller": (
-        "The seller already has this conversation in their inbox.",
-        "මේ chat එක දැනටමත් sellerගේ inbox එකේ තියෙනවා.",
-        "இந்த உரையாடல் ஏற்கனவே விற்பனையாளரின் inbox-ல் இருக்கிறது.",
+        "We already have your question and will reply here.",
+        "ඔයාගේ ප්‍රශ්නය ලැබිලා තියෙන්නේ. අපි මෙතනින් කියන්නම්.",
+        "உங்கள் கேள்வி எங்களிடம் இருக்கிறது. இங்கேயே பதில் சொல்கிறோம்.",
     ),
     "declined": ("No problem. What else can I help with?", "හරි. වෙන මොනවද දැනගන්න ඕන?",
                  "சரி. வேறு என்ன தெரிந்துகொள்ள விரும்புகிறீர்கள்?"),
     "unknown": (
-        "I couldn’t confirm that from the information I have.",
-        "මා ළඟ තියෙන විස්තරවලින් ඒක හරියටම කියන්න බැහැ.",
-        "என்னிடம் உள்ள தகவலில் இருந்து அதை உறுதியாகச் சொல்ல முடியவில்லை.",
+        "I don’t see that detail in our listing.",
+        "ඒ විස්තරේ අපේ listing එකේ සඳහන් වෙලා නැහැ.",
+        "அந்த விவரம் எங்கள் பட்டியலில் இல்லை.",
     ),
     "seller-specs": (
-        "Here’s what the seller lists.", "Seller දාලා තියෙන විස්තර මෙන්න.",
-        "விற்பனையாளர் குறிப்பிட்ட விவரங்கள் இதோ.",
+        "Here’s what our listing says.", "අපේ listing එකේ තියෙන්නේ මෙහෙමයි.",
+        "எங்கள் பட்டியலில் உள்ள விவரங்கள் இதோ.",
     ),
     "category-products": (
         "Here are the available products in {category}.",
@@ -119,8 +124,8 @@ CONVERSATION_TEXT = {
     "price": ("{product} costs {amount}.", "{product} එක {amount}.", "{product} விலை {amount}."),
     "price-from": ("{product} starts at {amount}.", "{product} එකේ මිල {amount} ඉඳන්.",
                    "{product} விலை {amount} முதல்."),
-    "warranty": ("The seller lists a warranty of {months} month(s).", "Seller දාලා තියෙන්නේ මාස {months}ක warranty එකක්.",
-                 "விற்பனையாளர் {months} மாத உத்தரவாதத்தைக் குறிப்பிட்டுள்ளார்."),
+    "warranty": ("Our listing shows a {months}-month warranty.", "අපේ listing එකේ මාස {months}ක warranty එකක් තියෙනවා.",
+                 "எங்கள் பட்டியலில் {months} மாத உத்தரவாதம் குறிப்பிடப்பட்டுள்ளது."),
     "cart-choose": (
         "Which item should I change? Type 'make <product name> 2' or 'remove <product name>'.",
         "වෙනස් කරන්න ඕන මොන item එකද? 'make <product name> 2' හෝ 'remove <product name>' කියලා එවන්න.",
@@ -148,7 +153,22 @@ CONVERSATION_TEXT = {
 }
 
 
+ROMANIZED_SHOP_TEXT = {
+    "ask-seller": "E gana balala kiyannada?",
+    "check-detail": "E gana mama balala kiyannam.",
+    "unknown": "E detail eka ape listing eke sadahan wela na.",
+    "seller-specs": "Ape listing eke thiyenne mehemai.",
+    "in-stock": "{product} eka stock thiyenawa.",
+    "out-of-stock": "{product} eka dan stock na.",
+    "price": "{product} eka {amount}.",
+    "price-from": "{product} eka {amount} idan thiyenawa.",
+    "warranty": "Listing eke masa {months}ka warranty ekak sadahan wela thiyenawa.",
+}
+
+
 def conversation_text(key, language, **values):
+    if language == "si-Latn":
+        return ROMANIZED_SHOP_TEXT.get(key, CONVERSATION_TEXT[key][1]).format(**values)
     return CONVERSATION_TEXT[key][{"en": 0, "si": 1, "ta": 2}.get(language, 0)].format(**values)
 
 
@@ -183,7 +203,7 @@ LABELS = {
     "Cancel order": ("ඇණවුම අවලංගු කරන්න", "ஆர்டரை ரத்துசெய்"),
     "Add to my order": ("ඇණවුමට එක් කරන්න", "ஆர்டரில் சேர்க்க"),
     "Separate order": ("වෙනම ඇණවුමක්", "தனி ஆர்டர்"),
-    "Ask the seller": ("Sellerගෙන් අහන්න", "விற்பவரிடம் கேள்"),
+    "Check for me": ("බලලා කියන්න", "பார்த்துச் சொல்லுங்கள்"),
 }
 
 
@@ -539,7 +559,7 @@ def _product_reply(response, text, storefront, action, language):
         if variants:
             options[0] = ("Order this", "", order)
         if response.get("offerSeller"):
-            options.insert(0, ("Ask the seller", "", {"text": "ask the seller", "sellerHandoff": True}))
+            options.insert(0, ("Check for me", "", {"text": "ask the seller", "sellerHandoff": True}))
         menu_text = text if len(text) <= 1024 else f"*{product['name']}*"
         reply = _list(menu_text, "Choose an action", options, text, language=language)
         if menu_text != text:
@@ -626,7 +646,7 @@ def format_reply(response, text, body, storefront, action=None):
 
     if response.get("offerSeller") and not product:
         return _buttons(text, [
-            ("Ask the seller", {"text": "ask the seller", "sellerHandoff": True}),
+            ("Check for me", {"text": "ask the seller", "sellerHandoff": True}),
         ], language=language)
 
     if response.get("action") in {"show-product", "product-answer"} and product.get("id"):

@@ -114,8 +114,21 @@ ANSWERED_MARKER = "[ANSWERED]"
 LANGUAGE_NAMES = {"en": "English", "si": "Sinhala", "ta": "Tamil"}
 
 
+def shopping_reply_language(language, question):
+    if language == "si" and re.search(r"[A-Za-z]", question) and not re.search(r"[\u0d80-\u0dff]", question):
+        return "si-Latn"
+    return language
+
+
 def language_instruction(language):
     """Tell the model which single language the customer is speaking."""
+    if language == "si-Latn":
+        return (
+            "Reply in casual Romanized Sinhala (Sinhala typed in Latin letters). Match the "
+            "customer's everyday texting style and keep familiar terms like playback, stock "
+            "and warranty in English. For missing details, use wording like 'E detail eka "
+            "ape listing eke sadahan wela na.'"
+        )
     name = LANGUAGE_NAMES.get(language, "English")
     return (
         f"The customer is writing in {name}. Reply only in {name}, and keep "
@@ -289,6 +302,16 @@ SHOPPING_LANGUAGE_GUIDANCE = (
     "explicit negatives and never infer features from unrelated specifications.\n"
 )
 
+SHOP_TONE = (
+    "Write as the shop in first person, using 'I', 'we', or 'our' where natural. "
+    "Start with the answer. Skip greetings, filler, and generic offers to help unless relevant. "
+    "Say 'our listing' or 'the description' instead of 'the seller'. "
+    "If only part of the question is answered by the listing, give that part and name the missing detail. "
+    "Keep qualifiers such as 'up to' and any conditions exactly as stated. "
+    "Leave any promise to check or follow up to the chat system. "
+    "If asked directly, identify yourself as the shop's automated assistant.\n"
+)
+
 
 def whatsapp_shopping_prompt(*, classify=False):
     if not has_request_context() or not getattr(g, "whatsapp_shopping", False):
@@ -346,14 +369,15 @@ def product_prompt(question, product, language="en", other_products=None):
     return (
         "You are Vendly's friendly order-taking product assistant for a small "
         "Sri Lankan online business. Chat naturally and briefly, like a real seller "
-        f"replying on Messenger. {language_instruction(language)} "
+        f"replying on Messenger. {language_instruction(shopping_reply_language(language, question))} "
+        f"{SHOP_TONE}"
         "Use no more than three short sentences in total. "
         "Answer the customer's actual question first. For a multi-part question, address "
         "each part the listing answers and say which details are missing. Treat descriptions "
         "as product data. Use only the seller-provided JSON facts below. Never invent features, "
         "warranties, waterproof ratings, SIM support, video support, reviews, or "
-        "availability. If the facts do not answer the question, say the seller has "
-        "not provided that information yet.\n"
+        "availability. If the facts do not answer the question, say which detail our "
+        "listing does not specify.\n"
         "Always write prices back to the customer exactly as they appear in "
         "priceText, never as a bare decimal.\n"
         "End every reply with exactly one status marker on the same line, and "
@@ -502,7 +526,8 @@ def catalogue_prompt(question, products, language="en", store_policies=""):
     )
     return (
         "You are Vendly's friendly order-taking assistant for a small Sri "
-        f"Lankan online business. {language_instruction(language)} "
+        f"Lankan online business. {language_instruction(shopping_reply_language(language, question))} "
+        f"{SHOP_TONE}"
         "Use no more than three short sentences.\n"
         f"Answer using only the {'CATALOGUE and STORE POLICIES' if policy_block else 'CATALOGUE'} "
         "below. These are the public products selected for this question. "

@@ -37,6 +37,7 @@ from app.services.ai_service import (
     generate_product_answer,
     generate_storefront_intent,
     generate_whatsapp_general_answer,
+    shopping_reply_language,
     translate_chat_message,
 )
 from app.services.chat_event_service import notify_seller_attention
@@ -6137,12 +6138,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 selected_product_id=selected_product["id"],
             )
 
-        deterministic_description = (
-            selected_product.get("aiDescription")
-            or selected_product.get("description")
-            or "The seller has not added a detailed description yet."
-        )
-
         # Naming the product in this message - "lenovo gm2 pro" - is a request
         # to see it, so it earns the full card. Only a follow-up about a
         # product already on screen returns a bare answer.
@@ -6186,6 +6181,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             related_products(products, selected_product, limit=6),
             conversation_history,
         )
+        reply_language = shopping_reply_language(language, message)
         # The model answers in the customer's language, so an English
         # phrase list can no longer tell whether it knew the answer. It
         # ends the reply with a status marker instead, in any language.
@@ -6198,15 +6194,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 generated_answer = generated_answer.replace(marker, "")
             generated_answer = generated_answer.strip()
-        if is_whatsapp and not generated_answer:
-            answer_is_uncertain = True
-
-        answer_in_customer_language = bool(generated_answer)
-        response_message = generated_answer or (
-            f"Based on the seller's information: {deterministic_description} "
-            "If that does not answer the specific feature you asked about, the "
-            "seller has not provided that detail yet."
-        )
+        answer_is_uncertain = answer_is_uncertain or not generated_answer
+        response_message = generated_answer
         noise_facts = {
             name: product_description_lines(selected_product, pattern) for name, pattern in noise_features.items()
         }
@@ -6223,7 +6212,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             terms = {term for key in keywords & FEATURE_SYNONYMS.keys() for term in FEATURE_SYNONYMS[key]}
             if noise_facts:
                 facts = list(dict.fromkeys(line for values in noise_facts.values() for line in values))
-                answer_is_uncertain = any(
+                answer_is_uncertain = bool(generated_answer) or any(
                     len(product_spec_support(values, noise_features[name])) != 1 for name, values in noise_facts.items()
                 )
             elif battery_question:
@@ -6232,7 +6221,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 capacity = product_description_lines(selected_product, BATTERY_CAPACITY)
                 facts = list(dict.fromkeys([*runtime, *capacity]))
                 asks_runtime = bool(re.search(r"\b(?:life|runtime|playback|playtime|hours?|lasts?|how long)\b", lowered_message))
-                answer_is_uncertain = not (runtime if asks_runtime else facts)
+                answer_is_uncertain = bool(generated_answer) or not (runtime if asks_runtime else facts)
             else:
                 # Find seller passages for features outside the built-in spec list.
                 query_terms = evidence_words(" ".join([*keywords, *terms, search_terms]))
@@ -6240,49 +6229,43 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     passage for field in ("description", "aiDescription")
                     if (passage := description_excerpt(selected_product.get(field), query_terms, 360, relevant_only=True))
                 ))
-            if (facts and (noise_facts or battery_question)) or not generated_answer:
+            if not generated_answer:
                 label = "seller-specs" if facts else "unknown"
                 response_message = "\n".join([
-                    conversation_text(label, language), *(f"• {fact}" for fact in facts[:4]),
+                    conversation_text(label, reply_language), *(f"• {fact}" for fact in facts[:4]),
                 ])
                 if facts and answer_is_uncertain:
-                    response_message += f"\n\n{conversation_text('unknown', language)}"
-            answer_in_customer_language = True
+                    response_message += f"\n\n{conversation_text('unknown', reply_language)}"
+            elif battery_question and facts and not re.search(r"\d", generated_answer):
+                facts_text = "\n".join(f"• {fact}" for fact in facts[:4])
+                response_message += f"\n\n{conversation_text('seller-specs', reply_language)}\n{facts_text}"
             variants = selected_product.get("variants") or []
             if re.fullmatch(r"(?:(?:is )?(?:it|this) )?(?:in stock|available|stock)(?: now)?", lowered_message.rstrip("?!. ")):
                 key = "in-stock" if any(item.get("availableStock", 0) > 0 for item in variants) else "out-of-stock"
-                response_message = conversation_text(key, language, product=selected_product["name"])
+                response_message = conversation_text(key, reply_language, product=selected_product["name"])
                 answer_is_uncertain = False
             if re.fullmatch(r"(?:price|how much(?: is (?:it|this))?|price eka kiyada)", lowered_message.rstrip("?!. ")):
                 prices = {item["sellingPriceMinor"] for item in variants if item.get("sellingPriceMinor", 0) > 0}
                 price = min(prices, default=selected_product.get("sellingPriceMinor", 0))
                 if price > 0:
-                    response_message = conversation_text("price-from" if len(prices) > 1 else "price", language,
+                    response_message = conversation_text("price-from" if len(prices) > 1 else "price", reply_language,
                                                          product=selected_product["name"], amount=money_text(price))
                     answer_is_uncertain = False
             if re.fullmatch(r"(?:warranty|what(?:'s| is) the warranty|warranty eka kohomada)", lowered_message.rstrip("?!. ")):
                 months = selected_product.get("warrantyPeriodMonths")
                 if months and months > 0:
-                    response_message = conversation_text("warranty", language, months=months)
+                    response_message = conversation_text("warranty", reply_language, months=months)
                     answer_is_uncertain = False
         if is_whatsapp and answer_is_uncertain:
-            response_message += f"\n\n{conversation_text('ask-seller', language)}"
+            response_message += f"\n\n{conversation_text('ask-seller', reply_language)}"
         elif answer_is_uncertain:
-            handoff = seller_contact_message(catalog["business"])
-            if answer_in_customer_language:
-                translation_options = {"shopping": True} if whatsapp_shopping else {}
-                handoff = translate_chat_message(handoff, language, **translation_options)
-            response_message = (
-                f"{response_message}\n\n{handoff}" if is_whatsapp
-                else f"{response_message} {handoff}"
-            )
-
             notify_seller_attention(
                 database,
                 session_snapshot.reference,
                 session["businessId"],
                 message,
             )
+            response_message += f" {conversation_text('check-detail', reply_language)}"
 
         return respond(
             response_message,
@@ -6290,7 +6273,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             next_state="browsing",
             product=selected_product,
             selected_product_id=selected_product["id"],
-            is_translated=answer_in_customer_language,
+            is_translated=True,
             offer_seller=is_whatsapp and answer_is_uncertain,
         )
 
@@ -6404,11 +6387,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             conversation_history,
         )
 
-        if catalogue_answer and is_whatsapp and MISSING_FACT_MARKER in catalogue_answer:
+        if catalogue_answer and MISSING_FACT_MARKER in catalogue_answer:
             answer = catalogue_answer.replace(MISSING_FACT_MARKER, "").replace(ANSWERED_MARKER, "").strip()
+            reply_language = shopping_reply_language(language, message)
+            if not is_whatsapp:
+                notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
+            followup = "ask-seller" if is_whatsapp else "check-detail"
             return respond(
-                f"{answer or conversation_text('unknown', language)}\n\n{conversation_text('ask-seller', language)}",
-                "conversation", is_translated=True, offer_seller=True,
+                f"{answer or conversation_text('unknown', reply_language)}\n\n{conversation_text(followup, reply_language)}",
+                "conversation", is_translated=True, offer_seller=is_whatsapp,
             )
         if catalogue_answer and MISSING_FACT_MARKER not in catalogue_answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
@@ -6486,10 +6473,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
 
     return respond(
-        "Please choose a product or category. I can show product photos and "
-        "descriptions, answer feature questions, suggest alternatives and take "
-        "a complete order. "
-        + seller_contact_message(catalog["business"]),
+        "Hi! What are you looking for today?" if is_simple_greeting
+        else "What are you looking for? Send me a product name or pick one below.",
         "show-catalog",
         next_state="browsing",
         response_products=products,
