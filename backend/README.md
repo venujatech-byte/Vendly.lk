@@ -13,6 +13,9 @@ repository root `README.md`.
 1. Create a Firebase service-account JSON file from the Firebase console.
 2. Keep that JSON file outside the repository.
 3. Copy `.env.example` to `.env`.
+   On Linux/macOS, run `chmod 600 .env` so only the account running Flask can
+   read or change server credentials. Keep `.env` out of Git and apply the same
+   permission when creating or replacing it on a server.
 4. Set `FIREBASE_SERVICE_ACCOUNT_PATH` to the JSON file's absolute path.
 5. Set `FIREBASE_PROJECT_ID` and the allowed frontend origins.
 6. Create a free Cloudinary account and set `CLOUDINARY_CLOUD_NAME`,
@@ -60,6 +63,109 @@ default `memory://` storage is suitable for local development and one API
 process. Before scaling the API to multiple processes or servers, configure a
 shared rate-limit storage service through `RATE_LIMIT_STORAGE_URI`.
 
+For an API served directly by Nginx on the same machine, the optional
+`GUEST_CHAT_IP_LIMIT_ENABLED=true` adds a per-IP quota across guest chat
+sessions. Configure the API's Nginx proxy location to connect to Flask on
+loopback and overwrite the header unconditionally:
+
+```nginx
+proxy_set_header X-Vendly-Client-IP $remote_addr;
+```
+
+Before enabling the flag, verify that Nginx sees the client IP and that the
+production Flask listener is reachable only through that proxy. If a CDN or
+another proxy is added, recheck that assumption. Flask trusts this custom
+header only from a loopback peer. Without a valid header, it counts the peer
+address. With `memory://`, limits apply separately in each worker.
+
 ### Chatbot checkout contact fields
 
 The public chat endpoint collects a required primary phone and an optional `secondaryPhoneNumber` (customers may reply `skip`), followed by `address.line1`, `address.district`, `address.city`, and optional `deliveryNote`. The session draft is saved after each message and the order is created only after an explicit confirmation.
+
+### Seller WhatsApp connections
+
+Set `WHATSAPP_CREDENTIAL_KEY` in the Flask service environment to a Fernet
+key. Generate it once in a secure terminal with
+`python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`.
+Keep the key outside the repository and Firestore. All backend instances must
+use the same key. Keep a secure copy to restore access to existing connections.
+Set `FRONTEND_PUBLIC_URL` and `BACKEND_PUBLIC_URL` to their HTTPS origins.
+
+Each store owner can open **Settings → WhatsApp**, enter the Phone Number ID,
+access token and App Secret from the store's Meta app, and choose a webhook
+verify token. After saving, copy the callback URL shown in Vendly into that
+Meta app, enter the same verify token and subscribe to `messages`.
+Log only the webhook path at Nginx and Gunicorn. Meta sends the verify
+token as a query parameter during callback verification.
+Use a separate Meta app and number for each store. The settings API returns
+connection metadata while credentials are encrypted in Firestore. To replace
+credentials, enter all fields again. Disconnect removes the stored credentials
+and stops webhook routing for that store.
+
+WhatsApp uses the Vendly storefront chatbot and published catalogue. A new
+conversation offers English, Sinhala and Tamil. Product details arrive as
+a card, full description, photo gallery and the approved review preview.
+Customers can use the action menus for cart, similar products, reviews and
+delivery fees. Bank transfers still use the private Vendly payment page.
+The bot remembers the products it showed, the customer's budget and simple
+shopping preferences. It asks one follow-up when it needs a budget or delivery
+district, and asks before forwarding an unanswered question to the seller.
+
+Set `WHATSAPP_SHOPPING_AI_ENABLED=true` in the Flask environment to use the
+configured storefront AI for focused shopping answers and language detection
+on WhatsApp, including Romanized Sinhala and Tamil. This sends current shopping
+text and relevant public catalogue facts to the configured provider. It omits
+WhatsApp chat history, checkout inputs and receipts. Selected checkout prompts
+can be translated using placeholders for personal details. With the setting
+off, or when the AI calls fail, Vendly's rules handle product selection,
+prices, budget matching, delivery and checkout. General knowledge answers
+require the AI provider and do not receive the seller catalogue.
+
+WhatsApp chats show their verified sender number in Vendly Messages. The chat's
+pause control stops bot replies while keeping new WhatsApp messages available
+in the seller inbox. Sellers can reply from Messages during WhatsApp's
+24-hour customer service window, including while the bot is paused. Existing
+chats acquire the reply routing fields on their next incoming message.
+
+### Optional server-configured WhatsApp pilot for one store
+
+Use Meta's WhatsApp Cloud API test number and an approved test recipient first.
+The pilot uses the existing Vendly catalogue, checkout and seller inbox.
+`seller` links to the store's contact page.
+
+1. Put the pilot values in the Flask service environment. Set
+   `WHATSAPP_STORE_CODE` to the Vendly code from `/s/<code>`,
+   `WHATSAPP_PHONE_NUMBER_ID` to Meta's ID for the connected number,
+   and `WHATSAPP_GRAPH_VERSION` to the API version selected in Meta.
+   Set `WHATSAPP_APP_SECRET` and `WHATSAPP_ACCESS_TOKEN` using the Meta app,
+   and generate a separate random value for `WHATSAPP_VERIFY_TOKEN`. Keep
+   those values on the server. Set `FRONTEND_PUBLIC_URL` to the HTTPS origin
+   of the matching frontend deployment.
+2. Deploy the Flask API and frontend. In Meta, use the Flask API URL
+   `https://<api-host>/api/v1/webhooks/whatsapp` as the callback, enter the
+   matching verify token and subscribe to the WhatsApp `messages` field for
+   the test account.
+3. From the approved recipient, send a greeting and ask to order a product
+   by name. Finish checkout with COD once, then test a bank transfer order.
+   Open the private payment link, send a synthetic receipt and enter the
+   amount. Verify the report from the seller's Vendly Messages. Reply
+   `payment link` to refresh an expired link for the current order.
+
+The pilot responds to incoming messages within WhatsApp's 24-hour service
+window. Automated order updates appear in Vendly. Payment links expire after
+one hour and only cover the current order in the conversation. Leave the
+WhatsApp settings blank to disable the pilot.
+
+The webhook stores a deduplication record for each incoming message. Before a
+wider rollout, configure Firestore TTL for the `expiresAt` field on the
+`whatsappEvents` collection group to remove delivery records after seven days.
+
+### Remove old stock counts from chat history
+
+After deploying the backend that removes stock counts from new messages, run
+`python scripts/redact_legacy_chat_stock.py --project PROJECT_ID --database-url DATABASE_URL`
+from the backend virtual environment. This dry run only prints how many saved
+messages would change. Run again with `--apply` to update Realtime Database and
+Firestore chat history, then repeat the dry run to check for remaining records.
+The script keeps the conversation and removes recognised stock count fields
+and wording in older assistant replies.

@@ -21,6 +21,7 @@ from app.api.reviews import reviews_blueprint
 from app.api.invitations import invitations_blueprint
 from app.api.search import search_blueprint
 from app.api.shop_sales import shop_sales_blueprint
+from app.api.whatsapp import whatsapp_blueprint
 from app.core.config import Settings
 from app.core.errors import ApiError, api_error_payload
 from app.core.firebase import initialize_firebase
@@ -58,6 +59,7 @@ def create_app(test_config=None):
             settings.groq_transcription_timeout_seconds
         ),
         RATELIMIT_STORAGE_URI=settings.rate_limit_storage_uri,
+        GUEST_CHAT_IP_LIMIT_ENABLED=settings.guest_chat_ip_limit_enabled,
         RATELIMIT_HEADERS_ENABLED=True,
         RATELIMIT_ENABLED=True,
         PAYHERE_SANDBOX=settings.payhere_sandbox,
@@ -72,6 +74,9 @@ def create_app(test_config=None):
         PLATFORM_ADMIN_EMAILS=settings.platform_admin_emails,
         AWS_REGION=settings.aws_region,
         AWS_INSTANCE_ID=settings.aws_instance_id,
+        WHATSAPP_PILOT=settings.whatsapp_pilot,
+        WHATSAPP_CREDENTIAL_KEY=settings.whatsapp_credential_key,
+        WHATSAPP_SHOPPING_AI_ENABLED=settings.whatsapp_shopping_ai_enabled,
     )
 
     if test_config:
@@ -90,7 +95,7 @@ def create_app(test_config=None):
                     "Content-Type",
                     "X-Chat-Session-Token",
                 ],
-                "methods": ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+                "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                 "expose_headers": [
                     "Content-Disposition",
                     "X-RateLimit-Limit",
@@ -124,6 +129,7 @@ def create_app(test_config=None):
     app.register_blueprint(search_blueprint)
     app.register_blueprint(shop_sales_blueprint)
     app.register_blueprint(invitations_blueprint)
+    app.register_blueprint(whatsapp_blueprint)
 
     @app.after_request
     def apply_security_headers(response):

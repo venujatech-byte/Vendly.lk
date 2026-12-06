@@ -1,3 +1,7 @@
+import pytest
+
+from app.core.errors import ApiError
+from app.services.business_service import update_public_contact
 from app.services.public_catalog_service import public_product
 from app.services.public_chat_service import (
     find_category_request,
@@ -11,6 +15,27 @@ from app.services.public_chat_service import (
     summarize_chat_cart,
     token_hash,
 )
+from firestore_memory import MemoryFirestore
+
+
+def test_policy_answers_save_clear_and_keep_legacy_notes():
+    database = MemoryFirestore().client
+    reference = database.collection("businesses").document("biz")
+    reference.set({"storefrontFaq": "Saved legacy notes"})
+
+    update_public_contact(database, "biz", {
+        "storefrontPolicyAnswers": {"deliveryTime": "  2 working days. ", "returns": " "},
+    })
+    assert reference.get().to_dict()["storefrontPolicyAnswers"] == {"deliveryTime": "2 working days."}
+
+    for invalid in ({"unlistedTopic": "Example"}, {"returns": 7}, {"returns": "x" * 4001}):
+        with pytest.raises(ApiError):
+            update_public_contact(database, "biz", {"storefrontPolicyAnswers": invalid})
+
+    update_public_contact(database, "biz", {"storefrontPolicyAnswers": {}})
+    saved = reference.get().to_dict()
+    assert saved["storefrontPolicyAnswers"] == {}
+    assert saved["storefrontFaq"] == "Saved legacy notes"
 
 
 def test_public_product_hides_cost_and_supplier_fields():
@@ -297,9 +322,10 @@ def test_intent_is_classified_while_browsing(monkeypatch):
 
     captured = {}
 
-    def fake_intent(message, product_names, category_names, state, history=None):
+    def fake_intent(message, product_names, category_names, state, history=None, shown_products=None):
         captured["names"] = product_names
         captured["categories"] = category_names
+        captured["shown"] = shown_products
         return {"intent": "start_order", "productQuery": "black bag", "language": "si"}
 
     monkeypatch.setattr(
@@ -317,6 +343,7 @@ def test_intent_is_classified_while_browsing(monkeypatch):
     assert result["intent"] == "start_order"
     assert captured["names"] == ["Black Leather Bag", "T800 Smart Watch"]
     assert captured["categories"] == ["Bags", "Watches"]
+    assert captured["shown"] == []
 
 
 def test_a_failed_classification_falls_back_to_the_keyword_ladder(monkeypatch):
@@ -475,14 +502,14 @@ def test_zero_in_total_mode_removes_the_line():
     assert cart == [{"variantId": "v-xl", "quantity": 1}]
 
 
-def test_the_cart_line_is_capped_at_available_stock():
+def test_the_cart_rejects_an_unavailable_quantity_without_disclosing_stock():
     from app.services.public_chat_service import set_variant_quantity
 
     # "give me 10" when 2 are left must not build an unfulfillable draft.
     cart, quantity = set_variant_quantity([], "v-xl", 10, 2)
 
-    assert quantity == 2
-    assert cart == [{"variantId": "v-xl", "quantity": 2}]
+    assert quantity is None
+    assert cart == []
 
 
 def test_setting_a_quantity_never_mutates_the_caller_s_cart():
@@ -519,7 +546,7 @@ def test_a_line_within_stock_is_left_alone():
     assert reduced == []
 
 
-def test_a_partly_depleted_line_is_reduced_and_reported():
+def test_a_partly_depleted_line_is_removed_and_reported():
     from app.services.public_chat_service import reconcile_cart_stock
 
     # Previously this survived to the order transaction and failed there with
@@ -529,9 +556,9 @@ def test_a_partly_depleted_line_is_reduced_and_reported():
         stocked_catalogue(),
     )
 
-    assert cart == [{"variantId": "v-buds", "quantity": 2}]
+    assert cart == []
     assert sold_out == []
-    assert [available for _product, _variant, available in reduced] == [2]
+    assert [variant["id"] for _, variant in reduced] == ["v-buds"]
 
 
 def test_a_sold_out_line_is_reported_not_silently_dropped():
@@ -966,6 +993,7 @@ def test_superlatives_are_recognised():
     assert wants_a_recommendation("what is best one") is True
     assert wants_a_recommendation("which one do you recommend") is True
     assert wants_a_recommendation("what is the cheapest") is True
+    assert wants_a_recommendation("mvagenuth vasima eka mokakda") is True
     assert wants_a_recommendation("show me smart watches") is False
 
 
@@ -1149,6 +1177,8 @@ def test_a_question_about_the_products_on_screen_is_recognised():
     assert refers_to_shown_products("what is best among these two") is True
     assert refers_to_shown_products("which of both is better") is True
     assert refers_to_shown_products("මේවා අතරින් හොඳම එක") is True
+    assert refers_to_shown_products("mvagenuth vasima eka mokakda") is True
+    assert refers_to_shown_products("uda earbud 3n vasima eka mokakda") is True
     assert refers_to_shown_products("show me smart watches") is False
 
 
@@ -1156,19 +1186,21 @@ def test_a_comparison_survives_the_ai_being_unavailable():
     from app.services.public_chat_service import comparison_table
 
     table = comparison_table([
-        {"name": "Xiaomi Extender", "sellingPriceMinor": 699000,
-         "warrantyPeriodMonths": 6, "availableStock": 40, "brand": "Xiaomi"},
-        {"name": "R103 Router", "sellingPriceMinor": 599900,
-         "warrantyPeriodMonths": 3, "availableStock": 60, "brand": "R103"},
+        {"name": "Basic Buds", "sellingPriceMinor": 699000, "warrantyPeriodMonths": 1,
+         "description": "Bluetooth 5.0. Battery life up to 4 hours. No ANC."},
+        {"name": "Pro Buds", "sellingPriceMinor": 599900,
+         "description": "Bluetooth 5.3. Up to 8 hours of playback. ANC.",
+         "aiDescription": "500 mAh case. Charging time: 90 minutes."},
     ])
 
-    # The free provider tier runs out of tokens per minute. Falling through
-    # left the customer with no answer when the seller's own data already
-    # covers price, warranty and stock.
-    assert "| Spec | Xiaomi Extender | R103 Router |" in table
-    assert "LKR 5,999.00" in table
-    assert "6 months" in table
-    assert "R103 Router is the lowest priced" in table
+    assert "| Spec | Basic Buds | Pro Buds |" in table
+    assert "| Bluetooth connectivity | Bluetooth 5.0 | Bluetooth 5.3 |" in table
+    assert "| Battery life | Battery life up to 4 hours | Up to 8 hours of playback |" in table
+    assert "| Battery capacity | - | 500 mAh |" in table
+    assert "| Charging time | - | Charging time: 90 minutes |" in table
+    assert "| Technologies | - | ANC |" in table
+    assert "| Price | LKR 6,990.00 | LKR 5,999.00 |" in table
+    assert "| Warranty | 1 month | - |" in table
 
 
 def test_rows_with_nothing_to_show_are_left_out():
@@ -1179,9 +1211,11 @@ def test_rows_with_nothing_to_show_are_left_out():
         {"name": "B", "sellingPriceMinor": 2000, "availableStock": 1},
     ])
 
-    assert "Warranty" not in table
+    assert "| Warranty | - | - |" in table
     assert "Brand" not in table
-    assert "Price" in table
+    assert "Category" not in table
+    assert "Colour" not in table
+    assert "Availability" not in table
 
 
 def test_one_product_is_not_a_comparison():
@@ -1189,6 +1223,18 @@ def test_one_product_is_not_a_comparison():
 
     assert comparison_table([{"name": "X", "sellingPriceMinor": 100}]) == ""
     assert comparison_table([]) == ""
+
+
+def test_customer_product_cards_expose_availability_without_inventory_counts():
+    from app.services.public_catalog_service import customer_catalogue
+
+    card = {"availableStock": 21, "variants": [{"availableStock": 0}]}
+    response = customer_catalogue({"messages": [{"metadata": {"products": [card]}}]})
+
+    assert response["messages"][0]["metadata"]["products"] == [
+        {"inStock": True, "variants": [{"inStock": False}]},
+    ]
+    assert card["availableStock"] == 21
 
 
 def test_public_variant_carries_its_own_photo():
@@ -1210,3 +1256,50 @@ def test_a_variant_without_a_photo_reports_an_empty_string():
     # The storefront falls back to the product photo on a falsy value, so this
     # must not be None or the key missing.
     assert public_variant({"id": "v1", "size": "S"})["imageUrl"] == ""
+
+
+def test_legacy_history_redacts_stock_in_assistant_text_and_keeps_order_quantities():
+    from app.services.public_catalog_service import customer_catalogue
+
+    reply = {
+        "role": "assistant",
+        "message": "Added 2 items. Only 4 left in stock.\n| Availability | 6 available | 0 |\n",
+        "metadata": {"product": {"availableStock": 4, "name": "Example"}},
+    }
+    redacted = customer_catalogue(reply)
+    assert redacted["message"] == (
+        "Added 2 items. The requested quantity is unavailable.\n| Availability | In stock | Out of stock |\n"
+    )
+    assert redacted["metadata"]["product"] == {"inStock": True, "name": "Example"}
+    assert customer_catalogue(redacted) == redacted
+    customer_reply = {**reply, "role": "customer"}
+    assert customer_catalogue(customer_reply)["message"] == reply["message"]
+
+
+def test_legacy_stock_migration_checks_each_realtime_page_and_is_idempotent(monkeypatch):
+    from unittest.mock import Mock
+
+    from scripts import redact_legacy_chat_stock as migration
+
+    monkeypatch.setattr(migration, "PAGE_SIZE", 2)
+    root = Mock()
+    root.get.return_value = {"session": True}
+    history = {str(index): {"role": "assistant", "message": "3 in stock"} for index in range(5)}
+
+    def page(cursor):
+        return {key: history[key] for key in sorted(history) if cursor is None or key >= cursor}
+
+    thread = root.child.return_value
+    query = thread.order_by_key.return_value
+    query.limit_to_first.return_value.get.side_effect = lambda: dict(list(page(None).items())[:3])
+    query.start_at.side_effect = lambda cursor: Mock(**{
+        "limit_to_first.return_value.get.return_value": dict(list(page(cursor).items())[:3]),
+    })
+    thread.child.side_effect = lambda key: Mock(**{
+        "transaction.side_effect": lambda redact: history.update({key: redact(history[key])}),
+    })
+
+    assert migration.redact_realtime(root) == 5
+    thread.child.assert_not_called()
+    assert migration.redact_realtime(root, apply=True) == 5
+    assert migration.redact_realtime(root) == 0

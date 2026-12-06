@@ -1,5 +1,5 @@
 import { apiFileRequest, apiRequest } from "./apiClient";
-import { cachedRequest, invalidateReadCache } from "./readCache";
+import { cachedRequest, getReadCacheSession, invalidateReadCache } from "./readCache";
 
 function minorUnitsToAmount(value = 0) {
   return value / 100;
@@ -59,6 +59,13 @@ export function mapProductForInventory(product) {
 }
 
 export async function getProducts(businessId, filters = {}) {
+  // Read permission and the small revision marker are checked even when product data is cached.
+  const session = getReadCacheSession();
+  const { revision } = await apiRequest(`/businesses/${businessId}/inventory/version`);
+  if (session !== getReadCacheSession()) throw new DOMException("The login session changed.", "AbortError");
+  if (typeof revision !== "string" || !revision || revision.length > 128) {
+    throw new Error("Inventory freshness could not be verified.");
+  }
   const searchParameters = new URLSearchParams();
 
   if (filters.categoryId) {
@@ -69,12 +76,29 @@ export async function getProducts(businessId, filters = {}) {
   }
 
   const query = searchParameters.toString();
-  return cachedRequest(`products:${businessId}:${query}`, async () => {
-    const response = await apiRequest(
-      `/businesses/${businessId}/products${query ? `?${query}` : ""}`,
-    );
-    return response.products.map(mapProductForInventory);
-  }, 60 * 1000);
+  const prefix = `products:${businessId}:${encodeURIComponent(revision)}:`;
+  // Remove obsolete revision data and pending loads while keeping other filters for the current revision.
+  invalidateReadCache(`products:${businessId}:`, prefix);
+  // Session memory remains reusable until a revision change, mutation or auth event invalidates it.
+  return cachedRequest(`${prefix}${query}`, async () => {
+    const products = new Map();
+    const cursors = new Set();
+    // Publish/cache the complete filtered list so sorting, totals and product selectors retain all rows.
+    while (true) {
+      const pageQuery = searchParameters.toString();
+      const response = await apiRequest(
+        `/businesses/${businessId}/products${pageQuery ? `?${pageQuery}` : ""}`,
+      );
+      for (const product of response.products) products.set(product.id, product);
+      if (!response.hasMore) break;
+      if (typeof response.nextCursor !== "string" || !response.nextCursor || cursors.has(response.nextCursor)) {
+        throw new Error("Products could not be loaded. Reload the inventory list.");
+      }
+      cursors.add(response.nextCursor);
+      searchParameters.set("after", response.nextCursor);
+    }
+    return [...products.values()].map(mapProductForInventory);
+  }, Infinity);
 }
 
 export async function createProduct(businessId, productData) {
@@ -95,8 +119,7 @@ export async function generateProductDescription(businessId, productDetails) {
       body: productDetails,
     },
   );
-  invalidateReadCache(`products:${businessId}:`);
-
+  // Generating draft text does not change stored inventory or invalidate its cache.
   return response.productInfo || {
     product_name: productDetails.name,
     brand: productDetails.brand || null,
@@ -134,6 +157,8 @@ export async function uploadVariantImage(businessId, productId, variantId, file)
     `/businesses/${businessId}/products/${productId}/variants/${variantId}/image`,
     { method: "POST", body: formData },
   );
+  // The new variant image is also part of cached inventory summaries.
+  invalidateReadCache(`products:${businessId}:`);
   return mapProductForInventory(response.product);
 }
 
@@ -146,6 +171,8 @@ export async function updateProduct(businessId, productId, changes) {
     },
   );
 
+  // Clear every cached product filter only after the edit succeeds, including delegated status changes.
+  invalidateReadCache(`products:${businessId}:`);
   return mapProductForInventory(response.product);
 }
 

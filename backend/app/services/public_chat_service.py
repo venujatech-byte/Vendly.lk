@@ -4,18 +4,25 @@ import re
 import secrets
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 
 from firebase_admin import auth as firebase_auth, firestore
-from flask import current_app
+from flask import current_app, g, has_request_context
+from google.cloud import firestore as google_firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.core.errors import ApiError
+from app.services.cache_revision_service import mark_cache_changed
 from app.core.firebase import get_rtdb_reference
+from app.services import realtime_access_service
 from app.core.serialization import serialize_snapshot
+from app.services.customer_contact_service import customer_order_contact
+from app.services.message_service import _message_rows
 from app.services.customer_service import (
     create_customer,
     list_customers,
     normalize_sri_lankan_phone,
+    validate_customer,
 )
 from app.services.ai_service import (
     ANSWERED_MARKER,
@@ -23,14 +30,25 @@ from app.services.ai_service import (
     MISSING_FACT_MARKER,
     ai_status,
     detect_chat_language,
+    description_excerpt,
+    evidence_words,
     generate_catalogue_answer,
     generate_comparison_answer,
     generate_product_answer,
     generate_storefront_intent,
+    generate_whatsapp_general_answer,
+    shopping_reply_language,
     translate_chat_message,
 )
 from app.services.chat_event_service import notify_seller_attention
 from app.services.media_service import upload_chat_data_url
+from app.services.chat_payment_service import (
+    chat_payment_report_reference,
+    chat_payment_report_summary,
+    finish_chat_receipt,
+    parse_chat_transfer_amount,
+    stage_chat_receipt,
+)
 from app.services.courier_service import (
     district_display_name,
     district_first_kg_price,
@@ -41,6 +59,7 @@ from app.services.courier_service import (
 )
 from app.services.operations_service import sync_ai_failure_notification
 from app.services.order_service import (
+    can_report_chat_transfer,
     add_items_to_order,
     create_order,
     order_accepts_more_items,
@@ -48,6 +67,7 @@ from app.services.order_service import (
     update_order_status,
 )
 from app.services.public_catalog_service import (
+    customer_catalogue,
     get_public_product,
     get_public_store,
     public_product,
@@ -58,6 +78,8 @@ from app.services.review_service import (
     list_public_seller_reviews,
     write_order_review,
 )
+from app.services.storefront_policies import STORE_POLICY_QUESTIONS, match_store_policy_question
+from app.services.whatsapp_messages import comparison_grid, conversation_text
 
 
 # The review flow. Named `collecting-*` on purpose: those states are excluded
@@ -428,7 +450,8 @@ def latest_order_for_session(database, session):
     if not customer_uid:
         return None
 
-    snapshots = orders_reference.where("customerUid", "==", customer_uid).stream()
+    # Fall back to orders owned by this customer when no linked order is found.
+    snapshots = orders_reference.where(filter=FieldFilter("customerUid", "==", customer_uid)).stream()
     orders = [{"id": item.id, **item.to_dict()} for item in snapshots]
     if not orders:
         return None
@@ -607,7 +630,7 @@ def requested_language(message):
     return None
 
 
-def conversation_language(message, current_language, detected_language=None):
+def conversation_language(message, current_language, detected_language=None, *, allow_ai=True):
     """Decide which language to answer one customer message in.
 
     Sinhala and Tamil script are certain, so they are matched directly and cost
@@ -644,22 +667,14 @@ def conversation_language(message, current_language, detected_language=None):
     if detected_language in {"en", "si", "ta"}:
         return detected_language
 
-    if language != "en":
+    if language != "en" or not allow_ai:
         return language
 
     return detect_chat_language(message) or language
 
 
-# Intent classification is worth an AI call only where the customer is steering
-# the conversation. In the collecting-* states the message IS the data - a name,
-# a phone number, an address - so it is read literally and never classified.
-# States where the customer is part-way through building or checking out an
-# order that has not been placed yet.
-DRAFT_IN_PROGRESS_STATES = {
-    "choosing-payment",
-    "choosing-order-merge",
-    "awaiting-variant",
-    "awaiting-item-quantity",
+# Read checkout details locally because these replies can contain personal data.
+CHECKOUT_DETAIL_STATES = {
     "collecting-name",
     "collecting-phone",
     "collecting-secondary-phone",
@@ -667,7 +682,24 @@ DRAFT_IN_PROGRESS_STATES = {
     "collecting-district",
     "collecting-nearest-city",
     "collecting-delivery-note",
+}
+
+# Draft cancellation applies only before the new order is placed.
+DRAFT_IN_PROGRESS_STATES = {
+    *CHECKOUT_DETAIL_STATES,
+    "choosing-payment",
+    "choosing-order-merge",
+    "awaiting-variant",
+    "awaiting-item-quantity",
     "awaiting-confirmation",
+}
+PRIVATE_REPLY_STATES = CHECKOUT_DETAIL_STATES | {
+    "editing-name",
+    "editing-phone",
+    "editing-address",
+    "editing-district",
+    "editing-city",
+    "verifying-order",
 }
 
 INTENT_CLASSIFIED_STATES = {
@@ -680,7 +712,7 @@ INTENT_CLASSIFIED_STATES = {
 }
 
 
-def storefront_intent(message, products, state, history=None):
+def storefront_intent(message, products, state, history=None, shown_products=None):
     """Classify a code-mixed message, or return an empty result on failure."""
     if state not in INTENT_CLASSIFIED_STATES:
         return {}
@@ -698,6 +730,7 @@ def storefront_intent(message, products, state, history=None):
         category_names,
         state,
         history,
+        [product.get("name", "") for product in (shown_products or [])],
     )
     return result or {}
 
@@ -712,17 +745,7 @@ STOCK_CONFLICT_CODES = {
 
 
 def reconcile_cart_stock(cart, products):
-    """Clamp a draft to what is still on the shelf, and report what changed.
-
-    Stock moves while a customer is deciding. A variant that sells out drops
-    out of the public catalogue entirely, so an unreported line simply vanished
-    from the cart; a partly-depleted line survived and failed inside the order
-    transaction with a raw "Only N unit(s) available for SKU ..." at the moment
-    of confirmation. Both are caught here instead.
-
-    Returns the corrected cart, the variant ids that are gone, and the lines
-    that had to be reduced.
-    """
+    """Remove unfulfillable lines without setting their quantity to the stock count."""
     variants = {
         variant["id"]: (product, variant)
         for product in products
@@ -747,8 +770,7 @@ def reconcile_cart_stock(cart, products):
             continue
 
         if line["quantity"] > available:
-            reduced_lines.append((product, variant, available))
-            updated.append({**line, "quantity": available})
+            reduced_lines.append((product, variant))
         else:
             updated.append(line)
 
@@ -879,9 +901,8 @@ def set_variant_quantity(cart, variant_id, quantity, available_stock, mode="tota
 
     A quantity of 0 in total mode removes the line, so "remove it" works.
 
-    Returns the new cart and the quantity the line ended up at, which may be
-    lower than asked. Stock is checked again inside the order transaction; this
-    only stops the customer building a draft that cannot be fulfilled.
+    A rejected quantity returns the original cart and no quantity. The order
+    transaction checks stock again before committing.
     """
     updated = [dict(line) for line in cart]
     existing = next(
@@ -898,7 +919,9 @@ def set_variant_quantity(cart, variant_id, quantity, available_stock, mode="tota
     if requested <= 0:
         return [line for line in updated if line["variantId"] != variant_id], 0
 
-    capped = max(1, min(requested, available_stock or requested, 99))
+    if min(requested, 99) > available_stock:
+        return cart, None
+    capped = min(requested, 99)
 
     if existing:
         existing["quantity"] = capped
@@ -1004,7 +1027,7 @@ def catalog_business_name(database, business_id):
     return (snapshot.to_dict() or {}).get("name") or "the seller"
 
 
-def bank_details_message(bank, business_name):
+def bank_details_message(bank, business_name="", *, confirmed=False):
     """Lay out the seller's account so a customer can actually transfer to it."""
     lines = [
         line
@@ -1019,6 +1042,9 @@ def bank_details_message(bank, business_name):
 
     if not lines:
         return ""
+
+    if confirmed:
+        return "\n".join(filter(None, [*lines, bank.get("instructions")]))
 
     parts = [
         f"You can pay {business_name} by bank transfer.",
@@ -1080,7 +1106,7 @@ def chat_suggestions(action, state, has_items, has_order, shown_count=0):
     list of several can offer to compare them.
     """
     if state == "awaiting-item-quantity":
-        return ["qty-1", "qty-2", "qty-3"]
+        return ["qty-1", "qty-2", "qty-3", "skip"]
 
     if state == "choosing-payment":
         return ["pay-cod", "pay-bank-full", "pay-bank-half"]
@@ -1177,7 +1203,8 @@ def store_location_message(location, business_name):
 SUPERLATIVE_PHRASES = (
     "best", "which one", "recommend", "suggest", "top ", "good one",
     "cheapest", "most popular", "worth", "should i",
-    "hoodama", "hondama", "හොඳම", "වරේම", "சிறந்த", "எது",
+    # Common Latin-script Sinhala spellings used for recommendations.
+    "hoodama", "hondama", "vasima", "wasima", "waasima", "හොඳම", "වරේම", "சிறந்த", "எது",
 )
 
 
@@ -1589,6 +1616,21 @@ PRICE_CONSTRAINT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Read a budget from an explicit upper limit or the answer to the budget prompt.
+SHOPPING_BUDGET = re.compile(
+    r"\b(?:under|below|up to|within|max(?:imum)?|budget(?: is)?|අඩුවෙන්|வரை)\s*"
+    r"(?:lkr|rs\.?|රු\.?)?\s*([0-9][0-9,]{1,7})(?![\w,])", re.I,
+)
+WHATSAPP_AMOUNT = re.compile(r"(?:lkr|rs\.?|රු\.?)?\s*([0-9][0-9,]{1,7})", re.I)
+WHATSAPP_PREFERENCES = {"black", "white", "blue", "red", "pink", "green", "anc", "waterproof", "fast charging"}
+WHATSAPP_COUNTS = {"one": 1, "two": 2, "three": 3, "ekak": 1, "dekak": 2, "thunak": 3,
+                   "ஒன்று": 1, "இரண்டு": 2, "மூன்று": 3, "එකක්": 1, "දෙකක්": 2, "තුනක්": 3}
+WHATSAPP_CART_CHANGE = re.compile(
+    r"(?:make|change|set) (.{1,180}?) (?:to )?([0-9]{1,2}|" + "|".join(WHATSAPP_COUNTS) + r")(?: please)?",
+)
+WHATSAPP_CART_REMOVE = re.compile(r"(?:remove (.{1,180}?)|cancel (this item|that item))(?: please)?")
+WHATSAPP_CART_EDIT_STATES = CHECKOUT_DETAIL_STATES | {"choosing-payment"}
+
 
 def has_price_constraint(message):
     """Spot "below Rs 2000", "under 5000", "anything up to 3000".
@@ -1601,8 +1643,12 @@ def has_price_constraint(message):
 
 
 REFERS_TO_SHOWN_PHRASES = (
-    "these", "those", "both", "among them", "of them", "any of these",
-    "meken", "මේවා", "මේකෙන්", "දෙකම", "இவை", "இரண்டும்",
+    "these", "those", "both", "among them", "of them", "any of these", "of these", "of those",
+    "among these", "among those",
+    "from the above", "above products", "products above", "above items", "items above",
+    "mevagen", "mewagen", "mavagen", "mevagenuth", "mewagenuth", "mvagenuth",
+    "me wagen", "me vagen", "මේවාගෙන්", "මේවගෙන්", "meken", "මේවා", "මේකෙන්", "දෙකම", "இவை", "இரண்டும்",
+    "uda", "උඩ",
     # Sinhala points at a list by counting it: "me hatharen" is "out of these
     # four", "me deken" is "out of these two". Without these the question was
     # scoped by whatever category happened to be remembered instead of by what
@@ -1616,24 +1662,44 @@ REFERS_TO_SHOWN_PHRASES = (
 )
 
 
+SHOWN_REFERENCE = re.compile(
+    r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(REFERS_TO_SHOWN_PHRASES, key=len, reverse=True))) + r")(?!\w)",
+    re.I,
+)
+SHOWN_ORDINALS = {
+    "first": 0, "second": 1, "third": 2, "fourth": 3,
+    "palaweni": 0, "deweni": 1, "dewani": 1, "thunweni": 2,
+}
+SHOWN_ORDINAL = re.compile(
+    r"^(?:(?:show me|is|does|has)\s+)?(?:the\s+)?("
+    + "|".join(SHOWN_ORDINALS) + r")\b(?:\s+(?:one|item|product|eka)\b)?",
+    re.I,
+)
+CHEAPEST_SHOWN = re.compile(
+    r"(?:(?:which|what)\s+(?:(?:one|is)\s+){0,2})?(?:the\s+)?"
+    r"(?:cheapest|cheaper)(?:\s+one)?|aduma(?:\s+eka)?|අඩුම එක", re.I,
+)
+TOO_EXPENSIVE = re.compile(r"\b(?:too expensive|too pricey|out of my budget|ganan wadi|gana wadi)\b|ගණන් වැඩි", re.I)
+DISLIKES_ITEM = re.compile(r"\b(?:don['’]t like|do not like|not for me|kamathi na|kemathi na)\b|කැමති නැහැ", re.I)
+
+
 def refers_to_shown_products(message):
-    """True when the question is about the products currently on screen."""
-    return any(
-        phrase in str(message).casefold() for phrase in REFERS_TO_SHOWN_PHRASES
-    )
+    return bool(SHOWN_REFERENCE.search(message))
 
 
 def products_by_ids(products, ids):
-    wanted = list(ids or [])
-    return [product for product in products if product.get("id") in wanted]
-
+    # The stored order is the order the shopper saw, even if inventory has been reordered.
+    by_id = {product["id"]: product for product in products}
+    return [by_id[key] for key in (ids or []) if key in by_id]
 
 
 # Words that carry no feature meaning, so what remains after removing them and
 # the category name is what the customer is actually filtering on.
 FEATURE_STOP_WORDS = {
     "send", "show", "give", "me", "us", "my", "i", "want", "need", "looking",
-    "for", "with", "have", "having", "has", "that", "which", "the", "a", "an",
+    "for", "from", "with", "have", "having", "has", "that", "which", "what", "the", "a", "an",
+    "carry", "currently", "stock", "available", "among", "does", "had", "about", "information", "instead", "now",
+    "monavalada", "monawaladda", "monawala", "monawalada", "මොනවලද",
     "any", "some", "all", "of", "and", "or", "is", "are", "do", "you", "your",
     "please", "product", "products", "item", "items", "one", "ones", "thing",
     "get", "find", "see", "list", "under", "in", "on", "at", "to", "can",
@@ -1642,7 +1708,7 @@ FEATURE_STOP_WORDS = {
     # though they were features, so the reply read "Smart watch with meant sim
     # support" and matched nothing.
     "meant", "mean", "means", "actually", "sorry", "want", "wanted", "need",
-    "needed", "asking", "ask", "tell", "know", "support", "supports",
+    "needed", "asking", "ask", "tell", "know", "details", "support", "supports",
     "supported", "feature", "features", "facility", "wondering", "maybe",
     "there", "it", "this", "these", "those", "only", "also", "like", "good",
     # Sinhala and Tamil carry the request in words the customer types in Latin
@@ -1651,9 +1717,14 @@ FEATURE_STOP_WORDS = {
     "ekak", "ona", "oni", "one", "mata", "mage", "api", "oyage",
     "thiyenawada", "thiyenawa", "thiyenne", "tiyenawada", "nadda", "natha",
     "nathi", "naha", "danna", "denna", "puluwan", "puluwanda", "ewa", "eka",
-    "ewanna", "evanna", "pennanna", "balanna", "hoyanna", "karanna", "tikak",
+    "ewanna", "evanna", "ewanavada", "evanavada", "ewanawada", "evanawada",
+    "pennanna", "balanna", "hoyanna", "karanna", "tikak",
+    "vala", "wala", "visthara", "vistara", "wisthara", "wistara", "dana", "ganna", "danaganna",
     "wage", "saha", "harida", "kiyanna", "monawada", "mokakda", "kohomada",
-    "irukka", "irukku", "anuppu", "venum", "kaattu", "enna",
+    "meka", "meke", "oyalage", "oyalaga", "oyalalanga", "oyalalaga", "thiyena",
+    "tiyena", "monada", "irukka", "irukku", "anuppu", "venum", "kaattu", "enna",
+    "idhu", "ithu", "ungalidam", "உங்களிடம்", "என்னென்ன",
+    "ඔයාලගේ", "ඔයාලගෙ", "ඔයාලගාව", "ඔයාලාගේ", "තියෙන", "මොනවාද",
     "තියෙනවද", "තියෙනවා", "නැද්ද", "නැහැ", "දාන්න", "දෙන්න", "පුළුවන්",
     "එවන්න", "පෙන්නන්න", "බලන්න", "ඕන", "ඕනේ", "මට", "එකක්", "මොනවද",
     "இருக்கா", "அனுப்பு", "காட்டு", "வேண்டும்", "எனக்கு",
@@ -1671,7 +1742,6 @@ FEATURE_SYNONYMS = {
     "calling": ("calling", "call", "bluetooth calling", "phone call"),
     "gaming": ("gaming", "game", "low latency"),
     "noise": ("noise", "anc", "noise cancelling", "noise cancellation"),
-    "anc": ("anc", "noise cancelling", "noise cancellation"),
     "fast": ("fast", "quick", "rapid"),
     "charging": ("charging", "charge", "charger"),
     "amoled": ("amoled", "oled"),
@@ -1679,6 +1749,47 @@ FEATURE_SYNONYMS = {
     "battery": ("battery", "mah"),
     "warranty": ("warranty", "guarantee"),
 }
+
+WATER_RESISTANCE = re.compile(r"\b(?:water[- ]resistan(?:t|ce)|waterproof)\b", re.I)
+NOISE_FEATURES = {
+    "ANC": re.compile(r"\b(?:anc|active noise cancel(?:l)?(?:ation|ing)|active noise reduction)\b", re.I),
+    "ENC": re.compile(r"\b(?:enc|environmental noise cancel(?:l)?(?:ation|ing))\b", re.I),
+}
+BATTERY_CAPACITY = re.compile(r"\bm\s*ah\b|\bbattery capacity\b", re.I)
+BATTERY_RUNTIME = re.compile(
+    r"\b(?:play\s?time|playback|talk time|battery life|runtime|listening time)\b|"
+    r"\blasts?\s+(?:up to\s+)?\d+(?:\.\d+)?\s*(?:h|hrs?|hours?)\b", re.I,
+)
+
+
+def product_description_lines(product, pattern):
+    # Prefer the published description when it addresses the same specification.
+    for field in ("description", "aiDescription"):
+        parts = re.split(r"\n+|(?<=[.!?])\s+", str(product.get(field) or ""))
+        matches = [part.strip(" •-*") for part in parts if pattern.search(part)]
+        if matches:
+            return list(dict.fromkeys(matches))
+    return []
+
+
+def product_spec_support(lines, pattern):
+    # Read each clause on its own. "No ANC, ENC for calls" describes two features.
+    support = set()
+    for line in lines:
+        for clause in re.split(r"[,;.!?]", line):
+            clause_support = set()
+            for match in pattern.finditer(clause):
+                prefix = clause[:match.start()]
+                suffix = clause[match.end():]
+                denied = re.search(r"\b(?:no|non|without|lacks?|not)\b[^:]{0,20}$", prefix, re.I) or re.match(
+                    r"\s*[:=–(-]?\s*(?:is\s+)?(?:no\b|false\b|(?:not|isn['’]t) "
+                    r"(?:supported|available|included)|unsupported|unavailable|n/a)",
+                    suffix, re.I,
+                )
+                clause_support.add(not denied)
+            if clause_support:
+                support.add(False not in clause_support)
+    return support
 
 
 def feature_terms(message, category_name):
@@ -1737,6 +1848,11 @@ def mention_is_negated(haystack, position):
 
 def product_mentions_feature(product, term):
     """True when this product's own text describes the feature asked for."""
+    spec_pattern = WATER_RESISTANCE if term == "water resistant" else NOISE_FEATURES.get(term.upper())
+    if spec_pattern:
+        lines = product_description_lines(product, spec_pattern)
+        return product_spec_support(lines, spec_pattern) == {True}
+
     haystack = " ".join(
         str(product.get(field, "") or "")
         for field in ("name", "description", "aiDescription", "productSize", "brand")
@@ -1782,54 +1898,27 @@ def products_with_features(products, terms):
     ]
 
 
-def comparison_table(products):
-    """Build a spec table from stored facts, with no AI call.
-
-    The model is the better comparer, but it is not always available - the free
-    provider tier runs out of tokens per minute. Falling through left the
-    customer with no answer at all, when the seller's own data already covers
-    price, warranty and stock.
-    """
+def comparison_table(products, *, whatsapp=False, markdown=""):
+    """Format technical specs from seller descriptions when a table is needed."""
     if len(products) < 2:
         return ""
 
-    rows = [
-        ("Price", [money_text(item.get("sellingPriceMinor", 0)) for item in products]),
-        (
-            "Warranty",
-            [
-                f"{item['warrantyPeriodMonths']} months"
-                if item.get("warrantyPeriodMonths")
-                else "-"
-                for item in products
-            ],
-        ),
-        (
-            "Availability",
-            [
-                f"{item.get('availableStock', 0)} in stock"
-                if item.get("availableStock", 0) > 0
-                else "Out of stock"
-                for item in products
-            ],
-        ),
-        ("Brand", [item.get("brand") or "-" for item in products]),
-    ]
-    rows = [(label, values) for label, values in rows if any(v != "-" for v in values)]
-    names = [item.get("name", "") for item in products]
+    rows = comparison_grid(products, markdown)
+    if whatsapp:
+        # Reuse the image rows so the text also has the specs if delivery fails.
+        sections = []
+        for index, product in enumerate(products, start=1):
+            facts = [f"{row[0]}: {row[index]}" for row in rows if row[index] not in {"", "-", "—", "–"}]
+            sections.append(f"*{product['name']}*\n" + "\n".join(facts or ["No comparable specs listed."]))
+        return "*Product comparison*\n\n" + "\n\n".join(sections)
+
+    names = [" ".join(item.get("name", "").replace("|", "/").split()) for item in products]
     lines = [
         "| Spec | " + " | ".join(names) + " |",
         "|" + "---|" * (len(names) + 1),
     ]
-    lines += ["| " + label + " | " + " | ".join(values) + " |" for label, values in rows]
-
-    cheapest = min(products, key=lambda item: item.get("sellingPriceMinor", 0))
-    return (
-        "Here is how they compare:\n\n"
-        + "\n".join(lines)
-        + f"\n\n{cheapest.get('name', '')} is the lowest priced. "
-        "Tell me which one you would like, or ask about any spec."
-    )
+    lines.extend("| " + " | ".join(row) + " |" for row in rows)
+    return "\n".join(lines)
 
 
 def find_matching_products(message, products):
@@ -1914,6 +2003,7 @@ def is_finished_selecting_items(message):
         "no",
         "nothanks",
         "nothingelse",
+        "thatiseverything",
         "thatsall",
         "thatwillbeall",
         "done",
@@ -1989,6 +2079,26 @@ def find_category_request(message, products, require_cue=True):
             return category
 
     return None
+
+
+CATEGORY_CORRECTION = re.compile(
+    r"(?<!\w)(?:neme(?:i|y)?|nemeyi|neweyi|නෙමේ|නෙමෙයි|නෙවෙයි)(?!\w)"
+    r"|\bbut\b",
+    re.I,
+)
+
+
+def corrected_category_request(message, products):
+    # Accept a correction only when both sides resolve to different catalogue categories.
+    for marker in CATEGORY_CORRECTION.finditer(message):
+        before, after = message[:marker.start()], message[marker.end():].strip(" ,:;")
+        if marker.group().casefold() == "but" and not re.search(r"\bnot\b", before, re.I):
+            continue
+        rejected = find_category_request(before, products, require_cue=False)
+        requested = find_category_request(after, products, require_cue=False)
+        if rejected and requested and rejected != requested:
+            return after, requested
+    return message, None
 
 
 # Words that appear in so many category names they identify nothing on their
@@ -2329,7 +2439,16 @@ def session_catalog(database, session):
     business_snapshot = (
         database.collection("businesses").document(session["businessId"]).get()
     )
-    return get_public_store(database, business_snapshot.to_dict().get("shortCode"))
+    business = business_snapshot.to_dict()
+    catalog = get_public_store(database, business.get("shortCode"))
+    return {
+        **catalog,
+        "business": {
+            **catalog["business"],
+            "storefrontFaq": business.get("storefrontFaq", ""),
+            "storefrontPolicyAnswers": business.get("storefrontPolicyAnswers", {}),
+        },
+    }
 
 
 def cheapest_courier_quote(database, business_id, district, weight_grams):
@@ -2502,7 +2621,56 @@ def token_hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def create_public_chat_session(database, payload, customer_uid=None):
+def _shared_customer_chat(database, business_id, customer_uid, new_reference, new_session):
+    """Reserve one conversation per verified customer/store without merging old histories."""
+    pointer = database.collection("businesses").document(business_id).collection("customerChats").document(customer_uid)
+
+    @google_firestore.transactional
+    def save(transaction):
+        pointer_snapshot = pointer.get(transaction=transaction)
+        snapshot = None
+        if pointer_snapshot.exists:
+            reference = database.collection("publicChatSessions").document(pointer_snapshot.to_dict()["sessionId"])
+            snapshot = reference.get(transaction=transaction)
+            if snapshot.exists:
+                current = snapshot.to_dict()
+                if current.get("customerUid") != customer_uid or current.get("businessId") != business_id:
+                    raise ApiError("chat_session_owner_mismatch", "The saved conversation does not belong to this customer and store.", 409)
+        else:
+            # First use only: adopt the latest matching legacy chat, without reading its messages.
+            candidates = list(database.collection("publicChatSessions")
+                .where(filter=FieldFilter("customerUid", "==", customer_uid))
+                .where(filter=FieldFilter("businessId", "==", business_id))
+                .stream(transaction=transaction))
+            if candidates:
+                snapshot = max(candidates, key=lambda item: str(item.to_dict().get("updatedAt") or item.to_dict().get("createdAt") or ""))
+
+        # A deleted shared chat starts fresh; older archived conversations stay untouched.
+        if snapshot is not None and snapshot.exists:
+            reference = snapshot.reference
+            current = snapshot.to_dict()
+            updates = {
+                "tokenHash": new_session["tokenHash"], "expiresAt": new_session["expiresAt"],
+                "status": "active", "updatedAt": new_session["updatedAt"], "sharedConversation": True,
+                "productId": None,
+            }
+            if new_session.get("productId"):
+                updates["selectedProductId"] = new_session["productId"]
+            transaction.update(reference, updates)
+            current = {**current, **updates}
+        else:
+            reference = new_reference
+            current = {**new_session, "productId": None, "sharedConversation": True}
+            transaction.set(reference, current)
+        if not pointer_snapshot.exists or pointer_snapshot.to_dict().get("sessionId") != reference.id:
+            transaction.set(pointer, {"sessionId": reference.id})
+        return reference, current
+
+    return save(database.transaction())
+
+
+def create_public_chat_session(database, payload, customer_uid=None, *, share_customer_chat=False,
+                               whatsapp_token=None, whatsapp_number=None):
     store_code = payload.get("storeCode")
     product_code = payload.get("productCode")
 
@@ -2536,31 +2704,42 @@ def create_public_chat_session(database, payload, customer_uid=None):
     )
 
     session_reference = database.collection("publicChatSessions").document()
-    session_token = secrets.token_urlsafe(32)
+    session_token = whatsapp_token or secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
-    session_reference.set(
-        {
-            "businessId": business["id"],
-            "productId": product["id"] if product else None,
-            "selectedProductId": product["id"] if product else None,
-            "tokenHash": token_hash(session_token),
-            "state": "browsing",
-            # A returning visitor's browser supplies this; otherwise the first
-            # customer message settles it.
-            "language": greeting_language or "en",
-            "cart": [],
-            "customerDraft": {},
-            "customerUid": customer_uid,
-            "status": "active",
-            "unreadBySeller": 0,
-            "aiPaused": False,
-            "needsSellerAttention": False,
-            "createdAt": now,
-            "updatedAt": now,
-            "expiresAt": now + timedelta(hours=24),
-        },
-    )
+    new_session = {
+        "businessId": business["id"],
+        "productId": product["id"] if product else None,
+        "selectedProductId": product["id"] if product else None,
+        "tokenHash": token_hash(session_token),
+        "state": "browsing",
+        # A returning visitor's browser supplies this; otherwise the first
+        # customer message settles it.
+        "language": greeting_language or "en",
+        "cart": [],
+        "customerDraft": {},
+        "customerUid": customer_uid,
+        "status": "active",
+        "unreadBySeller": 0,
+        "aiPaused": False,
+        "needsSellerAttention": False,
+        "createdAt": now,
+        "updatedAt": now,
+        "expiresAt": now + timedelta(hours=24),
+    }
+    if whatsapp_token:
+        new_session["channel"] = "whatsapp"
+        # The signed webhook supplies this address. Checkout contact fields are separate.
+        new_session["whatsappNumber"] = whatsapp_number
+    if customer_uid and share_customer_chat:
+        session_reference, saved_session = _shared_customer_chat(
+            database, business["id"], customer_uid, session_reference, new_session,
+        )
+    else:
+        session_reference.set(new_session)
+        saved_session = new_session
 
+    # Publish private chat ownership before the browser subscribes or sellers see activity.
+    realtime_access_service.sync_chat_access(session_reference.get())
     try:
         activity_ref = get_rtdb_reference(f"businessChatActivity/{business['id']}")
         if activity_ref is not None:
@@ -2582,7 +2761,7 @@ def create_public_chat_session(database, payload, customer_uid=None):
             "සිංහලෙන් හෝ தமிழில் கேட்கலாம්."
         )
 
-    return {
+    response = {
         "sessionId": session_reference.id,
         "sessionToken": session_token,
         "business": business,
@@ -2594,6 +2773,17 @@ def create_public_chat_session(database, payload, customer_uid=None):
         # category. A product-specific link still opens that product directly.
         "products": [product] if product else [],
     }
+    if saved_session.get("sharedConversation"):
+        # Restore the adopted customer's cart without fetching any old message history.
+        cart = saved_session.get("cart", [])
+        products = get_public_store(database, business["shortCode"])["products"] if cart else []
+        response.update({
+            "sharedConversation": True, "state": saved_session.get("state", "browsing"),
+            "orderId": saved_session.get("orderId"),
+            "cart": cart, "customerDraft": saved_session.get("customerDraft", {}),
+            "cartSummary": summarize_chat_cart(cart, products),
+        })
+    return response
 
 
 def authorize_public_chat_session(
@@ -2616,7 +2806,10 @@ def authorize_public_chat_session(
 
     session = snapshot.to_dict()
 
-    if not hmac.compare_digest(
+    # Shared chats remain usable across devices after token rotation, using verified ownership.
+    verified_uid = (getattr(g, "current_user", None) or {}).get("uid") if has_request_context() else None
+    verified_shared_owner = session.get("sharedConversation") and verified_uid and session.get("customerUid") == verified_uid
+    if not verified_shared_owner and not hmac.compare_digest(
         session.get("tokenHash", ""),
         token_hash(provided_token),
     ):
@@ -2654,50 +2847,11 @@ def get_public_chat_messages(database, session_id, provided_token, limit=10, bef
             "updatedAt": session_updated_iso,
         }
 
-    # First check Firebase Realtime Database for messages
-    rtdb_ref = get_rtdb_reference(f"chatMessages/{session_id}")
-    rtdb_data = None
-    if rtdb_ref is not None:
-        try:
-            rtdb_data = rtdb_ref.get()
-        except Exception as err:
-            current_app.logger.warning("Failed to fetch messages from RTDB: %s", err)
-
-    if rtdb_data and isinstance(rtdb_data, dict):
-        all_msgs = []
-        for msg_id, val in rtdb_data.items():
-            if isinstance(val, dict):
-                all_msgs.append({"id": msg_id, **val})
-        all_msgs.sort(key=lambda m: str(m.get("createdAt") or m.get("id") or ""))
-        if before:
-            idx = next((i for i, m in enumerate(all_msgs) if m.get("id") == before), None)
-            if idx is not None:
-                all_msgs = all_msgs[:idx]
-        has_more = len(all_msgs) > limit
-        rows = all_msgs[-limit:] if has_more else all_msgs
-        next_cursor = rows[0].get("id") if has_more and rows else None
-        return {
-            "messages": rows,
-            "nextCursor": next_cursor,
-            "hasMore": has_more,
-            "changed": True,
-            "updatedAt": session_updated_iso,
-        }
-
-    query = snapshot.reference.collection("messages").order_by(
-        "createdAt", direction="DESCENDING"
-    )
-    if before:
-        cursor = snapshot.reference.collection("messages").document(before).get()
-        if cursor.exists:
-            query = query.start_after(cursor)
-    rows = list(query.limit(limit + 1).stream())
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    rows.reverse()
+    # Share bounded history paging and the existing Firestore fallback with the seller inbox.
+    rows, has_more, cursor = _message_rows(snapshot.reference, limit=limit, before=before)
     return {
-        "messages": [serialize_snapshot(item) for item in rows],
-        "nextCursor": rows[0].id if has_more and rows else None,
+        "messages": rows,
+        "nextCursor": cursor,
         "hasMore": has_more,
         "changed": True,
         "updatedAt": session_updated_iso,
@@ -2715,14 +2869,23 @@ CONVERSATION_MEMORY_TURNS = 12
 # truncated rather than dropped: what it referred to survives, which is all the
 # next turn needs.
 CONVERSATION_MEMORY_CHARS = 400
+AI_HISTORY_VERSION = 1
 
 
 def remembered_turns(session):
     """The recent conversation, oldest first, for the model to read."""
-    return list(session.get("recentTurns") or [])[-CONVERSATION_MEMORY_TURNS:]
+    # Older workers can append checkout details without the new per-turn marker.
+    return [
+        turn for turn in (session.get("recentTurns") or [])
+        if turn.get("aiHistoryVersion") == AI_HISTORY_VERSION
+    ][-CONVERSATION_MEMORY_TURNS:]
 
 
-def save_chat_message(session_reference, role, message, metadata=None, session=None):
+def save_chat_message(
+    session_reference, role, message, metadata=None, session=None, session_updates=None,
+    *, remember_for_ai=True,
+):
+    metadata = customer_catalogue(metadata or {})
     session_id = getattr(session_reference, "id", None) or "session"
     now_iso = datetime.now(timezone.utc).isoformat()
     msg_data = {
@@ -2742,22 +2905,8 @@ def save_chat_message(session_reference, role, message, metadata=None, session=N
         except Exception as err:
             current_app.logger.warning("Failed to save chat message to RTDB: %s", err)
 
-    # Signal chat activity to the business in RTDB for instant seller inbox refresh
-    business_id = (session or {}).get("businessId")
-    if business_id:
-        try:
-            act_ref = get_rtdb_reference(f"businessChatActivity/{business_id}")
-            if act_ref is not None:
-                act_ref.set({
-                    "lastUpdated": now_iso,
-                    "sessionId": session_id,
-                    "lastMessage": str(message or "")[:120],
-                    "role": role,
-                })
-        except Exception:
-            pass
-
     # Fallback to Firestore subcollection only if RTDB write could not complete
+    # shortcut: Outage messages stay in Firestore; add split-history recovery when approved.
     if not saved_to_rtdb:
         session_reference.collection("messages").document().set(
             {
@@ -2781,10 +2930,15 @@ def save_chat_message(session_reference, role, message, metadata=None, session=N
     # every turn. Written as a whole list rather than appended: ArrayUnion
     # deduplicates, and a conversation is full of repeated turns - "skip",
     # "2", "yes" - which would silently vanish from the history.
-    if session is not None:
-        turns = list(session.get("recentTurns") or [])
+    # Automated notices did not change AI memory before using this shared writer.
+    if session is not None and remember_for_ai and not (metadata or {}).get("automated"):
+        turns = remembered_turns(session)
         turns.append(
-            {"role": role, "text": str(message or "")[:CONVERSATION_MEMORY_CHARS]},
+            {
+                "role": role,
+                "text": str(message or "")[:CONVERSATION_MEMORY_CHARS],
+                "aiHistoryVersion": AI_HISTORY_VERSION,
+            },
         )
         turns = turns[-CONVERSATION_MEMORY_TURNS:]
         # The in-memory session is read again later in the same request, so it
@@ -2792,8 +2946,27 @@ def save_chat_message(session_reference, role, message, metadata=None, session=N
         session["recentTurns"] = turns
         session_changes["recentTurns"] = turns
     if role == "customer":
+        # A new customer message brings an inbox-hidden conversation back.
+        session_changes["hiddenFromSellerInbox"] = False
         session_changes["unreadBySeller"] = firestore.Increment(1)
+    # Keep automated delivery-review state and the conversation preview in one write.
+    session_changes.update(session_updates or {})
     session_reference.set(session_changes, merge=True)
+
+    # Signal activity after updating inbox visibility so the seller can see the reopened chat.
+    business_id = (session or {}).get("businessId")
+    if business_id:
+        try:
+            act_ref = get_rtdb_reference(f"businessChatActivity/{business_id}")
+            if act_ref is not None:
+                act_ref.set({
+                    "lastUpdated": now_iso,
+                    "sessionId": session_id,
+                    "lastMessage": str(message or "")[:120],
+                    "role": role,
+                })
+        except Exception:
+            pass
 
 
 def claim_public_chat_session(database, session_id, provided_token, customer_uid, customer_email=""):
@@ -2827,6 +3000,8 @@ def claim_public_chat_session(database, session_id, provided_token, customer_uid
         updates["customerEmail"] = customer_email
     snapshot.reference.update(updates)
     session["customerUid"] = customer_uid
+    # Read back the committed owner so concurrent claims cannot publish stale ownership.
+    realtime_access_service.sync_chat_access(snapshot.reference.get())
     if customer_email:
         session["customerEmail"] = customer_email
 
@@ -2836,13 +3011,17 @@ def claim_public_chat_session(database, session_id, provided_token, customer_uid
             order_update["customerEmail"] = customer_email
             order_update["customerSnapshot.email"] = customer_email
         try:
-            (
+            # Keep claimed order ownership/email and the seller's cache revision atomic.
+            order_reference = (
                 database.collection("businesses")
                 .document(session["businessId"])
                 .collection("orders")
                 .document(session["orderId"])
-                .update(order_update)
             )
+            batch = database.batch()
+            batch.update(order_reference, order_update)
+            mark_cache_changed(database, session["businessId"], "orders", batch)
+            batch.commit()
         except Exception:
             pass
     return {"sessionId": snapshot.id, "claimed": True}
@@ -2869,15 +3048,19 @@ def resume_public_chat_session(database, session_id, customer_uid, customer_emai
             pass
 
     session_token = secrets.token_urlsafe(32)
+    # Renew the owned chat for the same 24-hour window used by new sessions.
     updates = {
         "tokenHash": token_hash(session_token),
         "status": "active",
+        "expiresAt": datetime.now(timezone.utc) + timedelta(hours=24),
         "updatedAt": firestore.SERVER_TIMESTAMP,
     }
     if customer_email and not session.get("customerEmail"):
         updates["customerEmail"] = customer_email
     snapshot.reference.update(updates)
 
+    # Restore metadata for existing chats before returning the refreshed session.
+    realtime_access_service.sync_chat_access(snapshot.reference.get())
     return {
         "sessionId": snapshot.id,
         "sessionToken": session_token,
@@ -2888,11 +3071,14 @@ def resume_public_chat_session(database, session_id, customer_uid, customer_emai
         "businessId": session.get("businessId"),
         "productId": session.get("productId"),
         "language": session.get("language", "en"),
+        "sharedConversation": bool(session.get("sharedConversation")),
     }
 
 
 def public_order_confirmation(order):
     """Return only the order fields that the customer is allowed to see."""
+    # Keep internal risk flags and future private snapshot fields out of customer responses.
+    public_customer, delivery_address = customer_order_contact(order)
     return {
         "id": order.get("id"),
         "orderNumber": order.get("orderNumber", ""),
@@ -2922,18 +3108,51 @@ def public_order_confirmation(order):
         "paymentPending": order.get("paymentPending", False),
         "paymentStatus": order.get("paymentStatus", "unpaid"),
         "bankDetails": order.get("bankDetails", {}),
-        "customerSnapshot": order.get("customerSnapshot", {}),
-        "customerEmail": (order.get("customerSnapshot") or {}).get("email") or order.get("customerEmail", ""),
-        "customerName": (order.get("customerSnapshot") or {}).get("name") or order.get("customerName", ""),
+        "customerSnapshot": public_customer,
+        "customerEmail": public_customer["email"],
+        "customerName": public_customer["name"],
         "fulfilmentStatus": order.get("fulfilmentStatus", "needs-confirmation"),
-        "deliveryAddress": order.get("deliveryAddress", {}),
+        "deliveryAddress": delivery_address,
         "courier": order.get("courierSnapshot", {}),
         "waybillNumber": order.get("waybillNumber", ""),
         "createdAt": order.get("createdAt"),
     }
 
 
-def answer_public_message(database, session_id, provided_token, payload):
+def _answer_chat_receipt_amount(database, session_reference, session, draft, message):
+    language = session.get("language", "en")
+    amount_minor = None
+    skipped = normalized_phrase(message) in {"skip", "cancelreceipt"}
+    if not skipped:
+        try:
+            amount_minor = parse_chat_transfer_amount(message)
+        except ValueError:
+            return {
+                "message": translate_chat_message(
+                    "Enter the amount you transferred in LKR, for example 2,500.00. Type 'skip' to continue without it.",
+                    language,
+                ),
+                "state": session["state"],
+                "language": language,
+            }
+
+    # The amount and receipt are private checkout data. Store them without invoking AI.
+    report = finish_chat_receipt(database, session_reference, draft, amount_minor)
+    save_chat_message(
+        session_reference, "customer", message, {"paymentReport": report} if report else None,
+        session=session, remember_for_ai=False,
+    )
+    reply = translate_chat_message(
+        "I sent your receipt and amount to the seller for verification."
+        if report else "I skipped the payment amount. You can continue chatting.",
+        language,
+    )
+    save_chat_message(session_reference, "assistant", reply)
+    return {"message": reply, "state": session["state"], "language": language}
+
+
+def answer_public_message(database, session_id, provided_token, payload, *,
+                          whatsapp_product_id=None, whatsapp_button=False):
     session_snapshot, session = authorize_public_chat_session(
         database,
         session_id,
@@ -2945,15 +3164,44 @@ def answer_public_message(database, session_id, provided_token, payload):
     except ValueError as error:
         raise ApiError("validation_error", str(error), 422) from error
 
+    receipt_draft = session.get("paymentReceiptDraft")
+    if (receipt_draft and session.get("state") == "completed" and receipt_draft["orderId"] == session.get("orderId")
+            and not is_cancel_order_request(message) and not is_order_enquiry(message)):
+        return _answer_chat_receipt_amount(database, session_snapshot.reference, session, receipt_draft, message)
+
     # Captured before this message joins the window: the model is given the
     # turns BEFORE the one it is answering, and the current message separately.
     # Including it twice makes the prompt read as though it was asked twice.
+    current_state = session.get("state", "browsing")
+    private_reply = current_state in PRIVATE_REPLY_STATES or current_state.startswith("editing-draft-")
+    is_whatsapp = session.get("channel") == "whatsapp"
+    whatsapp_webhook = is_whatsapp and has_request_context() and getattr(g, "whatsapp_pilot", False)
+    shopping_ai_enabled = whatsapp_webhook and current_app.config.get("WHATSAPP_SHOPPING_AI_ENABLED")
+    whatsapp_shopping = False
+    if whatsapp_webhook:
+        # Restrict provider calls to public shopping and screen common contact/order identifiers.
+        whatsapp_shopping = (
+            shopping_ai_enabled
+            and current_state in {"browsing", "clarifying-scope"}
+            and not is_order_enquiry(message)
+            and not is_cancel_order_request(message)
+            and not re.search(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", message, re.I)
+        )
+        g.whatsapp_shopping = whatsapp_shopping
+        g.whatsapp_ai_deadline = monotonic() + 18 if shopping_ai_enabled else None
     conversation_history = remembered_turns(session)
+    if is_whatsapp:
+        # Keep order/contact identifiers out of provider context while preserving safe follow-up turns.
+        conversation_history = [
+            turn for turn in conversation_history
+            if not re.search(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", turn.get("text", ""), re.I)
+        ]
     save_chat_message(
         session_snapshot.reference,
         "customer",
         message,
         session=session,
+        remember_for_ai=not private_reply,
     )
 
     if session.get("aiPaused", False):
@@ -2972,6 +3220,22 @@ def answer_public_message(database, session_id, provided_token, payload):
         }
     catalog = session_catalog(database, session)
     products = catalog["products"]
+    business = catalog["business"]
+    policy_answers = business.get("storefrontPolicyAnswers") or {}
+    policy_notes = business.get("storefrontFaq", "")
+    store_policies = "\n\n".join(
+        f"Q: {question}\nA: {policy_answers[topic]}"
+        for topic, question in STORE_POLICY_QUESTIONS.items() if policy_answers.get(topic)
+    )
+    if policy_notes:
+        store_policies = f"{store_policies}\n\nAdditional policy notes:\n{policy_notes}" if store_policies else policy_notes
+    if whatsapp_product_id:
+        # Resolve a WhatsApp product tap against this store's current catalogue.
+        if not is_whatsapp or current_state != "browsing":
+            raise ApiError("chat_action_expired", "This product choice has expired.", 409)
+        whatsapp_product = next((item for item in products if item["id"] == whatsapp_product_id), None)
+        if not whatsapp_product:
+            raise ApiError("chat_product_unavailable", "This product is no longer available.", 409)
     supplied_cart = (
         normalize_chat_cart(payload.get("cart"))
         if "cart" in payload
@@ -2981,25 +3245,91 @@ def answer_public_message(database, session_id, provided_token, payload):
     cart, sold_out_variant_ids, reduced_lines = reconcile_cart_stock(cart, products)
     cart_summary = summarize_chat_cart(cart, products)
     customer_draft = dict(session.get("customerDraft") or {})
-    current_state = session.get("state", "browsing")
     lowered_message = message.strip().casefold()
+    catalogue_query, corrected_category = (
+        corrected_category_request(message, products) if current_state == "browsing" else (message, None)
+    )
+    noise_features = {
+        name: pattern for name, pattern in NOISE_FEATURES.items() if pattern.search(catalogue_query)
+    }
+    shopping_budget = SHOPPING_BUDGET.search(catalogue_query)
+    whatsapp_preferences = {}
+    if is_whatsapp:
+        # Build context from this store's current public products and bounded shopping fields.
+        stored = session.get("whatsappPreferences") or {}
+        whatsapp_preferences = {
+            "budget": stored.get("budget") if type(stored.get("budget")) is int else None,
+            "features": [item for item in stored.get("features", []) if item in WHATSAPP_PREFERENCES],
+            "budgetCategory": stored.get("budgetCategory"),
+            "needsBudget": bool(stored.get("needsBudget")),
+        }
+        if current_state == "browsing" and not whatsapp_button:
+            if lowered_message in WHATSAPP_PREFERENCES or re.search(
+                r"\b(?:with|prefer|looking for|want|need|must|ona|venum)\b", lowered_message,
+            ):
+                features = [item for item in sorted(WHATSAPP_PREFERENCES)
+                            if re.search(rf"\b{item}\b", lowered_message)]
+                if features:
+                    whatsapp_preferences["features"] = features
+        if whatsapp_shopping:
+            shown_ids = session.get("lastShownProductIds") or []
+            by_id = {item["id"]: item["name"] for item in products}
+            budget_category = whatsapp_preferences["budgetCategory"] or session.get("lastCategoryShown")
+            g.whatsapp_shopping_context = {
+                "selected": by_id.get(session.get("selectedProductId")),
+                "shown": [by_id[key] for key in shown_ids[:10] if key in by_id],
+                "category": budget_category if budget_category in catalogue_categories(products) else None,
+                "budgetLKR": whatsapp_preferences["budget"],
+                "preferences": whatsapp_preferences["features"],
+            }
+    # An explicit checkout reply should take precedence over an AI guess.
+    checkout_reply = current_state == "browsing" and bool(cart_summary) and is_finished_selecting_items(message)
     # One AI call reads the whole sentence for both intent and language, so a
     # code-mixed message like "මට black bag එකක් order කරන්න ඕන" is understood
     # even though no phrase list contains that combination. The keyword ladder
     # below stays as the fallback for when the provider is unavailable.
-    ai_intent = storefront_intent(
+    budget_reply = is_whatsapp and whatsapp_preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
+    ai_intent = {} if private_reply or checkout_reply or whatsapp_button or budget_reply else storefront_intent(
         message,
         products,
         current_state,
         conversation_history,
+        products_by_ids(products, session.get("lastShownProductIds") or []),
     )
+    ai_recommendation = ai_intent.get("intent") == "recommend_product"
+    search_terms = ai_intent.get("searchTerms") or ""
+    if has_request_context():
+        # Retrieval hints are read-only and scoped to the current message.
+        g.shopping_search = (message, search_terms)
     # The seller finds out here. This is the only place that knows both that a
     # provider call was just attempted and which business it was for.
     sync_ai_failure_notification(database, session["businessId"], ai_status())
-    language = conversation_language(
+    detected_language = ai_intent.get("language")
+    shopping_words = set()
+    if current_state == "browsing" and not whatsapp_button and not private_reply:
+        # Recognize common Romanized wording when the optional provider is unavailable.
+        shopping_words = set(word_characters(message).casefold().split())
+        if shopping_words & {
+            "thiyenawada", "tiyenawada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
+            "mavagen", "mewagen", "mevagen",
+        } or len(shopping_words & {
+            "meka", "meke", "mata", "eka", "kohomada", "kiyada", "aduma", "thiyena", "monada",
+            "ewanavada", "evanavada", "neme", "visthara",
+        }) >= 2:
+            detected_language = "si"
+        elif len(shopping_words & {
+            "idhu", "ithu", "idoda", "enakku", "eppadi", "irukka", "evvalavu", "venum", "ungalidam",
+        }) >= 2:
+            detected_language = "ta"
+        elif not detected_language and re.match(r"(?:can|do|does|what|how|show|is|which)\b", lowered_message) and len(shopping_words) >= 3:
+            detected_language = "en"
+    # Two-word feature questions such as "ENC thiyenawada" have a clear language signal.
+    short_romanized = len(shopping_words) >= 2 and bool(shopping_words & {"thiyenawada", "tiyenawada", "puluwanda"})
+    language = session.get("language", "en") if whatsapp_button else conversation_language(
         message,
-        session.get("language", "en"),
-        ai_intent.get("language"),
+        "si" if short_romanized else session.get("language", "en"),
+        detected_language,
+        allow_ai=not (private_reply or checkout_reply),
     )
 
     def intent_is(*names):
@@ -3020,16 +3350,47 @@ def answer_public_message(database, session_id, provided_token, payload):
         pending_variant_id="unchanged",
         is_translated=False,
         accumulate_seen=False,
+        private_values=None,
+        offer_seller=False,
+        is_comparison=False,
+        comparison_markdown=None,
     ):
         state = next_state or current_state
         # Every deterministic reply is written in English in this file, so this
         # is the one place that turns it into the customer's language. Answers
         # the model already wrote in that language skip it.
-        localized_message = (
-            response_message
-            if is_translated
-            else translate_chat_message(response_message, language)
-        )
+        # Only public catalogue replies are suitable for translation through WhatsApp shopping AI.
+        shopping_translation = whatsapp_shopping and action in {
+            "show-product", "product-answer", "show-catalog", "show-category",
+            "show-reviews", "show-store-location", "prompt-product",
+        }
+        localized_message = response_message
+        if not is_translated:
+            # Only send known checkout prompts, with real fields still replaced by placeholders.
+            safe_checkout_prompt = shopping_ai_enabled and (
+                private_values and action in {"collect-phone", "collect-nearest-city", "confirm-order"}
+                or action in {"collect-secondary-phone", "collect-address", "collect-district",
+                              "collect-nearest-city", "collect-delivery-note"}
+                and state != current_state
+            )
+            if safe_checkout_prompt:
+                g.whatsapp_shopping = True
+                try:
+                    localized_message = translate_chat_message(response_message, language, shopping=True)
+                finally:
+                    g.whatsapp_shopping = whatsapp_shopping
+            elif shopping_translation:
+                localized_message = translate_chat_message(response_message, language, shopping=True)
+            else:
+                localized_message = translate_chat_message(response_message, language)
+        if private_values:
+            # Restore checkout details locally after translating the surrounding text.
+            markers = re.compile("|".join(re.escape(marker) for marker in private_values))
+            if any(localized_message.count(marker) != response_message.count(marker) for marker in private_values):
+                localized_message = response_message
+            localized_message = markers.sub(lambda match: private_values[match.group()], localized_message)
+            if "VENDLY_PRIVATE_NEWLINE" in private_values:
+                localized_message = "\n".join(line.strip() for line in localized_message.split("\n"))
         suggestions_list = chat_suggestions(
             action,
             state,
@@ -3064,6 +3425,7 @@ def answer_public_message(database, session_id, provided_token, payload):
             localized_message,
             msg_metadata,
             session=session,
+            remember_for_ai=not (private_reply or private_values),
         )
         changes = {
             "updatedAt": firestore.SERVER_TIMESTAMP,
@@ -3093,14 +3455,16 @@ def answer_public_message(database, session_id, provided_token, payload):
         # "Which of these two is better?" refers to what is on screen. Only
         # the category was remembered, so the question reached the generic
         # fallback and the customer was asked what they were looking for.
-        if response_products:
+        if response_products and not (is_whatsapp and action == "show-product"):
+            # WhatsApp's product list exposes at most ten choices.
+            shown_products = response_products[:10] if is_whatsapp else response_products
             changes["lastShownProductIds"] = [
-                item["id"] for item in response_products if item.get("id")
+                item["id"] for item in shown_products if item.get("id")
             ][:MAX_REMEMBERED_PRODUCTS]
 
             # "Show me more" must return what was left out. A fresh listing
             # restarts the page; only the more-branch adds to it.
-            shown_ids = [item["id"] for item in response_products if item.get("id")]
+            shown_ids = [item["id"] for item in shown_products if item.get("id")]
             changes["seenProductIds"] = (
                 (session.get("seenProductIds") or []) + shown_ids
                 if accumulate_seen
@@ -3111,6 +3475,15 @@ def answer_public_message(database, session_id, provided_token, payload):
 
         if pending_variant_id != "unchanged":
             changes["pendingVariantId"] = pending_variant_id or ""
+        if is_whatsapp:
+            if whatsapp_preferences != (session.get("whatsappPreferences") or {}):
+                changes["whatsappPreferences"] = whatsapp_preferences
+            if offer_seller:
+                changes["whatsappPendingHandoff"] = {
+                    "question": message, "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20),
+                }
+            elif session.get("whatsappPendingHandoff"):
+                changes["whatsappPendingHandoff"] = None
 
         session_snapshot.reference.update(changes)
         return {
@@ -3131,7 +3504,158 @@ def answer_public_message(database, session_id, provided_token, payload):
                 item["lineTotalMinor"] for item in cart_summary
             ),
             "customerDraft": customer_draft,
+            **({"offerSeller": True} if offer_seller else {}),
+            **({"comparison": True, "comparisonMarkdown": comparison_markdown or ""}
+               if is_comparison else {}),
         }
+
+    def product_overview(product):
+        # Typed product overviews and signed product choices use the same catalogue and approved reviews.
+        reviews = list_public_product_reviews(database, session["businessId"], product["id"])
+        sizes = [variant["size"] for variant in product.get("variants", []) if variant.get("size")]
+        size_text = f" Available sizes: {', '.join(sizes)}." if sizes else ""
+        return respond(
+            f"Here are the details for {product['name']}."
+            f"{size_text} Ask about a feature, compare similar products, or "
+            "choose Order this product when you are ready.",
+            "show-product", next_state="browsing", product=product,
+            response_reviews=reviews[:4],
+            review_summary={
+                "averageRating": round(sum(review["rating"] for review in reviews) / len(reviews), 1) if reviews else 0,
+                "reviewCount": len(reviews),
+            },
+            response_products=related_products(products, product),
+            selected_product_id=product["id"],
+        )
+
+    if whatsapp_product_id and message == "show selected product":
+        return product_overview(whatsapp_product)
+
+    shown_ids = session.get("lastShownProductIds") or []
+    shown_products = products_by_ids(products, shown_ids)
+    named_scope = corrected_category or find_category_request(catalogue_query, products, require_cue=False)
+    points_to_list = refers_to_shown_products(message)
+    ordinal = SHOWN_ORDINAL.match(lowered_message)
+    named_items = []
+    if shown_ids and (points_to_list or ordinal) and not whatsapp_button:
+        model_query = catalogue_query
+        for pattern in (*noise_features.values(), WATER_RESISTANCE):
+            model_query = pattern.sub(" ", model_query)
+        named_items = products_the_customer_named(model_query, products)
+    new_target = corrected_category or (
+        named_scope and not any(item.get("categoryName") == named_scope for item in shown_products)
+    ) or any(item["id"] not in shown_ids for item in named_items)
+    use_shown_scope = (
+        current_state == "browsing" and not whatsapp_button and not new_target
+        and (points_to_list or ai_intent.get("productScope") == "shown")
+    )
+    shown_query = " ".join(SHOWN_REFERENCE.sub(" ", catalogue_query).split()).strip(" ,.?!")
+    referenced_product = None
+
+    # Keep positions stable if a formerly shown product is no longer available.
+    if current_state == "browsing" and not whatsapp_button and not new_target:
+        if ordinal and shown_ids:
+            index = SHOWN_ORDINALS[ordinal[1].casefold()]
+            match = products_by_ids(shown_products, shown_ids[index:index + 1])
+            if not match:
+                return respond(conversation_text("shown-item-unavailable", language), "conversation", is_translated=True)
+            referenced_product = match[0]
+            if not lowered_message[ordinal.end():].strip(" ?.!,"):
+                return product_overview(referenced_product)
+
+        if shown_products and (use_shown_scope or is_whatsapp) and CHEAPEST_SHOWN.fullmatch(shown_query):
+            priced = [item for item in shown_products if item.get("sellingPriceMinor", 0) > 0]
+            if priced:
+                cheapest = min(priced, key=lambda item: item["sellingPriceMinor"])
+                return respond(
+                    conversation_text("shown-cheapest", language, product=cheapest["name"],
+                                      amount=money_text(cheapest["sellingPriceMinor"])),
+                    "show-category", response_products=[cheapest], selected_product_id=cheapest["id"],
+                    is_translated=True,
+                )
+
+    if is_whatsapp and current_state == "browsing" and not whatsapp_button:
+        if lowered_message.rstrip(".! ") in {"thanks", "thank you", "thx", "sthuthi", "ස්තුතියි", "நன்றி", "nandri"}:
+            return respond(conversation_text("thanks", language), "conversation", is_translated=True)
+
+        # Keep a one-question budget exchange working even when both AI providers are down.
+        budget_category = corrected_category or find_category_request(catalogue_query, products, require_cue=False)
+        budget_match = shopping_budget or (
+            WHATSAPP_AMOUNT.fullmatch(message) if whatsapp_preferences["needsBudget"] else None
+        )
+        if budget_match and not use_shown_scope and not (noise_features and budget_category and shopping_budget):
+            budget = int(budget_match[1].replace(",", ""))
+            category = budget_category or whatsapp_preferences["budgetCategory"] or session.get("lastCategoryShown")
+            scope = category_products(products, category) if category in catalogue_categories(products) else products
+            matches = sorted(
+                (item for item in scope if item.get("variants") and 0 < item.get("sellingPriceMinor", 0) <= budget * 100),
+                key=lambda item: item["sellingPriceMinor"],
+            )
+            features = whatsapp_preferences["features"]
+            previous_category = whatsapp_preferences["budgetCategory"] or session.get("lastCategoryShown")
+            if budget_category and budget_category != previous_category:
+                features = [item for item in features if re.search(rf"\b{item}\b", lowered_message)]
+            if features:
+                matches = products_with_features(matches, features)
+            whatsapp_preferences.update(budget=budget, budgetCategory=category, features=features, needsBudget=not matches)
+            return respond(
+                conversation_text("budget-matches" if matches else "budget-missing", language,
+                                  amount=money_text(budget * 100)),
+                "show-category", response_products=matches[:MAX_RESPONSE_PRODUCTS], is_translated=True,
+            )
+        if budget_category and not shopping_budget and re.search(
+            r"\b(?:cheap|affordable|low[- ]cost|budget|aduwata|malivu)\b", lowered_message,
+        ):
+            whatsapp_preferences.update(budgetCategory=budget_category, needsBudget=True)
+            return respond(conversation_text("budget", language), "collect-budget", is_translated=True)
+
+    if is_whatsapp and cart_summary and current_state in {
+        "browsing", "awaiting-confirmation", *WHATSAPP_CART_EDIT_STATES,
+    }:
+        # Handle a clear cart correction without interpreting it as a name or address.
+        cart_command = lowered_message.rstrip(".!? ")
+        change = WHATSAPP_CART_CHANGE.fullmatch(cart_command)
+        remove = WHATSAPP_CART_REMOVE.fullmatch(cart_command)
+        if change or remove:
+            name = change[1] if change else remove[1] or remove[2]
+            if name in {"it", "this item", "that item", "the item", "the quantity"}:
+                targets = cart_summary if len(cart_summary) == 1 else []
+            else:
+                targets = [line for line in cart_summary if line["productName"].casefold() == name]
+            if len(targets) != 1:
+                return respond(
+                    conversation_text("cart-choose", language), "edit-cart", is_translated=True,
+                )
+            target = targets[0]
+            quantity = (WHATSAPP_COUNTS.get(change[2]) or quantity_from_message(change[2])) if change else 0
+            _, variant = find_variant(products, target["variantId"])
+            cart, actual = set_variant_quantity(cart, target["variantId"], quantity, variant.get("availableStock", 0))
+            if actual is None:
+                return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
+            cart_summary = summarize_chat_cart(cart, products)
+            update = conversation_text("cart-changed" if actual else "cart-removed", language,
+                                       product=target["productName"], quantity=actual)
+            next_state = current_state
+            if not cart_summary:
+                next_state = "browsing"
+                customer_draft = {}
+                update += f" {conversation_text('cart-empty', language)}"
+            elif current_state == "awaiting-confirmation":
+                # Require a fresh total and confirmation after the basket changes.
+                next_state = "choosing-payment"
+            if next_state in WHATSAPP_CART_EDIT_STATES:
+                update += f" {conversation_text(next_state, language)}"
+            return respond(update, "edit-cart", next_state=next_state, is_translated=True)
+
+    noise_definition = re.fullmatch(r"what (?:is (?:anc|enc)|does (?:anc|enc) mean)[?!. ]*", lowered_message)
+    if is_whatsapp and current_state == "browsing" and intent_is("general_question") and (
+        not noise_features or noise_definition
+    ) and not (
+        is_delivery_fee_question(message) or is_delivery_time_question(message) or is_location_question(message)
+    ):
+        answer = generate_whatsapp_general_answer(message, language)
+        if answer:
+            return respond(answer, "conversation", is_translated=True)
 
     # Change only the requested field while a new order is being collected.
     # The return state keeps the customer in the same checkout flow instead of
@@ -3208,10 +3732,10 @@ def answer_public_message(database, session_id, provided_token, payload):
             for variant_id in sold_out_variant_ids
         ]
         notes += [
-            f"Only {available} of {product['name']}"
+            f"The requested quantity of {product['name']}"
             + (f" ({variant["size"]})" if variant.get("size") else "")
-            + f" are left, so I reduced that line to {available}."
-            for product, variant, available in reduced_lines
+            + " is unavailable, so I removed that line."
+            for product, variant in reduced_lines
         ]
 
         if cart_summary:
@@ -3249,7 +3773,7 @@ def answer_public_message(database, session_id, provided_token, payload):
             f"{pending} {message}".strip(),
             scope or products,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
         session_snapshot.reference.set({"pendingBudgetQuestion": ""}, merge=True)
@@ -3268,6 +3792,29 @@ def answer_public_message(database, session_id, provided_token, payload):
 
         current_state = "browsing"
 
+
+    # A policy question can come up after a customer has viewed a product or placed an order.
+    if current_state in {"browsing", "completed"} and not whatsapp_button and not order_number_in_message(message):
+        policy_topic = match_store_policy_question(lowered_message)
+        if not policy_topic and (intent_is("policy_question") or intent_is("delivery_quote")):
+            policy_topic = ai_intent.get("policyTopic", "")
+        if not policy_topic and is_delivery_time_question(message):
+            policy_topic = "deliveryTime"
+        use_delivery_quote = policy_topic in {"deliveryTime", "deliveryAreas"} and (
+            current_state == "completed" or re.search(r"\b(?:fee|charge|cost|price|kiyada|gasthuwa|gaasthuwa)\b|ගාස්තු|கட்டணம்", lowered_message)
+        )
+        saved_answer = policy_answers.get(policy_topic)
+        if not saved_answer and policy_topic == "openingHours":
+            saved_answer = (business.get("storeLocation") or {}).get("openingHours")
+        if not use_delivery_quote and (saved_answer or ((policy_topic or intent_is("policy_question")) and store_policies)):
+            policy_text = (
+                f"Q: {STORE_POLICY_QUESTIONS[policy_topic]}\nA: {saved_answer}" if saved_answer else store_policies
+            )
+            answer = generate_catalogue_answer(message, [], language, policy_text, conversation_history)
+            if answer:
+                answer = answer.replace(ANSWERED_MARKER, "").replace(MISSING_FACT_MARKER, "").strip()
+            if answer or saved_answer:
+                return respond(answer or saved_answer, "conversation", is_translated=bool(answer))
 
     # A delivery-price question is answered before the order-status check below,
     # because "delivery" is also a tracking word. Checkout and completed states
@@ -3306,6 +3853,9 @@ def answer_public_message(database, session_id, provided_token, payload):
         asked_about_time = customer_draft.get("deliveryQuestion") == "time"
 
         if not district:
+            if is_whatsapp:
+                return respond(conversation_text("district", language), "collect-quote-district",
+                               next_state="quoting-district", is_translated=True)
             return respond(
                 "Which district should we deliver to? I will check "
                 + (
@@ -3341,6 +3891,16 @@ def answer_public_message(database, session_id, provided_token, payload):
             **draft_address,
             "district": quote["district"],
         }
+        if is_whatsapp:
+            # Use the courier calculation without passing the district to the AI provider.
+            estimate = quote["isEstimate"]
+            fee = conversation_text("delivery-estimate" if estimate else "delivery-total", language,
+                                    district=quote["district"], amount=money_text(quote["deliveryFeeMinor"]))
+            days = quote.get("averageDeliveryDays")
+            timing = conversation_text("delivery-time" if days else "delivery-time-unknown", language,
+                                       days=days, district=quote["district"])
+            text = f"{timing} {fee}" if asked_about_time else f"{fee} {timing}" if days else fee
+            return respond(text, "show-delivery-quote", next_state="browsing", is_translated=True)
         return respond(
             delivery_quote_message(quote, asked_about_time),
             "show-delivery-quote",
@@ -3527,6 +4087,17 @@ def answer_public_message(database, session_id, provided_token, payload):
             next_state="completed",
         )
 
+    # Skip the pending selection before interpreting whole-order cancellation.
+    if current_state == "awaiting-item-quantity" and " ".join(word_characters(message).split()) in {
+        "skip", "cancel", "cancel item", "cancel this item", "අවලංගු", "අවලංගු කරන්න", "ரத்து", "ரத்து செய்",
+    }:
+        return respond(
+            "I skipped that item. Would you like to choose something else?",
+            "start-order",
+            next_state="browsing",
+            pending_variant_id=None,
+        )
+
     # A customer who wants out must not be trapped by the question. Cancelling
     # falls through to the handler below rather than being re-asked how they
     # would like to pay for an order they are trying to abandon.
@@ -3582,6 +4153,12 @@ def answer_public_message(database, session_id, provided_token, payload):
                 next_state="choosing-payment",
             )
 
+        if session.get("channel") == "whatsapp" and chosen != "cod":
+            business = database.collection("businesses").document(session["businessId"]).get().to_dict() or {}
+            if not (business.get("bankDetails") or {}).get("accountNumber"):
+                return respond("This store currently accepts cash on delivery. Reply 'cash on delivery' to continue.",
+                               "choose-payment", next_state="choosing-payment")
+
         customer_draft["paymentChoice"] = chosen
 
         item_text = ", ".join(
@@ -3600,35 +4177,51 @@ def answer_public_message(database, session_id, provided_token, payload):
             cart_weight_grams(cart_summary),
         )
 
+        # Save the same amounts shown to the customer for the order transaction.
+        customer_draft["confirmedAmounts"] = {
+            "subtotalMinor": subtotal_minor,
+            "deliveryFeeMinor": quote["deliveryFeeMinor"] if quote else 0,
+        }
         if quote:
             totals_text = (
-                f"Items: LKR {subtotal_minor / 100:,.2f}. Delivery to "
-                f"{quote['district']} ({quote['weightGrams'] / 1000:,.2f} kg) by "
-                f"{quote['courierName']}: LKR {quote['deliveryFeeMinor'] / 100:,.2f}. "
+                f"Items: LKR {subtotal_minor / 100:,.2f}\nDelivery to "
+                f"VENDLY_PRIVATE_DISTRICT ({quote['weightGrams'] / 1000:,.2f} kg) by "
+                f"{quote['courierName']}: LKR {quote['deliveryFeeMinor'] / 100:,.2f}\n"
                 f"Total: LKR "
-                f"{(subtotal_minor + quote['deliveryFeeMinor']) / 100:,.2f}. "
+                f"{(subtotal_minor + quote['deliveryFeeMinor']) / 100:,.2f}"
             )
         else:
             totals_text = (
-                f"Items: LKR {subtotal_minor / 100:,.2f}. The delivery fee will "
-                "be confirmed by the seller. "
+                f"Items: LKR {subtotal_minor / 100:,.2f}\n"
+                "The delivery fee will be confirmed by the seller."
             )
 
+        contact = f"{customer_draft['name']}, {customer_draft['phoneNumber']}"
+        if customer_draft.get("secondaryPhoneNumber"):
+            contact += f" / {customer_draft['secondaryPhoneNumber']}"
+        private_values = {
+            "VENDLY_PRIVATE_CONTACT": contact,
+            "VENDLY_PRIVATE_ADDRESS": f"{address['line1']}, {address['city']}, {address['district']}",
+        }
+        if quote:
+            private_values["VENDLY_PRIVATE_DISTRICT"] = quote["district"]
+        if customer_draft.get("deliveryNote"):
+            private_values["VENDLY_PRIVATE_NOTE"] = customer_draft["deliveryNote"]
+        # Preserve section breaks when the surrounding text is translated.
         response_message = (
-            f"Please confirm your order: {item_text}. Customer: "
-            f"{customer_draft['name']}, {customer_draft['phoneNumber']}"
-            + (f" / {customer_draft['secondaryPhoneNumber']}" if customer_draft.get("secondaryPhoneNumber") else "")
-            + ". Delivery: "
-            f"{address['line1']}, {address['city']}, {address['district']}. "
-            + (f"Note: {customer_draft['deliveryNote']}. " if customer_draft.get("deliveryNote") else "")
-            + totals_text
-            + payment_summary_text(customer_draft.get("paymentChoice", "cod"))
-            + "Reply 'confirm order' to submit, or 'change order' to edit the details."
-        )
+            f"Please confirm your order\n\n{item_text}\n\n"
+            "Customer: VENDLY_PRIVATE_CONTACT\nDelivery address: VENDLY_PRIVATE_ADDRESS\n"
+            + ("Note: VENDLY_PRIVATE_NOTE\n" if customer_draft.get("deliveryNote") else "")
+            + "\n" + totals_text + "\n"
+            + payment_summary_text(customer_draft.get("paymentChoice", "cod")).strip()
+            + "\n\nReply 'confirm order' to submit, or 'change order' to edit the details."
+        ).replace("\n", " VENDLY_PRIVATE_NEWLINE ")
+        private_values["VENDLY_PRIVATE_NEWLINE"] = "\n"
         return respond(
             response_message,
             "confirm-order",
             next_state="awaiting-confirmation",
+            private_values=private_values,
         )
 
 
@@ -3847,10 +4440,11 @@ def answer_public_message(database, session_id, provided_token, payload):
             return respond(str(error), "collect-name", next_state="collecting-name")
 
         return respond(
-            f"Thanks, {customer_draft['name']}. What is your Sri Lankan mobile "
+            "Thanks, VENDLY_PRIVATE_NAME. What is your Sri Lankan mobile "
             "number? Example: 077 123 4567.",
             "collect-phone",
             next_state="collecting-phone",
+            private_values={"VENDLY_PRIVATE_NAME": customer_draft["name"]},
         )
 
     if current_state == "collecting-phone":
@@ -3910,10 +4504,11 @@ def answer_public_message(database, session_id, provided_token, payload):
 
         if quoted_district:
             return respond(
-                f"Thanks. I already have {quoted_district} as your delivery "
+                "Thanks. I already have VENDLY_PRIVATE_DISTRICT as your delivery "
                 "district. What is the nearest city?",
                 "collect-nearest-city",
                 next_state="collecting-nearest-city",
+                private_values={"VENDLY_PRIVATE_DISTRICT": quoted_district},
             )
 
         return respond(
@@ -4008,7 +4603,14 @@ def answer_public_message(database, session_id, provided_token, payload):
             database.collection("businesses").document(session["businessId"]).get()
         )
         bank = (business_document.to_dict() or {}).get("bankDetails") or {}
-        details = bank_details_message(bank, catalog["business"].get("name", "the seller"))
+        # Account details and receipt uploads belong on the private Vendly page.
+        if session.get("channel") == "whatsapp" and bank.get("accountNumber"):
+            return respond("Choose bank transfer at checkout. Vendly will then send your private payment link.",
+                           "show-bank-details", next_state=current_state)
+        details = (
+            "" if session.get("channel") == "whatsapp"
+            else bank_details_message(bank, catalog["business"].get("name", "the seller"))
+        )
 
         if details:
             # Remember the choice so the order records it and the seller knows
@@ -4310,7 +4912,7 @@ def answer_public_message(database, session_id, provided_token, payload):
 
             return respond(
                 "Of course. Here is the catalogue for your new order. Choose a "
-                "product to see its details, sizes and available stock.",
+                "product to see its details and available sizes.",
                 "start-another-order",
                 next_state="browsing",
                 response_products=products,
@@ -4380,6 +4982,8 @@ def answer_public_message(database, session_id, provided_token, payload):
                 wanted_quantity,
                 chosen_variant.get("availableStock", 0),
             )
+            if line_quantity is None:
+                return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
             cart_summary = summarize_chat_cart(cart, products)
             return respond(
                 f"Added {line_quantity} x {pending_product['name']}{label} to "
@@ -4413,6 +5017,9 @@ def answer_public_message(database, session_id, provided_token, payload):
             session.get("pendingVariantId", ""),
         )
         wanted_quantity = quantity_from_message(message, ai_intent.get("quantity"))
+        if is_whatsapp and not wanted_quantity:
+            count = lowered_message.rstrip(".!? ").removeprefix("make it ").removesuffix(" please")
+            wanted_quantity = WHATSAPP_COUNTS.get(count, 0)
 
         # "actually the T800, two of those" names a different product. Applying
         # the quantity to the item we happened to be holding would put the wrong
@@ -4481,6 +5088,8 @@ def answer_public_message(database, session_id, provided_token, payload):
                 wanted_quantity,
                 pending_variant.get("availableStock", 0),
             )
+            if line_quantity is None:
+                return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
             cart_summary = summarize_chat_cart(cart, products)
             size_label = (
                 f" ({pending_variant["size"]})"
@@ -4495,15 +5104,9 @@ def answer_public_message(database, session_id, provided_token, payload):
                 ),
                 0,
             )
-            capped_text = (
-                f" Only {line_quantity} left in stock, so that is what I have "
-                "put in your order."
-                if line_quantity < wanted_quantity
-                else ""
-            )
             return respond(
                 f"Added {line_quantity} x {pending_product['name']}{size_label} "
-                f"- LKR {line_total / 100:,.2f}.{capped_text} Would you like "
+                f"- LKR {line_total / 100:,.2f}. Would you like "
                 "anything else, or shall we take your delivery details?",
                 "start-order",
                 next_state="browsing",
@@ -4638,8 +5241,31 @@ def answer_public_message(database, session_id, provided_token, payload):
                         != "cod",
                         "depositChoice": customer_draft.get("depositChoice", ""),
                     },
+                    confirmed_amounts=customer_draft.get("confirmedAmounts") or {},
                 )
             except ApiError as error:
+                if error.code == "checkout_quote_changed":
+                    amounts = error.details
+                    subtotal = amounts["subtotalMinor"]
+                    delivery = amounts["deliveryFeeMinor"]
+                    customer_draft["confirmedAmounts"] = {
+                        "subtotalMinor": subtotal,
+                        "deliveryFeeMinor": delivery,
+                    }
+                    # Use the transaction's prices in the storefront confirmation card.
+                    for line in cart_summary:
+                        price = amounts["unitPricesMinor"][line["variantId"]]
+                        line["unitPriceMinor"] = price
+                        line["lineTotalMinor"] = price * line["quantity"]
+                    return respond(
+                        "Please confirm the latest order total.\n"
+                        f"Items: {money_text(subtotal)}\n"
+                        f"Delivery: {money_text(delivery)}\n"
+                        f"Total: {money_text(subtotal + delivery)}\n\n"
+                        "Reply 'confirm order' to submit, or 'change order' to edit.",
+                        "confirm-order",
+                        next_state="awaiting-confirmation",
+                    )
                 # Someone else can still take the last unit between the summary
                 # and the transaction. The raw message names an SKU the customer
                 # has never seen, so it must not be what they read at the very
@@ -4653,12 +5279,10 @@ def answer_public_message(database, session_id, provided_token, payload):
                 )
                 cart_summary = summarize_chat_cart(cart, products)
                 return respond(
-                    "Sorry - one of your items sold out while we were "
-                    "finishing the order, so I could not place it. I have "
-                    "updated your order to what is still available. Reply "
-                    "'confirm order' to place it, or tell me what to change.",
+                    "I couldn’t place the order because a requested quantity is unavailable. "
+                    "Review your cart and try a smaller quantity.",
                     "confirm-order",
-                    next_state="awaiting-confirmation",
+                    next_state="awaiting-confirmation" if cart_summary else "browsing",
                 )
             response_message = translate_chat_message(
                 f"Your order {order['orderNumber']} was placed successfully. "
@@ -4757,9 +5381,14 @@ def answer_public_message(database, session_id, provided_token, payload):
     wants_catalog = any(
         phrase in lowered_message for phrase in CATALOG_PHRASES
     ) or intent_is("show_catalog")
-    wants_to_order = any(
-        phrase in lowered_message for phrase in ORDER_INTENT_PHRASES
-    ) or intent_is("start_order")
+    # "Dana ganna ona" means "want to know". The bare "ona" also appears in purchase requests.
+    wants_details = re.search(r"\b(?:dana|dena)\s*ganna\b|දැන\s*ගන්න", lowered_message)
+    price_objection = bool(TOO_EXPENSIVE.search(message))
+    dissatisfied = bool(DISLIKES_ITEM.search(message))
+    wants_to_order = not (wants_details or (not new_target and (price_objection or dissatisfied))) and (
+        any(phrase in lowered_message for phrase in ORDER_INTENT_PHRASES)
+        or intent_is("start_order")
+    )
     wants_alternatives = any(
         phrase in lowered_message for phrase in ALTERNATIVE_PHRASES
     ) or intent_is("similar_products")
@@ -4780,17 +5409,20 @@ def answer_public_message(database, session_id, provided_token, payload):
         # it uses the matcher built for finding every product named in a piece
         # of text.
         matched_by_name = products_the_customer_named(message, products)
-        named_scope = find_category_request(message, products, require_cue=False)
-        on_screen = products_by_ids(products, session.get("lastShownProductIds"))
-
-        if len(matched_by_name) > 1:
+        if whatsapp_product_id:
+            to_compare = [whatsapp_product, *category_products(
+                products, whatsapp_product.get("categoryName"), whatsapp_product_id,
+            )]
+        elif len(matched_by_name) > 1:
             to_compare = matched_by_name
+        elif use_shown_scope:
+            to_compare = shown_products
         elif named_scope:
             # "compare the power banks" carries its own scope, so it does not
             # depend on what happens to be on screen.
             to_compare = category_products(products, named_scope)
-        elif on_screen:
-            to_compare = on_screen
+        elif shown_products:
+            to_compare = shown_products
         elif session.get("lastCategoryShown"):
             to_compare = category_products(products, session["lastCategoryShown"])
         else:
@@ -4799,7 +5431,7 @@ def answer_public_message(database, session_id, provided_token, payload):
         # A listing renders MAX_RESPONSE_PRODUCTS cards, so "compare these"
         # could never see more than four however many the shelf holds. Top the
         # on-screen set up from its own category before truncating.
-        if to_compare and len(to_compare) < MAX_COMPARE_PRODUCTS:
+        if to_compare and not use_shown_scope and len(to_compare) < MAX_COMPARE_PRODUCTS:
             picked = {item.get("id") for item in to_compare}
             to_compare = to_compare + [
                 item
@@ -4810,15 +5442,13 @@ def answer_public_message(database, session_id, provided_token, payload):
                 if item.get("id") not in picked
             ]
 
-        to_compare = to_compare[:MAX_COMPARE_PRODUCTS]
+        # Keep a whole comparison readable on a phone, with a tappable list below it.
+        is_whatsapp = session.get("channel") == "whatsapp"
+        to_compare = to_compare[:4 if is_whatsapp else MAX_COMPARE_PRODUCTS]
 
         if len(to_compare) > 1:
-            table = generate_comparison_answer(to_compare, language)
-
-            # The model reads the descriptions and compares whatever features
-            # the seller wrote about. Without it, the stored fields still make
-            # a usable table - worse, but not nothing.
-            table = table or comparison_table(to_compare)
+            comparison_markdown = generate_comparison_answer(to_compare, language)
+            table = comparison_table(to_compare, whatsapp=is_whatsapp, markdown=comparison_markdown)
 
             if table:
                 for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
@@ -4830,6 +5460,8 @@ def answer_public_message(database, session_id, provided_token, payload):
                     next_state="browsing",
                     response_products=to_compare,
                     is_translated=True,
+                    is_comparison=is_whatsapp,
+                    comparison_markdown=comparison_markdown if is_whatsapp else None,
                 )
 
         if len(to_compare) == 1:
@@ -4849,25 +5481,29 @@ def answer_public_message(database, session_id, provided_token, payload):
                 f"beside the {to_compare[0]['name']}?",
                 "show-category",
                 next_state="browsing",
-                response_products=(alternatives or products)[:MAX_RESPONSE_PRODUCTS],
+                response_products=[] if use_shown_scope else (alternatives or products)[:MAX_RESPONSE_PRODUCTS],
             )
 
-    if refers_to_shown_products(message) and wants_a_recommendation(message):
-        on_screen = products_by_ids(products, session.get("lastShownProductIds"))
+    if use_shown_scope and (wants_a_recommendation(message) or ai_recommendation):
+        on_screen = shown_products
 
         if len(on_screen) > 1:
             comparison = generate_catalogue_answer(
                 message,
                 on_screen,
                 language,
-                catalog["business"].get("storefrontFaq", ""),
+                store_policies,
+                conversation_history,
             )
 
             # The provider may be rate limited. A table built from stored
             # facts is worse than the model's reasoning but far better than
             # no answer.
             fell_back = not comparison
-            comparison = comparison or comparison_table(on_screen)
+            comparison = comparison or comparison_table(
+                on_screen[:4] if session.get("channel") == "whatsapp" else on_screen,
+                whatsapp=session.get("channel") == "whatsapp",
+            )
 
             if comparison:
                 for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
@@ -4883,6 +5519,52 @@ def answer_public_message(database, session_id, provided_token, payload):
                     ),
                     is_translated=True,
                 )
+
+    if (use_shown_scope and shown_ids and not referenced_product and not wants_to_order
+            and not wants_more_products(message) and not price_objection and not dissatisfied
+            and not wants_a_recommendation(message) and not ai_recommendation
+            and not intent_is("show_cart", "set_quantity")):
+        scope = shown_products
+        if named_scope:
+            scope = category_products(scope, named_scope)
+        if len(named_items) == 1:
+            scope = [item for item in scope if item["id"] == named_items[0]["id"]]
+        if shopping_budget:
+            amount = int(shopping_budget[1].replace(",", "")) * 100
+            scope = [item for item in scope if 0 < item.get("sellingPriceMinor", 0) <= amount]
+            shown_query = SHOPPING_BUDGET.sub("", shown_query)
+
+        # Keep multiword specifications together when checking the seller's evidence.
+        terms = feature_terms(shown_query, shared_category_name(scope))
+        if "water" in terms and {"resistant", "resistance"} & set(terms):
+            terms = [term for term in terms if term not in {"water", "resistant", "resistance"}] + ["water resistant"]
+        if terms or shopping_budget:
+            matches = products_with_features(scope, terms) if terms else scope
+            if matches:
+                text = conversation_text("shown-feature-matches", language) if terms else conversation_text(
+                    "budget-matches", language, amount=money_text(amount),
+                )
+                return respond(text, "show-category", response_products=matches[:MAX_RESPONSE_PRODUCTS], is_translated=True)
+
+            # Let AI read the scoped descriptions for wording outside the deterministic filters.
+            # Exact claims such as ANC and water resistance still require explicit evidence.
+            strict = {"anc", "enc", "water resistant"} & set(terms)
+            if strict:
+                scope = products_with_features(scope, strict)
+            answer = (
+                generate_catalogue_answer(message, scope, language, "", conversation_history)
+                if scope and terms else None
+            )
+            if answer:
+                names = products_named_in(answer, scope) if (
+                    ANSWERED_MARKER in answer and MISSING_FACT_MARKER not in answer
+                ) else []
+                text = answer.replace(ANSWERED_MARKER, "").replace(MISSING_FACT_MARKER, "").strip()
+                if names and text:
+                    return respond(text, "show-category", response_products=names[:MAX_RESPONSE_PRODUCTS], is_translated=True)
+            key = "shown-unconfirmed" if terms else "budget-missing"
+            text = conversation_text(key, language, amount=money_text(amount) if shopping_budget else "")
+            return respond(text, "conversation", is_translated=True)
 
     # "Show me more" used to fall through to the generic prompt, or re-list the
     # same first four. The scope is whatever was last listed; the page is
@@ -4925,20 +5607,23 @@ def answer_public_message(database, session_id, provided_token, payload):
                 next_state="browsing",
             )
 
-    category_request = find_category_request(message, products)
-    matching_products = find_matching_products(message, products)
+    category_request = None if referenced_product else corrected_category or find_category_request(catalogue_query, products)
+    matching_products = [referenced_product] if referenced_product else find_matching_products(catalogue_query, products)
+    if whatsapp_product_id:
+        category_request = None
+        matching_products = [whatsapp_product]
 
     # The classifier pulls the product out of a mixed sentence - "මට black bag
     # එකක් ඕන" yields "black bag" - which the catalogue matcher can then
     # resolve. Only the extracted words are trusted; the product itself is
     # always looked up in this seller's own catalogue.
-    if not matching_products and ai_intent.get("productQuery"):
+    if not matching_products and not corrected_category and ai_intent.get("productQuery"):
         matching_products = find_matching_products(
             ai_intent["productQuery"],
             products,
         )
 
-    if not category_request and ai_intent.get("categoryQuery"):
+    if not category_request and not referenced_product and ai_intent.get("categoryQuery"):
         category_request = find_category_request(
             ai_intent["categoryQuery"],
             products,
@@ -4947,7 +5632,11 @@ def answer_public_message(database, session_id, provided_token, payload):
     explicitly_selected_product = (
         matching_products[0] if len(matching_products) == 1 else None
     )
-    remembered_product_id = session.get("productId") or session.get(
+    # Resolve shared-chat product links only against this store's already-loaded catalogue.
+    linked_product_id = next((product["id"] for product in products
+        if session.get("sharedConversation") and payload.get("productCode")
+        and product.get("shortCode") == payload["productCode"]), None)
+    remembered_product_id = linked_product_id or session.get("productId") or session.get(
         "selectedProductId",
     )
     remembered_product = next(
@@ -5002,6 +5691,8 @@ def answer_public_message(database, session_id, provided_token, payload):
             (target_variant or {}).get("availableStock", 0),
             ai_intent.get("quantityMode", "total"),
         )
+        if line_quantity is None:
+            return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
         cart_summary = summarize_chat_cart(cart, products)
 
         if line_quantity == 0:
@@ -5009,15 +5700,9 @@ def answer_public_message(database, session_id, provided_token, payload):
                 f"Removed {target_line['productName']} from your order."
             )
         else:
-            capped_text = (
-                f" Only {line_quantity} left in stock, so that is what I have "
-                "put in your order."
-                if line_quantity < asked_quantity
-                else ""
-            )
             response_message = (
                 f"Your order now has {line_quantity} x "
-                f"{target_line['productName']}.{capped_text}"
+                f"{target_line['productName']}."
             )
 
         return respond(
@@ -5043,7 +5728,7 @@ def answer_public_message(database, session_id, provided_token, payload):
     # A category named in this message outranks a product remembered from an
     # earlier one: "send me smartwatch" after asking about a power bank must
     # not order the power bank.
-    named_category = find_category_request(message, products, require_cue=False)
+    named_category = None if referenced_product else named_scope
 
     if named_category and not explicitly_selected_product:
         selected_product = None
@@ -5061,25 +5746,72 @@ def answer_public_message(database, session_id, provided_token, payload):
         watches"), one for a bare category name. Both must apply the filter, so
         it lives here rather than being written twice and drifting apart.
         """
-        requested_features = feature_terms(message, category_name)
+        feature_message = catalogue_query
+        for name, pattern in noise_features.items():
+            feature_message = pattern.sub(name, feature_message)
+        # Keep an explicit price ceiling separate from the requested product specs.
+        if noise_features and shopping_budget:
+            budget = int(shopping_budget[1].replace(",", "")) * 100
+            matches = [item for item in matches if 0 < item.get("sellingPriceMinor", 0) <= budget]
+            feature_message = SHOPPING_BUDGET.sub("", feature_message)
+        requested_features = feature_terms(feature_message, category_name)
+
+        if noise_features:
+            additional_features = set(requested_features) - {name.casefold() for name in noise_features}
+            # Give AI the actual spec lines, even if they occur late in a long description.
+            confirmed = []
+            for item in matches:
+                lines = [product_description_lines(item, pattern) for pattern in noise_features.values()]
+                if all(product_spec_support(group, pattern) == {True}
+                       for group, pattern in zip(lines, noise_features.values())) and all(
+                    product_mentions_feature(item, term) for term in additional_features
+                ):
+                    grounded = dict.fromkeys(line for group in lines for line in group)
+                    description = item.get("description") or item.get("aiDescription") or ""
+                    confirmed.append({**item, "description": "\n".join([*grounded, description])})
+            if confirmed:
+                analysis = generate_catalogue_answer(
+                    message,
+                    confirmed,
+                    language,
+                    store_policies,
+                    conversation_history,
+                )
+                names = ", ".join(noise_features)
+                heading = conversation_text("feature-matches", language, feature=names)
+                if analysis and ANSWERED_MARKER in analysis and MISSING_FACT_MARKER not in analysis:
+                    heading = analysis.replace(ANSWERED_MARKER, "").strip() or heading
+                confirmed_ids = {item["id"] for item in confirmed}
+                return respond(
+                    heading, "show-category",
+                    response_products=[item for item in matches if item["id"] in confirmed_ids][:MAX_RESPONSE_PRODUCTS],
+                    is_translated=True,
+                )
+            names = ", ".join([*noise_features, *sorted(additional_features)])
+            missing = conversation_text("feature-unconfirmed", language, feature=names)
+            if is_whatsapp:
+                missing += f"\n\n{conversation_text('ask-seller', language)}"
+            return respond(missing, "conversation", is_translated=True, offer_seller=is_whatsapp)
 
         if not requested_features:
             return respond(
-                heading,
+                conversation_text("category-products", language, category=category_name)
+                if corrected_category else heading,
                 "show-category",
                 next_state="browsing",
                 response_products=matches,
+                is_translated=bool(corrected_category),
                 selected_product_id=(
                     None if not session.get("productId") else "unchanged"
                 ),
             )
 
-        # Read the seller's own text first. It cannot hallucinate, costs
-        # nothing, and works while the provider is rate limited.
+        # Keep simple literal filters available during provider outages.
         feature_matches = products_with_features(matches, requested_features)
         feature_text = " ".join(requested_features)
 
-        if feature_matches:
+        # A semantic query can include conditions that keyword matches miss.
+        if feature_matches and not search_terms:
             return respond(
                 f"Here is what we have in {category_name} with {feature_text}.",
                 "show-category",
@@ -5087,14 +5819,14 @@ def answer_public_message(database, session_id, provided_token, payload):
                 response_products=feature_matches,
             )
 
-        # Nothing matched by reading. The seller may have described the feature
+        # The seller may have described the feature
         # in words the matcher does not know, so the model gets a look before
         # the customer is told it does not exist.
         feature_answer = generate_catalogue_answer(
             message,
             matches,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
 
@@ -5113,17 +5845,11 @@ def answer_public_message(database, session_id, provided_token, payload):
                     is_translated=True,
                 )
 
-        # Said plainly, then alternatives - the customer came for something
-        # and an outright "no" with nothing beside it ends the conversation.
-        # The alternatives are labelled as alternatives, because listing them
-        # under the feature reads as though they have it.
-        alternatives = matches or products
+        # Label near matches as alternatives when the requested feature is unverified.
+        alternatives = feature_matches or matches or products
         return respond(
-            f"We do not have any {category_name} with {feature_text} - none of "
-            "their descriptions mentions it, and I will not guess on something "
-            "you are paying for. The closest we have are below. Tell me what "
-            "matters most to you and I will help you choose, or ask me and one "
-            "of our agents can check for you.",
+            f"I couldn’t verify that feature in the seller’s descriptions for {category_name}. "
+            "You can browse the alternatives below or ask me to check another detail.",
             "show-category",
             next_state="browsing",
             response_products=alternatives[:MAX_RESPONSE_PRODUCTS],
@@ -5146,11 +5872,22 @@ def answer_public_message(database, session_id, provided_token, payload):
 
     # A message naming one product is a question about that product, not a
     # filter over a group - "is the T800 waterproof" must keep its own answer.
+    # A category availability question can match a product's category word alone.
+    # Keep it a read-only search unless the customer actually names a model.
+    if noise_features and feature_scope:
+        model_query = catalogue_query
+        for pattern in noise_features.values():
+            model_query = pattern.sub(" ", model_query)
+        if not products_the_customer_named(model_query, feature_group):
+            return category_response(feature_scope, feature_group, "")
+        if explicitly_selected_product:
+            category_request = None
+
     if (
         feature_scope
         and len(feature_group) > 1
         and len(matching_products) != 1
-        and feature_terms(message, feature_scope)
+        and feature_terms(catalogue_query, feature_scope)
     ):
         return category_response(
             feature_scope,
@@ -5211,17 +5948,13 @@ def answer_public_message(database, session_id, provided_token, payload):
                     variant.get("availableStock", 0),
                     ai_intent.get("quantityMode", "total"),
                 )
+                if line_quantity is None:
+                    return respond("That quantity is unavailable. Please try a smaller quantity.", "edit-cart")
                 cart_summary = summarize_chat_cart(cart, products)
                 size_text = f" ({variant["size"]})" if variant.get("size") else ""
-                capped_text = (
-                    f" Only {line_quantity} left in stock, so that is what I "
-                    "have put in your order."
-                    if line_quantity < asked_quantity
-                    else ""
-                )
                 return respond(
                     f"Your order now has {line_quantity} x "
-                    f"{selected_product['name']}{size_text}.{capped_text} Would "
+                    f"{selected_product['name']}{size_text}. Would "
                     "you like anything else, or shall we take your delivery "
                     "details?",
                     "start-order",
@@ -5277,6 +6010,38 @@ def answer_public_message(database, session_id, provided_token, payload):
             next_state="collecting-name",
         )
 
+    if (price_objection or dissatisfied) and (not new_target or explicitly_selected_product):
+        targets = [selected_product] if selected_product and (not use_shown_scope or explicitly_selected_product) else shown_products
+        if targets:
+            category = shared_category_name(targets)
+            excluded = {item["id"] for item in targets}
+            alternatives = [
+                item for item in category_products(products, category)
+                if item["id"] not in excluded and (
+                    item.get("availableStock", 0) > 0
+                    or any(variant.get("availableStock", 0) > 0 for variant in item.get("variants", []))
+                )
+            ]
+            prices = [item["sellingPriceMinor"] for item in targets if item.get("sellingPriceMinor", 0) > 0]
+            cheaper = sorted(
+                (item for item in alternatives if prices and 0 < item.get("sellingPriceMinor", 0) < min(prices)),
+                key=lambda item: item["sellingPriceMinor"],
+            )
+            if cheaper:
+                first = cheaper[0]
+                return respond(
+                    conversation_text("cheaper-alternatives", language, product=first["name"],
+                                      amount=money_text(first["sellingPriceMinor"])),
+                    "suggest-alternatives", response_products=cheaper[:4], is_translated=True,
+                )
+            if alternatives and not price_objection:
+                return respond(
+                    conversation_text("other-options", language), "suggest-alternatives",
+                    response_products=alternatives[:4], is_translated=True,
+                )
+            return respond(conversation_text("budget" if price_objection else "shown-unconfirmed", language),
+                           "conversation", is_translated=True)
+
     if wants_alternatives and selected_product:
         alternatives = category_products(
             products,
@@ -5300,14 +6065,14 @@ def answer_public_message(database, session_id, provided_token, payload):
             response_products=alternatives,
         )
 
-    if category_request and wants_a_recommendation(message):
+    if category_request and (wants_a_recommendation(message) or ai_recommendation):
         # "Best smart watch" wants one picked and justified, not a listing.
         scoped = category_products(products, category_request)
         recommendation = generate_catalogue_answer(
             message,
             scoped or products,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
 
@@ -5346,7 +6111,7 @@ def answer_public_message(database, session_id, provided_token, payload):
                 response_products=brand_matches,
             )
 
-    if wants_catalog:
+    if wants_catalog and not search_terms:
         category_names = catalogue_categories(products)
 
         # Dumping the whole catalogue makes the customer do the filtering, and
@@ -5366,15 +6131,15 @@ def answer_public_message(database, session_id, provided_token, payload):
 
         return respond(
             "Here is everything we have. Choose a product to see its image, "
-            "description, price, available sizes and stock.",
+            "description, price and available sizes.",
             "show-catalog",
             next_state="browsing",
             response_products=products,
             selected_product_id=None if not session.get("productId") else "unchanged",
         )
 
-    if selected_product:
-        if "review" in lowered_message:
+    if selected_product and not wants_catalog and not (is_whatsapp and intent_is("policy_question")):
+        if "review" in lowered_message or is_whatsapp and intent_is("reviews"):
             reviews = list_public_product_reviews(
                 database,
                 session["businessId"],
@@ -5415,12 +6180,6 @@ def answer_public_message(database, session_id, provided_token, payload):
                 selected_product_id=selected_product["id"],
             )
 
-        deterministic_description = (
-            selected_product.get("aiDescription")
-            or selected_product.get("description")
-            or "The seller has not added a detailed description yet."
-        )
-
         # Naming the product in this message - "lenovo gm2 pro" - is a request
         # to see it, so it earns the full card. Only a follow-up about a
         # product already on screen returns a bare answer.
@@ -5443,103 +6202,121 @@ def answer_public_message(database, session_id, provided_token, payload):
             )
         )
 
-        product_reviews = []
-        product_review_summary = None
-        answer_in_customer_language = False
+        feature_question = (
+            referenced_product
+            or noise_features and not message_is_only_a_product_name(message, selected_product)
+            or intent_is("product_question") and not message_is_only_a_product_name(
+                message, explicitly_selected_product,
+            )
+            or re.search(r"\b(?:how long|does it|is it|battery life|kohomada|eppadi)\b", lowered_message)
+            or (re.match(r"(?:is|does|has|what)\b", lowered_message) or "?" in message)
+            and re.search(r"\b(?:available|stock|price|warranty|capacity|battery|colour|color|anc)\b", lowered_message)
+        )
+        if is_product_overview_request and not feature_question:
+            return product_overview(selected_product)
 
-        if is_product_overview_request:
-            product_reviews = list_public_product_reviews(
+        # Follow-up questions get a focused answer instead of repeating the product card.
+        generated_answer = generate_product_answer(
+            message,
+            selected_product,
+            language,
+            related_products(products, selected_product, limit=6),
+            conversation_history,
+        )
+        reply_language = shopping_reply_language(language, message)
+        # The model answers in the customer's language, so an English
+        # phrase list can no longer tell whether it knew the answer. It
+        # ends the reply with a status marker instead, in any language.
+        answer_is_uncertain = (
+            not generated_answer or MISSING_FACT_MARKER in generated_answer
+            or (is_whatsapp or noise_features) and ANSWERED_MARKER not in generated_answer
+        )
+
+        if generated_answer:
+            for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
+                generated_answer = generated_answer.replace(marker, "")
+            generated_answer = generated_answer.strip()
+        answer_is_uncertain = answer_is_uncertain or not generated_answer
+        response_message = generated_answer
+        noise_facts = {
+            name: product_description_lines(selected_product, pattern) for name, pattern in noise_features.items()
+        }
+        if noise_facts and any(
+            product_spec_support(facts, noise_features[name]) != {True} for name, facts in noise_facts.items()
+        ):
+            # A model cannot turn an ENC listing or a generic noise claim into confirmed ANC.
+            answer_is_uncertain = True
+            generated_answer = ""
+        keywords = set(feature_terms(message, selected_product.get("name")))
+        battery_question = keywords & {"battery", "capacity", "mah", "playback", "runtime", "playtime"}
+        if answer_is_uncertain:
+            # Quote matching seller facts when AI is unavailable, without estimating missing runtime.
+            terms = {term for key in keywords & FEATURE_SYNONYMS.keys() for term in FEATURE_SYNONYMS[key]}
+            if noise_facts:
+                facts = list(dict.fromkeys(line for values in noise_facts.values() for line in values))
+                answer_is_uncertain = bool(generated_answer) or any(
+                    len(product_spec_support(values, noise_features[name])) != 1 for name, values in noise_facts.items()
+                )
+            elif battery_question:
+                runtime = product_description_lines(selected_product, BATTERY_RUNTIME)
+                runtime = [line for line in runtime if re.search(r"\d+(?:\.\d+)?\s*(?:h(?:rs?)?\b|hours?\b)", line, re.I)]
+                capacity = product_description_lines(selected_product, BATTERY_CAPACITY)
+                facts = list(dict.fromkeys([*runtime, *capacity]))
+                asks_runtime = bool(re.search(r"\b(?:life|runtime|playback|playtime|hours?|lasts?|how long)\b", lowered_message))
+                answer_is_uncertain = bool(generated_answer) or not (runtime if asks_runtime else facts)
+            else:
+                # Find seller passages for features outside the built-in spec list.
+                query_terms = evidence_words(" ".join([*keywords, *terms, search_terms]))
+                facts = list(dict.fromkeys(
+                    passage for field in ("description", "aiDescription")
+                    if (passage := description_excerpt(selected_product.get(field), query_terms, 360, relevant_only=True))
+                ))
+            if not generated_answer:
+                label = "seller-specs" if facts else "unknown"
+                response_message = "\n".join([
+                    conversation_text(label, reply_language), *(f"• {fact}" for fact in facts[:4]),
+                ])
+                if facts and answer_is_uncertain:
+                    response_message += f"\n\n{conversation_text('unknown', reply_language)}"
+            elif battery_question and facts and not re.search(r"\d", generated_answer):
+                facts_text = "\n".join(f"• {fact}" for fact in facts[:4])
+                response_message += f"\n\n{conversation_text('seller-specs', reply_language)}\n{facts_text}"
+            variants = selected_product.get("variants") or []
+            if re.fullmatch(r"(?:(?:is )?(?:it|this) )?(?:in stock|available|stock)(?: now)?", lowered_message.rstrip("?!. ")):
+                key = "in-stock" if any(item.get("availableStock", 0) > 0 for item in variants) else "out-of-stock"
+                response_message = conversation_text(key, reply_language, product=selected_product["name"])
+                answer_is_uncertain = False
+            if re.fullmatch(r"(?:price|how much(?: is (?:it|this))?|price eka kiyada)", lowered_message.rstrip("?!. ")):
+                prices = {item["sellingPriceMinor"] for item in variants if item.get("sellingPriceMinor", 0) > 0}
+                price = min(prices, default=selected_product.get("sellingPriceMinor", 0))
+                if price > 0:
+                    response_message = conversation_text("price-from" if len(prices) > 1 else "price", reply_language,
+                                                         product=selected_product["name"], amount=money_text(price))
+                    answer_is_uncertain = False
+            if re.fullmatch(r"(?:warranty|what(?:'s| is) the warranty|warranty eka kohomada)", lowered_message.rstrip("?!. ")):
+                months = selected_product.get("warrantyPeriodMonths")
+                if months and months > 0:
+                    response_message = conversation_text("warranty", reply_language, months=months)
+                    answer_is_uncertain = False
+        if is_whatsapp and answer_is_uncertain:
+            response_message += f"\n\n{conversation_text('ask-seller', reply_language)}"
+        elif answer_is_uncertain:
+            notify_seller_attention(
                 database,
+                session_snapshot.reference,
                 session["businessId"],
-                selected_product["id"],
-            )
-            product_rating = round(
-                sum(review["rating"] for review in product_reviews)
-                / len(product_reviews),
-                1,
-            ) if product_reviews else 0
-            product_review_summary = {
-                "averageRating": product_rating,
-                "reviewCount": len(product_reviews),
-            }
-            available_sizes = [
-                variant.get("size")
-                for variant in selected_product.get("variants", [])
-                if variant.get("size")
-            ]
-            size_text = (
-                f" Available sizes: {', '.join(available_sizes)}."
-                if available_sizes
-                else ""
-            )
-            # The card below carries the name, price, warranty, stock and
-            # description in a readable layout. Repeating them here printed
-            # everything twice and pushed the card off a phone screen.
-            response_message = (
-                f"Here are the details for {selected_product['name']}."
-                f"{size_text} Ask about a feature, compare similar products, or "
-                "choose Order this product when you are ready."
-            )
-        else:
-            generated_answer = generate_product_answer(
                 message,
-                selected_product,
-                language,
-                related_products(products, selected_product, limit=6),
-                conversation_history,
             )
-            # The model answers in the customer's language, so an English
-            # phrase list can no longer tell whether it knew the answer. It
-            # ends the reply with a status marker instead, in any language.
-            answer_is_uncertain = not generated_answer or MISSING_FACT_MARKER in (
-                generated_answer
-            )
-
-            if generated_answer:
-                for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
-                    generated_answer = generated_answer.replace(marker, "")
-                generated_answer = generated_answer.strip()
-
-            answer_in_customer_language = bool(generated_answer)
-            response_message = generated_answer or (
-                f"Based on the seller's information: {deterministic_description} "
-                "If that does not answer the specific feature you asked about, the "
-                "seller has not provided that detail yet."
-            )
-            if answer_is_uncertain:
-                handoff = seller_contact_message(catalog["business"])
-                response_message = (
-                    f"{response_message} "
-                    f"{translate_chat_message(handoff, language)}"
-                    if answer_in_customer_language
-                    else f"{response_message} {handoff}"
-                )
-
-                notify_seller_attention(
-                    database,
-                    session_snapshot.reference,
-                    session["businessId"],
-                    message,
-                )
+            response_message += f" {conversation_text('check-detail', reply_language)}"
 
         return respond(
             response_message,
-            # A full overview earns the product card - gallery, reviews and
-            # the similar-products strip. A follow-up question ("does it have
-            # ANC?") wants the answer and nothing else; repeating the whole
-            # card under every reply buries it. "Show similar" is one chip away.
-            "show-product" if is_product_overview_request else "product-answer",
+            "product-answer",
             next_state="browsing",
             product=selected_product,
-            response_reviews=(product_reviews[:4] if is_product_overview_request else []),
-            review_summary=product_review_summary,
-            response_products=(
-                related_products(products, selected_product)
-                if is_product_overview_request
-                else []
-            ),
             selected_product_id=selected_product["id"],
-            is_translated=answer_in_customer_language,
+            is_translated=True,
+            offer_seller=is_whatsapp and answer_is_uncertain,
         )
 
     # The message named several products equally well. Asking which one is a
@@ -5605,7 +6382,7 @@ def answer_public_message(database, session_id, provided_token, payload):
             message,
             budget_scope or products,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
 
@@ -5631,46 +6408,56 @@ def answer_public_message(database, session_id, provided_token, payload):
                 f"Here is what we have in {named_category}.",
             )
 
-    if not is_simple_greeting and intent_is(
-        "product_question",
-        "policy_question",
-        "unknown",
+    if not is_simple_greeting and (
+        whatsapp_shopping
+        or (wants_catalog and search_terms)
+        or intent_is("product_question", "policy_question", "unknown")
     ):
         # Scope to what they were just shown when the question names nothing.
-        recent_category = None if named_category else session.get("lastCategoryShown")
+        recent_category = None if named_category or wants_catalog else session.get("lastCategoryShown")
         scoped_products = (
             category_products(products, recent_category) if recent_category else []
         )
 
-        if refers_to_shown_products(message):
-            on_screen = products_by_ids(products, session.get("lastShownProductIds"))
-            if on_screen:
-                scoped_products = on_screen
+        if use_shown_scope and shown_products:
+            scoped_products = shown_products
         catalogue_answer = generate_catalogue_answer(
             message,
             scoped_products or products,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
 
+        if catalogue_answer and MISSING_FACT_MARKER in catalogue_answer:
+            answer = catalogue_answer.replace(MISSING_FACT_MARKER, "").replace(ANSWERED_MARKER, "").strip()
+            reply_language = shopping_reply_language(language, message)
+            if not is_whatsapp:
+                notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
+            followup = "ask-seller" if is_whatsapp else "check-detail"
+            return respond(
+                f"{answer or conversation_text('unknown', reply_language)}\n\n{conversation_text(followup, reply_language)}",
+                "conversation", is_translated=True, offer_seller=is_whatsapp,
+            )
         if catalogue_answer and MISSING_FACT_MARKER not in catalogue_answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 catalogue_answer = catalogue_answer.replace(marker, "")
 
-            named = products_named_in(catalogue_answer, products)
+            named = products_named_in(catalogue_answer, scoped_products or products)
             return respond(
                 catalogue_answer.strip(),
                 "show-catalog",
                 next_state="browsing",
-                response_products=(named or scoped_products or products)[:MAX_RESPONSE_PRODUCTS],
+                response_products=(
+                    named if is_whatsapp or search_terms else named or scoped_products or products
+                )[:MAX_RESPONSE_PRODUCTS],
                 selected_product_id=(
                     named[0]["id"] if len(named) == 1 else "unchanged"
                 ),
                 is_translated=True,
             )
 
-    if not is_simple_greeting:
+    if not is_simple_greeting and not is_whatsapp:
         notify_seller_attention(
             database,
             session_snapshot.reference,
@@ -5709,6 +6496,12 @@ def answer_public_message(database, session_id, provided_token, payload):
             ],
         )
 
+    if is_whatsapp and not is_simple_greeting:
+        return respond(
+            f"{conversation_text('unknown', language)}\n\n{conversation_text('ask-seller', language)}",
+            "conversation", is_translated=True, offer_seller=True,
+        )
+
     # Nothing matched. Offering the categories is a smaller ask than scrolling
     # a whole catalogue to work out what the shop even sells.
     if len(products) > BROWSABLE_CATALOGUE_SIZE and fallback_categories:
@@ -5722,14 +6515,58 @@ def answer_public_message(database, session_id, provided_token, payload):
         )
 
     return respond(
-        "Please choose a product or category. I can show product photos and "
-        "descriptions, answer feature questions, suggest alternatives and take "
-        "a complete order. "
-        + seller_contact_message(catalog["business"]),
+        "Hi! What are you looking for today?" if is_simple_greeting
+        else "What are you looking for? Send me a product name or pick one below.",
         "show-catalog",
         next_state="browsing",
         response_products=products,
     )
+
+
+def submit_chat_payment(database, reference, session, data_url, payment):
+    # A payment form must match the order attached to the authorized session.
+    order_id = session.get("orderId")
+    if (not isinstance(payment, dict) or not order_id or payment.get("orderId") != order_id
+            or session.get("state") != "completed"):
+        raise ApiError("payment_order_changed", "This order is no longer active in the chat.", 409)
+    if not data_url:
+        raise ApiError("validation_error", "An image is required.", 422)
+    report_id = payment.get("submissionId")
+    if not isinstance(report_id, str) or not re.fullmatch(r"[0-9a-f]{32}", report_id):
+        raise ApiError("validation_error", "Invalid receipt submission ID.", 422)
+    try:
+        amount_minor = parse_chat_transfer_amount(payment.get("amount"))
+    except ValueError as error:
+        raise ApiError("validation_error", str(error), 422) from error
+
+    report_reference = chat_payment_report_reference(reference, report_id)
+    report = report_reference.get().to_dict()
+    if not report:
+        # Keep receipt uploads private and use the same verification queue as chat receipts.
+        if (session.get("paymentReceiptDraft") or {}).get("orderId") == order_id:
+            raise ApiError("receipt_amount_pending", "Enter the amount for the previous receipt or type 'skip' first.", 409)
+        order = database.collection("businesses").document(session["businessId"]).collection("orders").document(order_id)
+        if not can_report_chat_transfer(order.get().to_dict() or {}):
+            raise ApiError("payment_order_changed", "This order is no longer accepting bank transfer receipts.", 409)
+        asset = upload_chat_data_url(data_url, session["businessId"], reference.id, review_photo=False)
+        report = stage_chat_receipt(
+            database, reference, session["businessId"], order_id, asset,
+            report_reference=report_reference, amount_minor=amount_minor,
+        )
+    if not report or report["orderId"] != order_id:
+        raise ApiError("payment_order_changed", "This order is no longer accepting bank transfer receipts.", 409)
+
+    attachment = {"privateAttachment": report["receipt"]}
+    caption = translate_chat_message("Sent a bank transfer receipt.", session.get("language", "en"))
+    if not report.get("publishedToChat"):
+        # Retrying after a chat-write failure reuses the stored receipt and amount.
+        save_chat_message(
+            reference, "customer", caption,
+            {**attachment, "kind": "image", "paymentReport": chat_payment_report_summary(report_id, report)},
+        )
+        report_reference.update({"publishedToChat": True})
+        notify_seller_attention(database, reference, session["businessId"], caption)
+    return {**attachment, "caption": caption}
 
 
 def attach_public_chat_image(database, session_id, provided_token, payload):
@@ -5749,32 +6586,40 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
     if not data_url:
         raise ApiError("validation_error", "An image is required.", 422)
 
+    if "payment" in payload:
+        return submit_chat_payment(database, session_snapshot.reference, session, data_url, payload["payment"])
+
     try:
         caption = optional_text(payload.get("caption"), 300)
     except ValueError as error:
         raise ApiError("validation_error", str(error), 422) from error
 
+    # Only an active review draft is allowed to create a public chat image.
+    review_photo = session.get("state") == "collecting-review-photo"
+    order_id = session.get("orderId") if session.get("state") == "completed" else None
+    if order_id and (session.get("paymentReceiptDraft") or {}).get("orderId") == order_id:
+        raise ApiError("receipt_amount_pending", "Enter the amount for the previous receipt or type 'skip' first.", 409)
     uploaded = upload_chat_data_url(
         data_url,
         session["businessId"],
         session_id,
-        {
-            "cloud_name": current_app.config.get("CLOUDINARY_CLOUD_NAME"),
-            "api_key": current_app.config.get("CLOUDINARY_API_KEY"),
-            "api_secret": current_app.config.get("CLOUDINARY_API_SECRET"),
-        },
+        review_photo=review_photo,
     )
+    attachment = {"imageUrl": uploaded["url"]} if review_photo else {"privateAttachment": uploaded}
+    draft = stage_chat_receipt(
+        database, session_snapshot.reference, session["businessId"], order_id, uploaded,
+    ) if order_id and not review_photo else None
     save_chat_message(
         session_snapshot.reference,
         "customer",
         caption or "Sent an image.",
-        {"imageUrl": uploaded["url"], "kind": "image"},
+        {**attachment, "kind": "image"},
     )
 
     # A photo sent while reviewing belongs to the review, not to the seller's
     # attention queue - nothing needs acting on, and the review is submitted
     # when the customer says they are done.
-    if session.get("state") == "collecting-review-photo":
+    if review_photo:
         review_draft = dict(session.get("reviewDraft") or {})
         review_draft["media"] = (review_draft.get("media") or [])[
             : MAX_REVIEW_PHOTOS - 1
@@ -5801,14 +6646,22 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
         session["businessId"],
         caption or "Customer sent an image",
     )
+    if draft:
+        prompt = translate_chat_message(
+            f"How much did you transfer for order {draft['orderNumber']}? Enter the amount in LKR, "
+            "for example 2,500.00, or type 'skip'.",
+            session.get("language", "en"),
+        )
+        save_chat_message(session_snapshot.reference, "assistant", prompt)
+        return {**attachment, "message": prompt}
     return {
-        "imageUrl": uploaded["url"],
+        **attachment,
         "message": "Thank you. I have sent the image to the seller, and they "
                    "will confirm it shortly.",
     }
 
 
-def create_public_chat_order(database, session_id, provided_token, payload):
+def create_public_chat_order(database, session_id, provided_token, payload, *, confirmed_amounts=None):
     session_snapshot, session = authorize_public_chat_session(
         database,
         session_id,
@@ -5819,15 +6672,10 @@ def create_public_chat_order(database, session_id, provided_token, payload):
     if not isinstance(customer_payload, dict):
         raise ApiError("validation_error", "Customer details are required.", 422)
 
-    existing_customers = list_customers(
-        database,
-        session["businessId"],
-        phone=customer_payload.get("phoneNumber"),
-    )
+    # Contact details must come from this checkout or the session owner's Firebase identity.
     email_val = str(
         customer_payload.get("email")
         or payload.get("customerEmail")
-        or session.get("customerEmail")
         or ""
     ).strip()
 
@@ -5838,14 +6686,13 @@ def create_public_chat_order(database, session_id, provided_token, payload):
         except Exception:
             pass
 
+    # Validate required details before matching a phone; a missing phone must never list all customers.
+    customer_contact = validate_customer({**customer_payload, "email": email_val})
+    existing_customers = list_customers(
+        database, session["businessId"], phone=customer_contact["normalizedPhone"],
+    )
     if existing_customers:
         customer = existing_customers[0]
-        if email_val and not customer.get("email"):
-            try:
-                database.collection("businesses").document(session["businessId"]).collection("customers").document(customer["id"]).update({"email": email_val})
-                customer["email"] = email_val
-            except Exception:
-                pass
     else:
         cust_create_payload = dict(customer_payload)
         if email_val:
@@ -5853,6 +6700,7 @@ def create_public_chat_order(database, session_id, provided_token, payload):
         customer = create_customer(database, session["businessId"], cust_create_payload)
     try:
         delivery_note = optional_text(payload.get("deliveryNote"), 500)
+        payment_method = optional_text(payload.get("paymentMethod"), 40) or "cod"
     except ValueError as error:
         raise ApiError("validation_error", str(error), 422) from error
 
@@ -5902,16 +6750,16 @@ def create_public_chat_order(database, session_id, provided_token, payload):
         # is deliberately left at zero: nothing has actually been received yet,
         # and marking money as paid before it arrives is a far worse error than
         # a seller having to confirm it.
-        "paymentMethod": payload.get("paymentMethod") or "cod",
-        # A transfer the customer has promised but not sent. Recorded as an
-        # intention so the seller knows to expect it, never as money received.
-        "paymentPending": payload.get("paymentPending") is True,
+        "paymentMethod": payment_method,
+        # Guest transfer choices are always pending, regardless of the client's paid claim.
+        "paymentPending": payment_method in {"paid", "deposit"}
+        or payload.get("paymentPending") is True,
         "source": "chatbot",
         "discountAmount": 0,
         "privateNote": private_note,
         "customerNote": delivery_note,
         "customerUid": session.get("customerUid", ""),
-        "customerEmail": email_val or customer.get("email", ""),
+        "customerEmail": customer_contact["email"],
     }
 
     if session.get("productId"):
@@ -5934,20 +6782,27 @@ def create_public_chat_order(database, session_id, provided_token, payload):
                     403,
                 )
 
-    order = create_order(
-        database,
-        session["businessId"],
-        f"public-chat:{session_id}",
-        order_payload,
-    )
+    try:
+        order = create_order(
+            database,
+            session["businessId"],
+            f"public-chat:{session_id}",
+            order_payload,
+            # This validated server argument cannot be selected through the order request body.
+            customer_contact=customer_contact,
+            confirmed_amounts=confirmed_amounts,
+        )
+    except ApiError as error:
+        if error.code == "insufficient_stock":
+            raise ApiError(error.code, "The requested quantity is unavailable. Try a smaller quantity.", 409) from error
+        raise
     customer_summary = {
         "customerId": customer["id"],
-        "name": customer_payload.get("name") or customer.get("name") or "Customer",
-        "phoneNumber": customer_payload.get("phoneNumber") or customer.get("normalizedPhone", ""),
-        "secondaryPhoneNumber": customer_payload.get("secondaryPhoneNumber", "")
-        or customer.get("normalizedSecondaryPhone", ""),
-        "email": email_val or customer_payload.get("email", "") or customer.get("email", ""),
-        "address": customer_payload.get("address") or customer.get("defaultAddress") or {},
+        "name": customer_contact["name"],
+        "phoneNumber": customer_contact["normalizedPhone"],
+        "secondaryPhoneNumber": customer_contact["normalizedSecondaryPhone"],
+        "email": customer_contact["email"],
+        "address": customer_contact["address"],
     }
     session_update_dict = {
         "status": "completed",
@@ -5984,29 +6839,26 @@ def create_public_chat_order(database, session_id, provided_token, payload):
         # Also written into the conversation. The confirmation page is closed
         # once; the chat is where the customer goes back to find the account
         # number when they are actually at their banking app.
-        details = bank_details_message(
-            bank_details,
-            catalog_business_name(database, session["businessId"]),
-        )
-
-        if details:
+        if bank_details.get("accountNumber"):
+            details = bank_details_message(bank_details, confirmed=True)
             balance_line = (
-                f" Please transfer LKR {order.get('totalAmountMinor', 0) / 100:,.2f} "
-                f"for order {order.get('orderNumber', '')}, then send me a photo "
-                "of the receipt here."
+                f"Please transfer LKR {order.get('totalAmountMinor', 0) / 100:,.2f} "
+                f"for order {order.get('orderNumber', '')}."
                 if order_payload.get("paymentMethod") != "deposit"
-                else f" Please transfer the part you agreed for order "
-                f"{order.get('orderNumber', '')}, then send me a photo of the "
-                "receipt here. The courier collects the balance on delivery."
+                else f"Please transfer the agreed amount for order {order.get('orderNumber', '')}. "
+                "The courier collects the balance on delivery."
             )
+            message = translate_chat_message(
+                f"{balance_line}\n\n{details}\n\n"
+                "After paying, upload a photo of your receipt and enter the amount you transferred. "
+                "The seller will verify the payment.",
+                session.get("language", "en"),
+            )
+            payment_request = {"orderId": order["id"], "orderNumber": order.get("orderNumber", "")}
+            confirmation["paymentRequest"] = {**payment_request, "message": message}
             save_chat_message(
-                session_snapshot.reference,
-                "assistant",
-                translate_chat_message(
-                    details + balance_line,
-                    session.get("language", "en"),
-                ),
-                {"action": "show-bank-details", "orderId": order["id"]},
+                session_snapshot.reference, "assistant", message,
+                {"action": "show-bank-details", "orderId": order["id"], "paymentRequest": payment_request},
             )
 
     return confirmation

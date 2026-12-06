@@ -1,4 +1,5 @@
 from io import BytesIO
+from google.api_core.exceptions import FailedPrecondition
 import logging
 import time
 
@@ -11,6 +12,7 @@ from openpyxl.styles import Font, PatternFill
 from app.core.errors import ApiError
 from app.core.firebase import get_rtdb_reference
 from app.core.serialization import serialize_snapshot
+from app.core.spreadsheet import append_export_row, write_export_cell
 from app.services.order_service import get_order, list_orders
 from app.services.courier_service import get_courier_export_template
 from app.services.email_service import send_notification_email
@@ -18,7 +20,11 @@ from app.services.fraud_service import (
     global_fraud_reference,
     global_registry_increment,
 )
+from app.services.cache_revision_service import mark_cache_changed
 from app.services.text import optional_text, required_text
+from app.services.notification_permissions import (
+    NOTIFICATION_SCOPES, can_read_notification, notification_permissions, notification_scope,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -150,6 +156,9 @@ def create_fraud_report(database, business_id, order_id, uid, payload):
                 },
             )
 
+            # Publish customer risk changes with the order fraud report.
+            mark_cache_changed(database, business_id, "customers", current_transaction)
+
         current_transaction.set(
             notification_reference,
             {
@@ -162,6 +171,8 @@ def create_fraud_report(database, business_id, order_id, uid, payload):
                 "createdAt": timestamp,
             },
         )
+
+        mark_cache_changed(database, business_id, "orders", current_transaction)
 
     create_in_transaction(transaction)
     dispatch_notification(
@@ -252,6 +263,8 @@ def record_courier_issue(database, business_id, order_id, uid, payload):
             },
         )
 
+        mark_cache_changed(database, business_id, "orders", current_transaction)
+
     create_in_transaction(transaction)
     return serialize_snapshot(issue_reference.get())
 
@@ -319,6 +332,8 @@ def generate_waybill(database, business_id, order_id, uid):
                 courier_reference,
                 {"nextWaybillSequence": sequence + 1, "updatedAt": timestamp},
             )
+
+        mark_cache_changed(database, business_id, "orders", current_transaction)
 
     generate_in_transaction(transaction)
     return get_order(database, business_id, order_id)
@@ -401,10 +416,7 @@ def build_orders_from_template(orders, template_bytes):
     for index, order in enumerate(orders):
         values = order_export_values(order)
         for field, column_number in columns.items():
-            sheet.cell(
-                row=first_data_row + index,
-                column=column_number,
-            ).value = values[field]
+            write_export_cell(sheet.cell(row=first_data_row + index, column=column_number), values[field])
 
     stream = BytesIO()
     workbook.save(stream)
@@ -452,7 +464,8 @@ def build_orders_workbook(orders, template_bytes=None):
         total_minor = order.get("totalAmountMinor", 0) or 0
         delivery_minor = order.get("deliveryFeeMinor", 0) or 0
         paid_minor = order.get("paidAmountMinor", 0) or 0
-        sheet.append(
+        append_export_row(
+            sheet,
             [
                 order.get("waybillNumber", ""),
                 order.get("orderNumber") or order.get("id", ""),
@@ -572,6 +585,7 @@ def sync_ai_failure_notification(database, business_id, status):
         # Recovered. Leaving a stale warning up is how a notification becomes
         # something people learn to ignore.
         reference.delete()
+        remove_rtdb_business_notification(business_id, AI_STATUS_NOTIFICATION_ID)
         return
 
     title, message = AI_FAILURE_NOTIFICATIONS.get(
@@ -604,7 +618,7 @@ def sync_ai_failure_notification(database, business_id, status):
 
 def push_rtdb_business_notification(business_id, notification_id, notification_data):
     """Write an active notification to RTDB for real-time delivery with 0 Firestore reads."""
-    rtdb_ref = get_rtdb_reference(f"businesses/{business_id}/notifications")
+    rtdb_ref = get_rtdb_reference(f"businesses/{business_id}/notificationFeeds")
     if rtdb_ref is None:
         return
     try:
@@ -619,19 +633,22 @@ def push_rtdb_business_notification(business_id, notification_id, notification_d
             "chatSessionId": str(notification_data.get("chatSessionId") or "").strip(),
             "orderId": str(notification_data.get("orderId") or "").strip(),
         }
-        rtdb_ref.child(notification_id).set(data)
+        # Move a reused ID atomically so a changed type cannot remain in a less restricted feed.
+        updates = {f"{scope}/{notification_id}": None for scope in NOTIFICATION_SCOPES}
+        updates[f"{notification_scope(data)}/{notification_id}"] = data
+        rtdb_ref.update(updates)
     except Exception as err:
         LOGGER.warning("Could not push notification to RTDB for business %s: %s", business_id, err)
 
 
 def remove_rtdb_business_notification(business_id, notification_id):
-    """Remove a notification from RTDB when dismissed or recovered."""
-    rtdb_ref = get_rtdb_reference(f"businesses/{business_id}/notifications/{notification_id}")
-    if rtdb_ref is not None:
+    """Remove a recovered alert from every scoped realtime feed."""
+    reference = get_rtdb_reference(f"businesses/{business_id}/notificationFeeds")
+    if reference is not None:
         try:
-            rtdb_ref.delete()
+            reference.update({f"{scope}/{notification_id}": None for scope in NOTIFICATION_SCOPES})
         except Exception:
-            pass
+            LOGGER.warning("Could not remove a realtime notification.")
 
 
 def get_business_owner_email(database, business_id):
@@ -708,7 +725,10 @@ def dispatch_notification(database, business_id, notification_id, notification_d
             LOGGER.warning("Failed to dispatch email for notification %s: %s", notification_id, err)
 
 
-def list_notifications(database, business_id, unread_only=False):
+def list_notifications(database, business_id, membership, unread_only=False):
+    # Memberships with no notification rights must not load private records at all.
+    if not any(notification_permissions(membership).values()):
+        return []
     snapshots = (
         database.collection("businesses")
         .document(business_id)
@@ -717,7 +737,12 @@ def list_notifications(database, business_id, unread_only=False):
         .limit(50)
         .stream()
     )
-    notifications = [serialize_snapshot(snapshot) for snapshot in snapshots]
+    # Label only authorized records so the browser can clear revoked categories from its cache.
+    notifications = []
+    for snapshot in snapshots:
+        notification = serialize_snapshot(snapshot)
+        if can_read_notification(membership, notification):
+            notifications.append({**notification, "scope": notification_scope(notification)})
 
     if unread_only:
         notifications = [item for item in notifications if not item.get("isRead")]
@@ -725,7 +750,7 @@ def list_notifications(database, business_id, unread_only=False):
     return notifications
 
 
-def mark_notification_read(database, business_id, notification_id):
+def mark_notification_read(database, business_id, notification_id, membership):
     reference = (
         database.collection("businesses")
         .document(business_id)
@@ -733,18 +758,31 @@ def mark_notification_read(database, business_id, notification_id):
         .document(notification_id)
     )
 
-    if not reference.get().exists:
+    snapshot = reference.get()
+    if not snapshot.exists or not can_read_notification(membership, snapshot.to_dict()):
         raise ApiError("notification_not_found", "Notification not found.", 404)
 
-    reference.update({"isRead": True, "readAt": firestore.SERVER_TIMESTAMP})
+    # A concurrent type change must not let a stale permission check mark a private alert as read.
+    try:
+        reference.update(
+            {"isRead": True, "readAt": firestore.SERVER_TIMESTAMP},
+            option=database.write_option(last_update_time=snapshot.update_time),
+        )
+    except FailedPrecondition:
+        raise ApiError("notification_changed", "Notification changed. Please retry.", 409) from None
 
-    # Sync read status to RTDB so connected browsers update immediately without polling
-    rtdb_ref = get_rtdb_reference(f"businesses/{business_id}/notifications/{notification_id}")
+    latest = reference.get()
+    if not latest.exists or not can_read_notification(membership, latest.to_dict()):
+        raise ApiError("notification_not_found", "Notification not found.", 404)
+    notification = serialize_snapshot(latest)
+
+    # Keep existing read-state synchronization inside the same permission-protected feed.
+    scope = notification_scope(notification)
+    rtdb_ref = get_rtdb_reference(f"businesses/{business_id}/notificationFeeds/{scope}/{notification_id}")
     if rtdb_ref is not None:
         try:
             rtdb_ref.update({"isRead": True, "readAt": int(time.time() * 1000)})
         except Exception:
-            pass
+            LOGGER.warning("Could not synchronize notification read status.")
 
-    return serialize_snapshot(reference.get())
-
+    return {**notification, "scope": scope}

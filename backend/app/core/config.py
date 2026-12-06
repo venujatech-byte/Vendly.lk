@@ -49,6 +49,7 @@ class Settings:
     groq_transcription_url: str
     groq_transcription_timeout_seconds: float
     rate_limit_storage_uri: str
+    guest_chat_ip_limit_enabled: bool
     payhere_sandbox: bool
     payhere_merchant_id: str | None
     payhere_merchant_secret: str | None
@@ -61,6 +62,9 @@ class Settings:
     platform_admin_emails: list[str]
     aws_region: str | None
     aws_instance_id: str | None
+    whatsapp_pilot: dict
+    whatsapp_credential_key: str
+    whatsapp_shopping_ai_enabled: bool
 
     @classmethod
     def from_environment(cls):
@@ -73,6 +77,13 @@ class Settings:
         ]
 
         return cls(
+            whatsapp_credential_key=os.getenv("WHATSAPP_CREDENTIAL_KEY", "").strip(),
+            whatsapp_shopping_ai_enabled=parse_boolean(os.getenv("WHATSAPP_SHOPPING_AI_ENABLED")),
+            # Leave the pilot inactive until all values are supplied in the backend environment.
+            whatsapp_pilot={
+                key: os.getenv(f"WHATSAPP_{key}", "").strip()
+                for key in ("STORE_CODE", "PHONE_NUMBER_ID", "APP_SECRET", "VERIFY_TOKEN", "ACCESS_TOKEN", "GRAPH_VERSION")
+            },
             debug=parse_boolean(os.getenv("FLASK_DEBUG"), default=False),
             frontend_origins=origins,
             firebase_project_id=os.getenv("FIREBASE_PROJECT_ID") or None,
@@ -120,6 +131,7 @@ class Settings:
                 os.getenv("RATE_LIMIT_STORAGE_URI", "memory://").strip()
                 or "memory://"
             ),
+            guest_chat_ip_limit_enabled=parse_boolean(os.getenv("GUEST_CHAT_IP_LIMIT_ENABLED")),
             payhere_sandbox=parse_boolean(
                 os.getenv("PAYHERE_SANDBOX"),
                 default=True,

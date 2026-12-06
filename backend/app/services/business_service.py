@@ -4,10 +4,13 @@ import re
 
 from firebase_admin import firestore
 from google.cloud import firestore as google_firestore
+from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.core.errors import ApiError
 from app.core.serialization import serialize_snapshot
+from app.services.storefront_policies import STORE_POLICY_QUESTIONS
 from app.services.text import optional_text, required_text
+from app.services import realtime_access_service
 
 
 SHORT_CODE_ALPHABET = string.ascii_letters + string.digits
@@ -30,7 +33,7 @@ def create_or_get_business(database, firebase_user, payload):
     # logging in on another device or browser.
     owner_businesses = list(
         database.collection("businesses")
-        .where("ownerUid", "==", uid)
+        .where(filter=FieldFilter("ownerUid", "==", uid))
         .limit(1)
         .stream()
     )
@@ -69,6 +72,8 @@ def create_or_get_business(database, firebase_user, payload):
             },
             merge=True,
         )
+        # Make the owner's private subscriptions available before returning onboarding data.
+        realtime_access_service.sync_business_member_access(database, existing_business.id, uid)
         return serialize_snapshot(existing_business), False
 
     if existing_user.exists:
@@ -82,6 +87,8 @@ def create_or_get_business(database, firebase_user, payload):
             )
 
             if existing_business.exists:
+                # Read current membership rather than trusting the user's saved business link.
+                realtime_access_service.sync_business_member_access(database, default_business_id, uid)
                 return serialize_snapshot(existing_business), False
 
     try:
@@ -170,6 +177,8 @@ def create_or_get_business(database, firebase_user, payload):
 
     create_in_transaction(transaction)
 
+    # Grant realtime reads only after the authoritative business transaction commits.
+    realtime_access_service.sync_business_member_access(database, business_reference.id, uid)
     return serialize_snapshot(business_reference.get()), True
 
 
@@ -207,9 +216,6 @@ def update_public_contact(database, business_id, payload):
         "updatedAt": firestore.SERVER_TIMESTAMP,
     }
 
-    # Free text rather than named policy fields: a seller can write about
-    # returns, cash on delivery, exchanges or opening hours in their own words,
-    # and the chatbot answers from it without a schema to keep in step.
     # Bank details are given to a customer who chooses to transfer, so they are
     # stored per business. They are deliberately NOT part of public_business:
     # an account number should not be handed to every anonymous storefront
@@ -260,6 +266,19 @@ def update_public_contact(database, business_id, payload):
             )
         except ValueError as error:
             raise ApiError("validation_error", str(error), 422) from error
+
+    if "storefrontPolicyAnswers" in payload:
+        raw_answers = payload["storefrontPolicyAnswers"]
+        if not isinstance(raw_answers, dict) or any(
+            key not in STORE_POLICY_QUESTIONS or not isinstance(value, str)
+            for key, value in raw_answers.items()
+        ):
+            raise ApiError("validation_error", "Enter text for the listed policy questions.", 422)
+
+        answers = {key: value.strip() for key, value in raw_answers.items() if value.strip()}
+        if sum(map(len, answers.values())) > 4000:
+            raise ApiError("validation_error", "Policy answers must total 4,000 characters or fewer.", 422)
+        changes["storefrontPolicyAnswers"] = answers
 
     business_reference.update(changes)
 

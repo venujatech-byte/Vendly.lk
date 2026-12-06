@@ -14,7 +14,6 @@ import {
   Mail,
   MapPin,
   Menu,
-  MoreVertical,
   MessageCircleQuestion,
   Mic,
   MicOff,
@@ -35,7 +34,6 @@ import {
   Store,
   Sun,
   Trash2,
-  Truck,
   UserRound,
   Volume2,
   VolumeX,
@@ -53,25 +51,50 @@ import {
   getPublicProductReviews,
   getPublicStore,
   getCustomerOrders,
+  getPublicChatAttachmentLink,
   getPublicChatMessages,
   resumePublicChatSession,
   sendPublicChatImage,
   sendPublicChatMessage,
   submitPublicReview,
 } from "../services/publicService";
+import ChatPaymentForm from "../components/ChatPaymentForm";
 import OrderReceipt from "../components/OrderReceipt";
+import { compressUploadImage } from "../utils/compressUploadImage";
+import PrivateChatAttachment from "../components/PrivateChatAttachment";
 import CustomerAccountModal from "../components/CustomerAccountModal";
 import StorefrontInstructionsModal from "../components/StorefrontInstructionsModal";
 import { useAuth } from "../context/authContextValue";
+import { chatSessionStorageKey, chatCartFromSummary } from "../services/storefrontChat";
+import { useChatSessionRecovery } from "../hooks/useChatSessionRecovery";
 import { claimPublicChatSession } from "../services/publicService";
 import { ref as dbRef, onValue, query, limitToLast } from "firebase/database";
 import { rtdb } from "../firebase/firebase";
 
 import "./StorefrontPage.css";
 
+function sameChatImage(message, other) {
+  // Private images sync by their asset ID, even if the local caption is empty.
+  if (other.privateAttachment) return message.privateAttachment?.id === other.privateAttachment.id;
+  return Boolean(other.imageUrl && message.imageUrl === other.imageUrl);
+}
+
+// Later seller messages can close the payment form for the same order.
+function closedChatPaymentOrder(metadata) {
+  if (metadata?.paymentRequestClosed ||
+    (metadata?.action === "order-status-update" && ["cancelled", "returned"].includes(metadata.status))) {
+    return metadata.orderId;
+  }
+}
+
 // Speech recognition and synthesis need a BCP 47 tag; the chat API answers with
 // a plain language code. The chat is the source of truth, so a reply in Sinhala
 // switches the microphone and the spoken reply to Sinhala too.
+// Older cached cards may still carry the previous availability field.
+const isAvailable = (item) => item?.inStock ?? ((item?.availableStock ?? 0) > 0);
+const availabilityText = (item) => isAvailable(item) ? "In stock" : "Out of stock";
+const MAX_CART_QUANTITY = 99;
+
 const VOICE_LANGUAGES = ["en-LK", "si-LK", "ta-LK"];
 
 const VOICE_LANGUAGE_LABELS = {
@@ -156,48 +179,6 @@ function productMediaUrls(product) {
   return [...new Set(media.map(publicMediaUrl).filter(Boolean))];
 }
 
-function loadImageFile(file) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    const objectUrl = URL.createObjectURL(file);
-    image.onload = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve(image);
-    };
-    image.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error("The selected review image could not be opened."));
-    };
-    image.src = objectUrl;
-  });
-}
-
-async function compressUploadImage(file) {
-  if (!file.type.startsWith("image/")) {
-    throw new Error("Attachments must be image files.");
-  }
-
-  const image = await loadImageFile(file);
-  const maximumSide = 1100;
-  const scale = Math.min(1, maximumSide / Math.max(image.width, image.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(image.width * scale));
-  canvas.height = Math.max(1, Math.round(image.height * scale));
-  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-
-  let quality = 0.78;
-  let dataUrl = canvas.toDataURL("image/jpeg", quality);
-  // Four images must still fit inside Firestore's 1 MiB document limit.
-  while (dataUrl.length > 170_000 && quality > 0.38) {
-    quality -= 0.08;
-    dataUrl = canvas.toDataURL("image/jpeg", quality);
-  }
-  if (dataUrl.length > 220_000) {
-    throw new Error("This image is too large. Please choose a smaller image.");
-  }
-  return { type: "image", url: dataUrl };
-}
-
 function getInitialView() {
   const view = window.location.hash.replace("#", "");
   return ["catalog", "chatbot", "reviews", "contact", "orders"].includes(view)
@@ -209,12 +190,6 @@ function getInitialTheme() {
   return localStorage.getItem("vendly-storefront-theme") === "dark"
     ? "dark"
     : "light";
-}
-
-function chatSessionStorageKey(storeCode, productCode, user) {
-  const customerKey = user?.uid || "guest";
-  const linkKey = productCode ? `product:${productCode}` : `store:${storeCode}`;
-  return `vendly-chat-session:${linkKey}:${customerKey}`;
 }
 
 function saveMessagesToSession(sessionId, msgs) {
@@ -237,7 +212,7 @@ function loadMessagesFromSession(sessionId) {
   }
 }
 
-function StorefrontPage({ linkType }) {
+function StorefrontPage({ linkType, onVerificationRequired }) {
   const { user, isAuthLoading } = useAuth();
   const { storeCode, productCode } = useParams();
   const storefrontQuery = new URLSearchParams(window.location.search);
@@ -248,12 +223,19 @@ function StorefrontPage({ linkType }) {
   const [business, setBusiness] = useState(null);
   const [products, setProducts] = useState([]);
   const [session, setSession] = useState(null);
+  // Persist renewed credentials under the same account/store key without clearing history.
+  const sessionStorageKey = chatSessionStorageKey(storeCode, activeProductCode, user, business?.id);
+  const runChatRequest = useChatSessionRecovery(session, user, sessionStorageKey, (renewed) => {
+    localStorage.setItem(sessionStorageKey, JSON.stringify(renewed));
+    setSession(renewed);
+  });
+  // Wait for server ownership metadata before attaching the private chat listener.
+  const [realtimeChatKey, setRealtimeChatKey] = useState("");
   const [messages, setMessages] = useState([]);
   const [messageCursor, setMessageCursor] = useState(null);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
   const receivedSellerMessageIds = useRef(new Set());
-  const activeChatUpdatedAtRef = useRef("");
   const messagesCacheRef = useRef(new Map());
   const [messageText, setMessageText] = useState("");
   const [isListening, setIsListening] = useState(false);
@@ -271,13 +253,14 @@ function StorefrontPage({ linkType }) {
   // took the whole page down the moment it opened.
   const text = storefrontText(chatLanguage);
   const [cart, setCart] = useState([]);
+  // Untouched shared carts stay on the server until the customer edits them locally.
+  const cartEditedRef = useRef(false);
   const [customer, setCustomer] = useState(EMPTY_CUSTOMER);
   const [activeView, setActiveView] = useState(getInitialView);
   const [theme, setTheme] = useState(getInitialTheme);
   const [searchText, setSearchText] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isChatMenuOpen, setIsChatMenuOpen] = useState(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -327,6 +310,8 @@ function StorefrontPage({ linkType }) {
   const [isInstructionsOpen, setIsInstructionsOpen] = useState(false);
   const messagesEndRef = useRef(null);
   const latestMessageRef = useRef(null);
+  const paymentMessageRef = useRef(null);
+  const scrollToPaymentRef = useRef(false);
   const recognitionRef = useRef(null);
   const voiceHoldTimerRef = useRef(null);
   const skipNextVoiceClickRef = useRef(false);
@@ -337,6 +322,7 @@ function StorefrontPage({ linkType }) {
 
   useEffect(() => {
     let requestIsCurrent = true;
+    const catalogAbort = new AbortController();
 
     async function loadStorefront() {
       if (isAuthLoading) return;
@@ -347,7 +333,7 @@ function StorefrontPage({ linkType }) {
         const catalogRequest =
           linkType === "product"
             ? getPublicProduct(productCode)
-            : getPublicStore(storeCode);
+            : getPublicStore(storeCode, { signal: catalogAbort.signal });
         const reviewRequest =
           linkType === "product"
             ? getPublicProductReviews(productCode)
@@ -361,6 +347,8 @@ function StorefrontPage({ linkType }) {
 
         setBusiness(catalog.business);
         const customerOrderResponse = await getCustomerOrders(catalog.business.shortCode).catch(() => ({ orders: [] }));
+        // Do not resolve or adopt a saved conversation after this account/link has changed.
+        if (!requestIsCurrent) return;
         setCustomerOrders(customerOrderResponse.orders || []);
         setProducts(
           linkType === "product" ? [catalog.product] : catalog.products,
@@ -375,11 +363,27 @@ function StorefrontPage({ linkType }) {
           storeCode,
           activeProductCode,
           user,
+          catalog.business.id,
         );
-        const savedSession = JSON.parse(
-          localStorage.getItem(sessionKey) || "null",
+        let savedSession = JSON.parse(
+          localStorage.getItem(sessionKey) || localStorage.getItem(chatSessionStorageKey(storeCode, activeProductCode, user)) || "null",
         );
 
+        // Upgrade a legacy browser key through the server's transactional store-wide lookup.
+        if (savedSession?.sessionId && user?.uid && !user.isAnonymous && !savedSession.sharedConversation) {
+          savedSession = await createPublicChatSession({
+            storeCode: catalog.business.shortCode, productCode: activeProductCode || undefined,
+            language: savedChatLanguage(),
+          });
+          if (!requestIsCurrent) return;
+          localStorage.setItem(sessionKey, JSON.stringify(savedSession));
+        }
+        cartEditedRef.current = false;
+        // A restored conversation must not inherit another conversation's paging boundary.
+        setMessageCursor(null);
+        if (savedSession?.sharedConversation && savedSession.cartSummary) {
+          setCart((current) => chatCartFromSummary(savedSession.cartSummary, current, catalog.products || [catalog.product]));
+        }
         if (savedSession?.sessionId && savedSession?.sessionToken) {
           setSession(savedSession);
           const cached =
@@ -422,6 +426,7 @@ function StorefrontPage({ linkType }) {
     loadStorefront();
     return () => {
       requestIsCurrent = false;
+      catalogAbort.abort();
     };
   }, [activeProductCode, isAuthLoading, linkType, linkedProductCode, productCode, storeCode, user]);
 
@@ -457,16 +462,20 @@ function StorefrontPage({ linkType }) {
     setIsLoadingOlderMessages(true);
     try {
       const earliestId = messages.find((m) => m.id)?.id;
-      const result = await getPublicChatMessages(session.sessionId, session.sessionToken, {
-        before: earliestId || messageCursor || undefined,
+      const result = await runChatRequest(session, (active) => getPublicChatMessages(active.sessionId, active.sessionToken, {
+        // Prefer the server boundary over the first timestamp-sorted message on screen.
+        before: messageCursor || earliestId || undefined,
         limit: 10,
-      });
+      }));
       const olderMessages = (result.messages || []).map((message) => ({
         id: message.id,
         role: message.role,
         text: message.message,
         action: message.metadata?.action,
         imageUrl: message.metadata?.imageUrl,
+        privateAttachment: message.metadata?.privateAttachment,
+        paymentRequest: message.metadata?.paymentRequest,
+        closedPaymentOrderId: closedChatPaymentOrder(message.metadata),
       }));
       olderMessages.forEach((m) => {
         if (m.id && m.role === "seller") {
@@ -490,21 +499,20 @@ function StorefrontPage({ linkType }) {
     }
   }
 
-  function clearStorefrontChat() {
-    if (!session || !window.confirm("Clear this chat from this device and start a new conversation?")) return;
-    localStorage.removeItem(chatSessionStorageKey(storeCode, activeProductCode, user));
-    if (session?.sessionId) {
-      sessionStorage.removeItem(`vendly-chat-messages:${session.sessionId}`);
-    }
-    window.location.reload();
-  }
-
   useEffect(() => {
+    // Legacy guest chats need a verified claim before their RTDB subscription can read.
+    let isCurrent = true;
+    setRealtimeChatKey("");
     if (!user || !session?.sessionId || !session?.sessionToken) return;
     const userEmail = (!user.isAnonymous && user.email) ? user.email : "";
-    claimPublicChatSession(session.sessionId, session.sessionToken, { email: userEmail }).catch((error) => {
-      setErrorMessage(error.message);
-    });
+    runChatRequest(session, (active) => claimPublicChatSession(active.sessionId, active.sessionToken, { email: userEmail }))
+      .then(() => {
+        if (isCurrent) setRealtimeChatKey(`${user.uid}:${session.sessionId}`);
+      })
+      .catch((error) => {
+        if (isCurrent) setErrorMessage(error.message);
+      });
+    return () => { isCurrent = false; };
   }, [session?.sessionId, session?.sessionToken, user]);
 
 
@@ -593,7 +601,7 @@ function StorefrontPage({ linkType }) {
 
   // Real-time listener on RTDB for incoming seller, customer, and AI messages
   useEffect(() => {
-    if (!session?.sessionId) return undefined;
+    if (!session?.sessionId || realtimeChatKey !== `${user?.uid}:${session.sessionId}`) return undefined;
 
     let isCurrent = true;
     let unsubscribe = null;
@@ -619,6 +627,9 @@ function StorefrontPage({ linkType }) {
               text: item.message || item.text || "",
               action: meta.action || item.action,
               imageUrl: meta.imageUrl || item.imageUrl,
+              privateAttachment: meta.privateAttachment,
+              paymentRequest: meta.paymentRequest,
+              closedPaymentOrderId: closedChatPaymentOrder(meta),
               suggestions: (meta.suggestions && meta.suggestions.length > 0) ? meta.suggestions : (item.suggestions || []),
               product: meta.product || item.product,
               products: (meta.products && meta.products.length > 0) ? meta.products : (item.products || []),
@@ -661,7 +672,9 @@ function StorefrontPage({ linkType }) {
             // preserve any rich UI properties (action, suggestions, product, products, reviews, etc.) attached locally
             const enrichedRtdbMessages = rtdbMessages.map((rtdbMsg) => {
               const matchedPrev = prev.find(
-                (p) => p.id === rtdbMsg.id || (!p.id && p.role === rtdbMsg.role && p.text === rtdbMsg.text)
+                (p) => p.id === rtdbMsg.id || (!p.id && p.role === rtdbMsg.role && (
+                  rtdbMsg.privateAttachment ? sameChatImage(p, rtdbMsg) : p.text === rtdbMsg.text
+                ))
               );
               if (matchedPrev) {
                 return {
@@ -671,6 +684,9 @@ function StorefrontPage({ linkType }) {
                   role: rtdbMsg.role || matchedPrev.role,
                   text: rtdbMsg.text || matchedPrev.text,
                   action: matchedPrev.action || rtdbMsg.action,
+                  privateAttachment: rtdbMsg.privateAttachment || matchedPrev.privateAttachment,
+                  paymentRequest: rtdbMsg.paymentRequest || matchedPrev.paymentRequest,
+                  closedPaymentOrderId: rtdbMsg.closedPaymentOrderId || matchedPrev.closedPaymentOrderId,
                   product: matchedPrev.product || rtdbMsg.product,
                   products: (matchedPrev.products && matchedPrev.products.length > 0) ? matchedPrev.products : rtdbMsg.products,
                   categories: (matchedPrev.categories && matchedPrev.categories.length > 0) ? matchedPrev.categories : rtdbMsg.categories,
@@ -691,7 +707,9 @@ function StorefrontPage({ linkType }) {
 
             // Keep only un-synced local messages (e.g. initial greeting or pending optimistic customer msg) that have no text match in RTDB
             const unsyncedLocal = prev.filter(
-              (m) => !m.id && !enrichedRtdbMessages.some((r) => r.role === m.role && r.text === m.text)
+              (m) => !m.id && !enrichedRtdbMessages.some((r) => r.role === m.role && (
+                m.privateAttachment ? sameChatImage(r, m) : r.text === m.text
+              ))
             );
 
             const combined = [...olderLoaded, ...enrichedRtdbMessages, ...unsyncedLocal];
@@ -726,11 +744,26 @@ function StorefrontPage({ linkType }) {
         unsubscribe();
       }
     };
-  }, [session?.sessionId, business?.name]);
+  }, [session?.sessionId, business?.name, user?.uid, realtimeChatKey]);
 
   useEffect(() => {
     localStorage.setItem("vendly-storefront-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    const { orderId, sessionId, state } = session || {};
+    if (!orderId) return;
+
+    // Restore the active payment form when the customer reloads this chat.
+    try {
+      const saved = JSON.parse(localStorage.getItem(sessionStorageKey) || "null");
+      if (saved?.sessionId === sessionId) {
+        localStorage.setItem(sessionStorageKey, JSON.stringify({ ...saved, state, orderId }));
+      }
+    } catch {
+      // The current chat continues if browser storage is unavailable.
+    }
+  }, [session, sessionStorageKey]);
 
   useEffect(() => {
     localStorage.setItem(
@@ -767,6 +800,13 @@ function StorefrontPage({ linkType }) {
     const scrollList = (top) =>
       list.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
 
+    if (scrollToPaymentRef.current && paymentMessageRef.current) {
+      scrollToPaymentRef.current = false;
+      scrollList(list.scrollTop + paymentMessageRef.current.getBoundingClientRect().top -
+        list.getBoundingClientRect().top - 12);
+      return;
+    }
+
     // A reply carrying a product card, a comparison table or a cart runs
     // taller than the window. Stopping at its bottom left the customer at the
     // end of an answer they had not read; its top lets them read downwards.
@@ -782,7 +822,7 @@ function StorefrontPage({ linkType }) {
     // Their own message, or the typing indicator: the newest thing is short
     // and at the bottom, so that is where to be.
     scrollList(list.scrollHeight);
-  }, [messages, isSending]);
+  }, [messages, isSending, activeView, confirmedOrder]);
 
   useEffect(() => {
     function closeOnEscape(event) {
@@ -821,7 +861,7 @@ function StorefrontPage({ linkType }) {
           .toLowerCase()
           .includes(query);
       const matchesStock =
-        !catalogFilters.inStockOnly || product.availableStock > 0;
+        !catalogFilters.inStockOnly || isAvailable(product);
       const matchesBrand =
         !catalogFilters.brand || product.brand === catalogFilters.brand;
       // An empty box means "no limit", not "nothing under zero".
@@ -850,7 +890,7 @@ function StorefrontPage({ linkType }) {
       );
     if (catalogSort === "stock")
       return [...matching].sort(
-        (first, second) => second.availableStock - first.availableStock,
+        (first, second) => Number(isAvailable(second)) - Number(isAvailable(first)),
       );
 
     return matching;
@@ -897,13 +937,14 @@ function StorefrontPage({ linkType }) {
   }
 
   function addToCart(product, variant) {
-    if (!variant || variant.availableStock < 1) return;
+    if (!isAvailable(variant)) return;
 
+    cartEditedRef.current = true;
     setCart((current) => {
       const existing = current.find((item) => item.variantId === variant.id);
 
       if (existing) {
-        if (existing.quantity >= variant.availableStock) return current;
+        if (existing.quantity >= MAX_CART_QUANTITY) return current;
         return current.map((item) =>
           item.variantId === variant.id
             ? { ...item, quantity: item.quantity + 1 }
@@ -922,7 +963,6 @@ function StorefrontPage({ linkType }) {
             variantImageUrl(variant) || publicMediaUrl(product.media?.[0]),
           sellingPriceMinor:
             variant.sellingPriceMinor ?? product.sellingPriceMinor,
-          availableStock: variant.availableStock,
           quantity: 1,
         },
       ];
@@ -930,12 +970,13 @@ function StorefrontPage({ linkType }) {
   }
 
   function updateCartQuantity(variantId, amount) {
+    cartEditedRef.current = true;
     setCart((current) =>
       current
         .map((item) => {
           if (item.variantId !== variantId) return item;
           const quantity = Math.min(
-            item.availableStock,
+            MAX_CART_QUANTITY,
             Math.max(0, item.quantity + amount),
           );
           return { ...item, quantity };
@@ -952,36 +993,43 @@ function StorefrontPage({ linkType }) {
       language: savedChatLanguage(),
     });
     setSession(newSession);
-    const sessionKey = chatSessionStorageKey(storeCode, activeProductCode, user);
+    if (newSession.sharedConversation && newSession.cartSummary && !cartEditedRef.current) {
+      setCart((current) => chatCartFromSummary(newSession.cartSummary, current, products));
+    }
+    const sessionKey = chatSessionStorageKey(storeCode, activeProductCode, user, business?.id);
     localStorage.setItem(sessionKey, JSON.stringify(newSession));
     return newSession;
   }
 
-  // A customer sending a bank slip or a photo of a damaged item. The image
-  // goes to Cloudinary; only its URL is kept on the message.
-  async function sendChatImage(file) {
-    if (!file) return;
+  // Reuse the private chat attachment upload for the bank transfer form.
+  async function sendChatImage(file, payment) {
+    if (!file || isSending) return false;
 
     setIsSending(true);
     setErrorMessage("");
     try {
       const activeSession = await ensureChatSession();
       const { url } = await compressUploadImage(file);
-      const response = await sendPublicChatImage(
-        activeSession.sessionId,
-        activeSession.sessionToken,
+      const response = await runChatRequest(activeSession, (active) => sendPublicChatImage(
+        active.sessionId,
+        active.sessionToken,
         url,
-      );
+        "",
+        payment,
+      ));
       setMessages((current) => {
         const list = current || [];
-        const customerImg = { role: "customer", text: "", imageUrl: response.imageUrl };
+        const customerImg = {
+          role: "customer", text: response.caption || "",
+          imageUrl: response.imageUrl, privateAttachment: response.privateAttachment,
+        };
         const assistantMsg = { role: "assistant", text: response.message };
 
         let updated = [...list];
-        if (!updated.some((m) => m.role === "customer" && m.imageUrl === response.imageUrl)) {
+        if (!updated.some((m) => m.role === "customer" && sameChatImage(m, customerImg))) {
           updated.push(customerImg);
         }
-        if (!updated.some((m) => m.role === "assistant" && m.text === response.message)) {
+        if (response.message && !updated.some((m) => m.role === "assistant" && m.text === response.message)) {
           updated.push(assistantMsg);
         }
 
@@ -991,8 +1039,10 @@ function StorefrontPage({ linkType }) {
         }
         return updated;
       });
+      return true;
     } catch (error) {
       setErrorMessage(error.message);
+      return false;
     } finally {
       setIsSending(false);
     }
@@ -1020,22 +1070,22 @@ function StorefrontPage({ linkType }) {
       const activeSession = await ensureChatSession();
       const userEmail = (!user?.isAnonymous && user?.email) ? user.email : "";
       const currentEmail = customer.email || userEmail || "";
-      const response = await sendPublicChatMessage(
-        activeSession.sessionId,
-        activeSession.sessionToken,
+      const response = await runChatRequest(activeSession, (active) => sendPublicChatMessage(
+        active.sessionId,
+        active.sessionToken,
         cleanMessage,
         {
-          cart: cart.map((item) => ({
-            variantId: item.variantId,
-            quantity: item.quantity,
-          })),
+          ...(!activeSession.sharedConversation || cartEditedRef.current ? {
+            cart: cart.map((item) => ({ variantId: item.variantId, quantity: item.quantity })),
+          } : {}),
+          productCode: activeProductCode || undefined,
           customerEmail: currentEmail,
           customer: {
             ...customer,
             email: currentEmail,
           },
         },
-      );
+      ));
 
       if (response.customerDraft) {
         setCustomer((current) => ({
@@ -1043,7 +1093,7 @@ function StorefrontPage({ linkType }) {
           ...response.customerDraft,
           address: {
             ...current.address,
-            ...(response.customerDraft.address || {}),
+            ...response.customerDraft.address,
           },
         }));
       }
@@ -1055,39 +1105,13 @@ function StorefrontPage({ linkType }) {
         // The chat can add items itself now ("mata GM2 pro dekak ona"), so the
         // server's cart wins. Without this the added line stays invisible and
         // the next message uploads the stale local cart over the top of it.
-        setCart((current) =>
-          response.cartSummary.map((line) => {
-            const existing = current.find(
-              (item) => item.variantId === line.variantId,
-            );
-            // A line the chat added has no local entry, so its stock ceiling
-            // comes from the catalogue. Falling back to the ordered quantity
-            // would freeze the "+" button on that row.
-            const catalogueVariant = products
-              .flatMap((product) => product.variants || [])
-              .find((variant) => variant.id === line.variantId);
-
-            return {
-              ...existing,
-              variantId: line.variantId,
-              productName: line.productName,
-              size: line.size,
-              sku: line.sku,
-              imageUrl: line.imageUrl || existing?.imageUrl || "",
-              sellingPriceMinor: line.unitPriceMinor,
-              availableStock:
-                catalogueVariant?.availableStock ??
-                existing?.availableStock ??
-                line.quantity,
-              quantity: line.quantity,
-            };
-          }),
-        );
+        setCart((current) => chatCartFromSummary(response.cartSummary, current, products));
       }
 
       setSession((current) => ({
         ...current,
         state: response.state,
+        orderId: response.order?.id || current?.orderId,
       }));
       // The backend decided which language this conversation is in, including
       // for romanised Sinhala the browser cannot detect. Follow it.
@@ -1305,11 +1329,11 @@ function StorefrontPage({ linkType }) {
   }
 
   function addFromChat(product, variant) {
-    if (!variant || variant.availableStock < 1) return;
+    if (!isAvailable(variant)) return;
 
     const selectedItem = cart.find((item) => item.variantId === variant.id);
 
-    if (selectedItem?.quantity >= variant.availableStock) return;
+    if (selectedItem?.quantity >= MAX_CART_QUANTITY) return;
 
     addToCart(product, variant);
     setMessages((current) => {
@@ -1352,9 +1376,9 @@ function StorefrontPage({ linkType }) {
     setErrorMessage("");
 
     try {
-      const response = await createPublicChatOrder(
-        session.sessionId,
-        session.sessionToken,
+      const response = await runChatRequest(session, (active) => createPublicChatOrder(
+        active.sessionId,
+        active.sessionToken,
         {
           customer: {
             name: customer.name,
@@ -1379,8 +1403,9 @@ function StorefrontPage({ linkType }) {
             quantity: item.quantity,
           })),
         },
-      );
+      ));
       setConfirmedOrder(response.order);
+      setSession((current) => ({ ...current, state: "completed", orderId: response.order.id }));
       setIsCheckoutOpen(false);
       setIsCartOpen(false);
       setCart([]);
@@ -1429,7 +1454,7 @@ function StorefrontPage({ linkType }) {
       setIsLoading(true);
       const resumedSession = await resumePublicChatSession(chat.id);
       setSession(resumedSession);
-      const sessionKey = chatSessionStorageKey(storeCode, activeProductCode, user);
+      const sessionKey = chatSessionStorageKey(storeCode, activeProductCode, user, business?.id);
       localStorage.setItem(sessionKey, JSON.stringify(resumedSession));
 
       const result = await getPublicChatMessages(
@@ -1443,6 +1468,9 @@ function StorefrontPage({ linkType }) {
         text: message.message,
         action: message.metadata?.action,
         imageUrl: message.metadata?.imageUrl,
+        privateAttachment: message.metadata?.privateAttachment,
+        paymentRequest: message.metadata?.paymentRequest,
+        closedPaymentOrderId: closedChatPaymentOrder(message.metadata),
       }));
 
       if (formatted.length > 0) {
@@ -1507,7 +1535,8 @@ function StorefrontPage({ linkType }) {
     window.setTimeout(() => setCopiedField(""), 1600);
   }
 
-  if (isLoading) {
+  // Preserve the account dialog and its in-memory guest proof during sign-in refreshes.
+  if (isLoading && !(isAccountOpen && business)) {
     return (
       <main className="storefront-loading">
         <span className="storefront-loading__mark">V</span>
@@ -1638,27 +1667,6 @@ function StorefrontPage({ linkType }) {
                 and in the top bar, where the composer has room for typing. */}
             {activeView === "chatbot" && (
               <>
-                <div className="storefront-topbar__chat-menu">
-                  <button
-                    className="storefront-icon-button"
-                    type="button"
-                    aria-label="Chat actions"
-                    aria-expanded={isChatMenuOpen}
-                    onClick={() => setIsChatMenuOpen((open) => !open)}
-                  >
-                    <MoreVertical size={20} />
-                  </button>
-                  {isChatMenuOpen && (
-                    <div className="storefront-chat-menu" role="menu">
-                      <button type="button" role="menuitem" onClick={() => {
-                        setIsChatMenuOpen(false);
-                        clearStorefrontChat();
-                      }}>
-                        Clear chat
-                      </button>
-                    </div>
-                  )}
-                </div>
                 <button
                   className="storefront-icon-button storefront-topbar__language"
                   type="button"
@@ -1864,16 +1872,17 @@ function StorefrontPage({ linkType }) {
             cart={cart}
             customer={customer}
             chatState={session?.state || "browsing"}
+            chatOrderId={session?.orderId}
             chatLanguage={chatLanguage}
             messages={messages}
             hasMoreMessages={hasMoreMessages}
             isLoadingOlderMessages={isLoadingOlderMessages}
             onLoadOlderMessages={loadOlderChatMessages}
-            onClearChat={clearStorefrontChat}
             messageText={messageText}
             isSending={isSending}
             messagesEndRef={messagesEndRef}
             latestMessageRef={latestMessageRef}
+            paymentMessageRef={paymentMessageRef}
             onMessageTextChange={setMessageText}
             onSendMessage={sendMessage}
             isListening={isListening}
@@ -1885,6 +1894,10 @@ function StorefrontPage({ linkType }) {
             onCancelHeldVoiceCommand={cancelHeldVoiceCommand}
             onQuickMessage={requestChatMessage}
             onSendImage={sendChatImage}
+            attachmentScope={session?.sessionId ? `${session.sessionId}:${user?.uid || ""}` : ""}
+            onLoadAttachment={(asset, signal) => runChatRequest(session, (active) =>
+              getPublicChatAttachmentLink(active.sessionId, active.sessionToken, asset, signal)
+            )}
             onAddFromChat={addFromChat}
             onDecreaseItem={(variantId) => updateCartQuantity(variantId, -1)}
             onIncreaseItem={(variantId) => updateCartQuantity(variantId, 1)}
@@ -2006,11 +2019,31 @@ function StorefrontPage({ linkType }) {
         <OrderSuccess
           business={business}
           order={confirmedOrder}
+          chatSession={session}
+          onOpenAccount={() => setIsAccountOpen(true)}
           chatLanguage={chatLanguage}
           closeLabel={storefrontText(chatLanguage).returnToStorefront}
           onClose={() => {
             setConfirmedOrder(null);
             setCustomer(EMPTY_CUSTOMER);
+            if (confirmedOrder.paymentRequest) {
+              // Show the instructions immediately, even before realtime chat syncs.
+              const { message, ...paymentRequest } = confirmedOrder.paymentRequest;
+              scrollToPaymentRef.current = true;
+              setMessages((current) => {
+                if (current.some((m) => m.paymentRequest?.orderId === paymentRequest.orderId)) return current;
+                const updated = [...current, {
+                  role: "assistant", text: message, paymentRequest, createdAt: new Date().toISOString(),
+                }];
+                if (session?.sessionId) {
+                  messagesCacheRef.current.set(session.sessionId, updated);
+                  saveMessagesToSession(session.sessionId, updated);
+                }
+                return updated;
+              });
+              changeView("chatbot");
+              return;
+            }
             window.location.reload();
           }}
         />
@@ -2022,6 +2055,7 @@ function StorefrontPage({ linkType }) {
         user={user}
         storeCode={business.shortCode}
         onOpenChat={handleResumeChat}
+        onVerificationRequired={onVerificationRequired}
       />
 
       <StorefrontInstructionsModal
@@ -2430,7 +2464,7 @@ function ProductDetailModal({
     ],
     product.productSize && [text.specSize, product.productSize],
     product.weightGrams > 0 && [text.specWeight, `${product.weightGrams} g`],
-    [text.specAvailability, `${product.availableStock} available`],
+    [text.specAvailability, availabilityText(product)],
   ].filter(Boolean);
 
   useEffect(() => {
@@ -2546,7 +2580,7 @@ function ProductDetailModal({
                         variant.id === selectedVariant?.id ? "is-selected" : ""
                       }
                       aria-pressed={variant.id === selectedVariant?.id}
-                      disabled={(variant.availableStock ?? 0) < 1}
+                      disabled={!isAvailable(variant)}
                       onClick={() => setSelectedVariant(variant)}
                     >
                       {variant.size || variant.sku}
@@ -2622,8 +2656,7 @@ function ProductCard({
       )
     : 0;
 
-  const isOutOfStock = (product.availableStock ?? 0) <= 0;
-  const isLowStock = !isOutOfStock && (product.availableStock ?? 0) <= 5;
+  const isOutOfStock = !isAvailable(product);
 
   return (
     <article className={`storefront-product-card ${isOutOfStock ? "is-out-of-stock" : ""}`}>
@@ -2650,10 +2683,6 @@ function ProductCard({
           {isOutOfStock ? (
             <span className="storefront-product-card__stock-badge is-out">
               Out of stock
-            </span>
-          ) : isLowStock ? (
-            <span className="storefront-product-card__stock-badge is-low">
-              Only {product.availableStock} left
             </span>
           ) : null}
         </div>
@@ -2807,7 +2836,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
   const variant = product.variants?.[0];
   const selectedItem = cart.find((item) => item.variantId === variant?.id);
   const quantity = selectedItem?.quantity ?? 0;
-  const availableStock = variant?.availableStock ?? product.availableStock ?? 0;
+  const inStock = isAvailable(variant ?? product);
   const imageUrl =
     variantImageUrl(variant) ||
     publicMediaUrl(product.media?.[0]);
@@ -2820,7 +2849,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
       className="storefront-chat-catalog-card__cart"
       title={quantity ? text.addedToCart : text.addToCart}
       aria-label={`${quantity ? text.addedToCart : text.addToCart}: ${product.name}`}
-      disabled={availableStock < 1}
+      disabled={!inStock}
       onClick={() => onQuickMessage(`I want to order ${product.name}`)}
     >
       {quantity ? <Check size={14} /> : <ShoppingCart size={14} />}
@@ -2837,7 +2866,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
         <div className="storefront-chat-catalog-card__details">
           <strong>{product.name}</strong>
           <span>{money(sellingPriceMinor)}</span>
-          <small>{availableStock} available</small>
+          <small>{inStock ? "In stock" : "Out of stock"}</small>
         </div>
         <button
           type="button"
@@ -2857,16 +2886,16 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
       <div className="storefront-chat-catalog-card__details">
         <strong>{product.name}</strong>
         <span>{money(sellingPriceMinor)}</span>
-        <small>{availableStock} available</small>
+        <small>{inStock ? "In stock" : "Out of stock"}</small>
       </div>
       {quantity === 0 ? (
         <button
           className="storefront-chat-catalog-card__select"
           type="button"
-          disabled={!variant || availableStock < 1}
+          disabled={!variant || !inStock}
           onClick={() => onAddFromChat(product, variant)}
         >
-          <Plus size={14} /> {availableStock > 0 ? "Add" : "Out of stock"}
+          <Plus size={14} /> {inStock ? "Add" : "Out of stock"}
         </button>
       ) : null}
       {!quantity && (
@@ -2886,7 +2915,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
           <div className="storefront-chat-catalog-card__quantity" aria-label={`Quantity for ${product.name}`}>
             <button type="button" aria-label={`Remove one ${product.name}`} onClick={() => onDecreaseItem(variant.id)}>-</button>
             <strong>{quantity}</strong>
-            <button type="button" aria-label={`Add one ${product.name}`} disabled={quantity >= availableStock} onClick={() => onIncreaseItem(variant.id)}>+</button>
+            <button type="button" aria-label={`Add one ${product.name}`} disabled={quantity >= MAX_CART_QUANTITY} onClick={() => onIncreaseItem(variant.id)}>+</button>
           </div>
         </>
       ) : null}
@@ -3025,7 +3054,7 @@ function ChatCartLines({
                 <button
                   type="button"
                   aria-label={`Add one ${line.productName}`}
-                  disabled={line.quantity >= (line.availableStock ?? Infinity)}
+                  disabled={line.quantity >= MAX_CART_QUANTITY}
                   onClick={() => onIncreaseItem(line.variantId)}
                 >
                   +
@@ -3073,7 +3102,7 @@ function VariantGallery({ product, chatLanguage, onChoose, selectedId }) {
       <small>{text.chooseOption}</small>
       <div>
         {shown.map((variant) => {
-          const inStock = (variant.availableStock ?? 0) > 0;
+          const inStock = isAvailable(variant);
 
           return (
             <button
@@ -3093,7 +3122,7 @@ function VariantGallery({ product, chatLanguage, onChoose, selectedId }) {
               </span>
               <strong>{variant.size || variant.sku}</strong>
               <small>
-                {inStock ? `${variant.availableStock} available` : "Out of stock"}
+                {inStock ? "In stock" : "Out of stock"}
               </small>
             </button>
           );
@@ -3123,7 +3152,7 @@ function ChatProductDetails({ product, reviews = [], summary, chatLanguage, onCh
     ],
     product?.productSize && [text.specSize, product.productSize],
     product?.weightGrams > 0 && [text.specWeight, `${product.weightGrams} g`],
-    [text.specAvailability, `${product?.availableStock ?? 0} available`],
+    [text.specAvailability, availabilityText(product)],
   ].filter(Boolean);
 
   return (
@@ -3266,12 +3295,12 @@ function ChatbotView({
   cart,
   customer,
   chatState,
+  chatOrderId,
   chatLanguage,
   messages,
   hasMoreMessages,
   isLoadingOlderMessages,
   onLoadOlderMessages,
-  onClearChat,
   messageText,
   isSending,
   isListening,
@@ -3279,6 +3308,7 @@ function ChatbotView({
   voiceTranscript,
   messagesEndRef,
   latestMessageRef,
+  paymentMessageRef,
   onMessageTextChange,
   onSendMessage,
   onToggleListening,
@@ -3287,6 +3317,8 @@ function ChatbotView({
   onCancelHeldVoiceCommand,
   onQuickMessage,
   onSendImage,
+  attachmentScope,
+  onLoadAttachment,
   onAddFromChat,
   onDecreaseItem,
   onIncreaseItem,
@@ -3299,6 +3331,9 @@ function ChatbotView({
   const text = storefrontText(chatLanguage);
   const listRef = useRef(null);
   const [isAwayFromLatest, setIsAwayFromLatest] = useState(false);
+  const paymentMessage = chatState === "completed" && chatOrderId &&
+    !messages.some((message) => message.closedPaymentOrderId === chatOrderId) &&
+    messages.findLast((message) => message.paymentRequest?.orderId === chatOrderId);
 
   // Reading back through a long conversation, the way down is otherwise a lot
   // of scrolling - and new replies arrive while they read.
@@ -3344,7 +3379,9 @@ function ChatbotView({
           {messages.map((message, index) => (
             <div
               className={`storefront-chat-message storefront-chat-message--${message.role}`}
-              key={message.id || `${message.role}-${index}`}
+              key={message.paymentRequest
+                ? `payment-request:${message.paymentRequest.orderId}`
+                : message.privateAttachment?.id || message.id || `${message.role}-${index}`}
               ref={index === messages.length - 1 ? latestMessageRef : undefined}
             >
               <span className="storefront-chat-message__avatar">
@@ -3356,8 +3393,15 @@ function ChatbotView({
                   <UserRound size={18} />
                 )}
               </span>
-              <div className="storefront-chat-message__content">
-                {message.imageUrl && (
+              <div className="storefront-chat-message__content" ref={message === paymentMessage ? paymentMessageRef : undefined}>
+                {message.privateAttachment ? attachmentScope && (
+                  <PrivateChatAttachment
+                    key={`${attachmentScope}:${message.privateAttachment.id}`}
+                    className="storefront-chat-message__image"
+                    alt={text.sentImage}
+                    loadLink={(signal) => onLoadAttachment(message.privateAttachment, signal)}
+                  />
+                ) : message.imageUrl && (
                   <a
                     className="storefront-chat-message__image"
                     href={message.imageUrl}
@@ -3368,6 +3412,15 @@ function ChatbotView({
                   </a>
                 )}
                 {message.text && <MessageBody text={message.text} />}
+                {message === paymentMessage && (
+                  <ChatPaymentForm
+                    key={`${attachmentScope}:${chatOrderId}`}
+                    paymentRequest={message.paymentRequest}
+                    text={text}
+                    isSending={isSending}
+                    onSendImage={onSendImage}
+                  />
+                )}
 
                 {/* Only under the newest reply: older chips would stack up and
                     keep offering actions that no longer make sense. */}
@@ -3446,7 +3499,7 @@ function ChatbotView({
                           const variantImage =
                             variantImageUrl(variant) ||
                             publicMediaUrl(message.product.media?.[0]);
-                          const inStock = (variant.availableStock ?? 0) > 0;
+                          const inStock = isAvailable(variant);
 
                           return (
                             <button
@@ -3466,7 +3519,7 @@ function ChatbotView({
                               <strong>{variant.size}</strong>
                               <small>
                                 {inStock
-                                  ? `${variant.availableStock} available`
+                                  ? "In stock"
                                   : "Out of stock"}
                               </small>
                             </button>
@@ -4272,8 +4325,9 @@ function CheckoutModal({
   );
 }
 
-function OrderSuccess({ business, order, onClose, closeLabel, chatLanguage }) {
-  return <OrderReceipt business={business} order={order} onClose={onClose} closeLabel={closeLabel} chatLanguage={chatLanguage} />;
+// Keep the original guest credentials available when sending the receipt email.
+function OrderSuccess({ business, order, onClose, closeLabel, chatLanguage, chatSession, onOpenAccount }) {
+  return <OrderReceipt business={business} order={order} onClose={onClose} closeLabel={closeLabel} chatLanguage={chatLanguage} chatSession={chatSession} onOpenAccount={onOpenAccount} />;
 }
 
 function StorefrontReviewCenter({

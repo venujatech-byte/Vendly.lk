@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import {
+  getChatAttachmentLink,
   getChatMessages,
   getChatSessions,
   deleteChatSession,
@@ -21,6 +22,8 @@ import {
   sendSellerMessage,
   setChatAiPaused,
 } from "../services/messageService";
+import ChatPaymentReport from "./ChatPaymentReport";
+import PrivateChatAttachment from "./PrivateChatAttachment";
 import { ref, onValue, query, limitToLast } from "firebase/database";
 import { rtdb } from "../firebase/firebase";
 
@@ -91,6 +94,7 @@ export default function CustomerMessages({
   const [isLoading, setIsLoading] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [isUpdatingAi, setIsUpdatingAi] = useState(false);
+  const [canVerifyPaymentReports, setCanVerifyPaymentReports] = useState(false);
   const [error, setError] = useState("");
 
   const messagesContainerRef = useRef(null);
@@ -110,6 +114,7 @@ export default function CustomerMessages({
       const result = await getChatSessions(businessId);
       const rows = result.sessions;
       setSessions(rows);
+      setCanVerifyPaymentReports(result.canVerifyPaymentReports === true);
       setChatCursor(result.nextCursor || null);
       setHasMoreChats(Boolean(result.hasMore));
       onSummaryChange?.({
@@ -155,6 +160,8 @@ export default function CustomerMessages({
   }, [loadSessions]);
 
   useEffect(() => {
+    // Keep a draft scoped to the conversation it was written for.
+    setReply("");
     if (!businessId || !selectedId) {
       setConversation(null);
       return;
@@ -270,6 +277,8 @@ export default function CustomerMessages({
             },
             messages: combined,
             hasMore: current?.hasMore ?? (rtdbMessages.length >= 10),
+            // Incoming messages must not discard the server's older-page boundary.
+            nextCursor: current?.nextCursor || null,
           };
           conversationCacheRef.current.set(selectedId, updated);
           return updated;
@@ -353,7 +362,8 @@ export default function CustomerMessages({
     const value = search.trim().toLowerCase();
     if (!value) return sessions;
     return sessions.filter((session) =>
-      [session.customer?.name, session.customer?.phoneNumber, session.lastMessage]
+      [session.customer?.name, session.customer?.phoneNumber,
+        session.customer?.whatsappNumber && `+${session.customer.whatsappNumber}`, session.lastMessage]
         .some((field) => String(field || "").toLowerCase().includes(value)),
     );
   }, [search, sessions]);
@@ -362,10 +372,16 @@ export default function CustomerMessages({
     event.preventDefault();
     const message = reply.trim();
     if (!message || !selectedId || isSending) return;
+    const sessionId = selectedId;
     setIsSending(true);
     setError("");
     try {
-      const savedMessage = await sendSellerMessage(businessId, selectedId, message);
+      const savedMessage = await sendSellerMessage(businessId, sessionId, message);
+      // A reply may complete after the seller has opened another conversation.
+      if (selectedIdRef.current !== sessionId) {
+        await loadSessions();
+        return;
+      }
       isUserNearBottomRef.current = true;
       setConversation((current) => {
         if (!current) return current;
@@ -384,7 +400,7 @@ export default function CustomerMessages({
       });
       await loadSessions();
     } catch (requestError) {
-      setError(requestError.message);
+      if (selectedIdRef.current === sessionId) setError(requestError.message);
     } finally {
       setIsSending(false);
     }
@@ -392,20 +408,24 @@ export default function CustomerMessages({
 
   async function handleAiToggle() {
     if (!selectedId || isUpdatingAi) return;
+    const sessionId = selectedId;
     const nextPaused = !(
       conversation?.session?.aiPaused ?? selectedSession?.aiPaused
     );
     setIsUpdatingAi(true);
     setError("");
     try {
-      await setChatAiPaused(businessId, selectedId, nextPaused);
-      setConversation((current) => ({
-        ...current,
-        session: { ...current?.session, aiPaused: nextPaused },
-      }));
+      await setChatAiPaused(businessId, sessionId, nextPaused);
+      // Update the chat that owns the request even if the seller selected another meanwhile.
+      const updated = (current) => current?.session?.id === sessionId
+        ? { ...current, session: { ...current.session, aiPaused: nextPaused } }
+        : current;
+      const cached = conversationCacheRef.current.get(sessionId);
+      if (cached) conversationCacheRef.current.set(sessionId, updated(cached));
+      setConversation(updated);
       setSessions((current) =>
         current.map((session) =>
-          session.id === selectedId
+          session.id === sessionId
             ? { ...session, aiPaused: nextPaused }
             : session,
         ),
@@ -418,15 +438,18 @@ export default function CustomerMessages({
   }
 
   async function handleDeleteChat() {
-    if (!selectedId || !window.confirm("Delete this conversation and all its messages permanently?")) return;
+    if (!selectedId || !window.confirm("Remove this chat from the seller inbox? The customer keeps their messages. The chat returns when they send a new message.")) return;
+    const sessionId = selectedId;
     try {
-      await deleteChatSession(businessId, selectedId);
-      const remaining = sessions.filter((session) => session.id !== selectedId);
+      await deleteChatSession(businessId, sessionId);
+      // Evict the removed chat without resetting access to older inbox pages.
+      conversationCacheRef.current.delete(sessionId);
+      const remaining = sessionsRef.current.filter((session) => session.id !== sessionId);
       setSessions(remaining);
-      setConversation(null);
-      setSelectedId(remaining[0]?.id || "");
-      setChatCursor(null);
-      setHasMoreChats(false);
+      if (selectedIdRef.current === sessionId) {
+        setConversation(null);
+        setSelectedId(remaining[0]?.id || "");
+      }
     } catch (requestError) {
       setError(requestError.message);
     }
@@ -434,10 +457,14 @@ export default function CustomerMessages({
 
   const selectedSession = sessions.find((session) => session.id === selectedId);
   const customer = conversation?.session?.customer || selectedSession?.customer;
+  const isWhatsApp = (conversation?.session?.channel ?? selectedSession?.channel) === "whatsapp";
+  const whatsappNumber = customer?.whatsappNumber || selectedSession?.customer?.whatsappNumber;
   const isAiPaused = Boolean(
     conversation?.session?.aiPaused ?? selectedSession?.aiPaused,
   );
-  const callPhone = String(customer?.phoneNumber || "").replace(/[^+\d]/g, "");
+  const contactPhone = customer?.phoneNumber || (isWhatsApp && whatsappNumber ? `+${whatsappNumber}` : "");
+  const callPhone = String(contactPhone).replace(/[^+\d]/g, "");
+  const chatbotLabel = isWhatsApp ? "bot" : "AI";
 
   return (
     <section className={`customer-messages ${selectedId ? "customer-messages--selected" : ""}`}>
@@ -481,7 +508,9 @@ export default function CustomerMessages({
                     <strong>{session.customer?.name || "Guest customer"}</strong>
                     <time>{formatTime(session.lastMessageAt)}</time>
                   </span>
-                  <small>{session.customer?.phoneNumber || "Storefront visitor"}</small>
+                  <small>{session.channel === "whatsapp"
+                    ? (session.customer?.whatsappNumber ? `WhatsApp +${session.customer.whatsappNumber}` : "WhatsApp chat")
+                    : session.customer?.phoneNumber || "Storefront visitor"}</small>
                   <span className="customer-messages__snippet">{session.lastMessage || "No messages yet"}</span>
                 </span>
                 {session.unreadCount > 0 && (
@@ -528,7 +557,9 @@ export default function CustomerMessages({
                 </span>
                 <div className="customer-messages__header-info">
                   <strong>{customer.name || "Guest customer"}</strong>
-                  <span>{customer.phoneNumber || customer.email || "Storefront visitor"}</span>
+                  <span>{isWhatsApp
+                    ? (whatsappNumber ? `+${whatsappNumber}` : "WhatsApp chat")
+                    : customer.phoneNumber || customer.email || "Storefront visitor"}</span>
                 </div>
               </div>
 
@@ -539,11 +570,11 @@ export default function CustomerMessages({
                   onClick={handleAiToggle}
                   disabled={isUpdatingAi}
                   aria-pressed={!isAiPaused}
-                  title={isAiPaused ? "Resume AI chatbot responses" : "Pause AI chatbot responses"}
+                  title={`${isAiPaused ? "Resume" : "Pause"} ${isWhatsApp ? "bot replies" : "AI chatbot responses"}`}
                 >
                   <span className={`customer-messages__ai-dot ${isAiPaused ? "is-paused" : "is-active"}`} />
                   <Bot size={14} />
-                  <span>{isAiPaused ? "Resume AI" : "Pause AI"}</span>
+                  <span>{isAiPaused ? "Resume" : "Pause"} {chatbotLabel}</span>
                 </button>
 
                 {callPhone && (
@@ -551,7 +582,7 @@ export default function CustomerMessages({
                     className="customer-messages__call"
                     href={`tel:${callPhone}`}
                     aria-label={`Call ${customer.name || "customer"}`}
-                    title={`Call ${customer.phoneNumber}`}
+                    title={`Call ${contactPhone}`}
                   >
                     <PhoneCall size={14} />
                   </a>
@@ -559,7 +590,7 @@ export default function CustomerMessages({
 
                 <span className="customer-messages__channel">
                   <Sparkles size={13} />
-                  <span>Chatbot</span>
+                  <span>{isWhatsApp ? "WhatsApp" : "Chatbot"}</span>
                 </span>
 
                 <button
@@ -592,7 +623,8 @@ export default function CustomerMessages({
                     try {
                       const earliestId = conversation?.messages?.[0]?.id;
                       const older = await getChatMessages(businessId, selectedId, {
-                        before: earliestId || conversation?.nextCursor,
+                        // The server cursor tracks key order even when displayed timestamps differ.
+                        before: conversation?.nextCursor || earliestId,
                         limit: 10,
                       });
                       setConversation((current) => {
@@ -614,7 +646,7 @@ export default function CustomerMessages({
                           container.scrollTop = prevScrollTop + delta;
                         }
                       });
-                    } catch (e) {
+                    } catch {
                       isLoadingOlderRef.current = false;
                     }
                   }}
@@ -646,7 +678,16 @@ export default function CustomerMessages({
                         </div>
                       )}
 
-                      {message.metadata?.imageUrl && (
+                      {message.metadata?.privateAttachment ? (
+                        <PrivateChatAttachment
+                          key={`${businessId}:${selectedId}:${message.metadata.privateAttachment.id}`}
+                          className="customer-messages__image"
+                          alt="Sent attachment"
+                          loadLink={(signal) => getChatAttachmentLink(
+                            businessId, selectedId, message.metadata.privateAttachment, signal,
+                          )}
+                        />
+                      ) : message.metadata?.imageUrl && (
                         <a
                           className="customer-messages__image"
                           href={message.metadata.imageUrl}
@@ -658,6 +699,15 @@ export default function CustomerMessages({
                       )}
 
                       <p>{message.sellerMessage || message.message}</p>
+
+                      {canVerifyPaymentReports && message.metadata?.paymentReport && (
+                        <ChatPaymentReport
+                          key={`${businessId}:${selectedId}:${message.metadata.paymentReport.id}`}
+                          businessId={businessId}
+                          sessionId={selectedId}
+                          summary={message.metadata.paymentReport}
+                        />
+                      )}
 
                       {message.metadata?.translated && (
                         <small className="customer-messages__translated">
@@ -681,7 +731,7 @@ export default function CustomerMessages({
                 <input
                   value={reply}
                   onChange={(event) => setReply(event.target.value)}
-                  placeholder="Type a reply to customer..."
+                  placeholder={isWhatsApp ? "Reply on WhatsApp..." : "Type a reply to customer..."}
                   aria-label="Reply message"
                 />
                 <button

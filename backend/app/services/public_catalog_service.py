@@ -1,7 +1,10 @@
+import re
 import time
+from bisect import bisect_right
+from operator import itemgetter
 
 from app.core.errors import ApiError
-from app.services.product_service import get_product, list_products
+from app.services.product_service import PRODUCT_PAGE_SIZE, get_product, list_products
 
 _STORE_CACHE = {}
 _STORE_CACHE_TTL = 60  # seconds
@@ -83,6 +86,57 @@ def public_product(product):
     }
 
 
+def customer_catalogue(payload):
+    """Copy public product cards without exposing inventory counts."""
+    if not isinstance(payload, dict):
+        return payload
+    result = dict(payload)
+    stock = result.pop("availableStock", None)
+    if stock is not None:
+        result["inStock"] = stock > 0
+    result.pop("stockStatus", None)
+    for key in ("product", "metadata"):
+        if isinstance(result.get(key), dict):
+            result[key] = customer_catalogue(result[key])
+    for key in ("products", "variants", "messages"):
+        if isinstance(result.get(key), list):
+            result[key] = [customer_catalogue(item) for item in result[key]]
+    if result.get("role") == "assistant":
+        for key in ("message", "text"):
+            if isinstance(result.get(key), str):
+                result[key] = redact_legacy_stock_text(result[key])
+    return result
+
+
+def redact_legacy_stock_text(text):
+    """Remove explicit counts used by previous generated stock replies."""
+    text = re.sub(
+        r"\bOnly [\d,]+\s+(?:units?\s+)?(?:left in stock|in stock|available)\b",
+        "The requested quantity is unavailable", text, flags=re.I,
+    )
+    text = re.sub(
+        r"\bOnly [\d,]+ of ([^\r\n]+?) are left, so I reduced that line to [\d,]+\.",
+        r"The requested quantity of \1 was unavailable, so I adjusted that line.",
+        text, flags=re.I,
+    )
+    def stock_label(count):
+        return "In stock" if int(count.replace(",", "")) else "Out of stock"
+
+    text = re.sub(
+        r"\b(\d[\d,]*)\s+(?:units?\s+)?in stock\b",
+        lambda match: stock_label(match[1]), text, flags=re.I,
+    )
+    return re.sub(
+        r"(?m)^(\s*\|\s*(?:stock|available stock|availability)\s*\|)([^\r\n]*)",
+        lambda match: match[1] + re.sub(
+            r"(?<=\|)([ \t]*)(\d[\d,]*)(?:\s+(?:units?\s+)?available)?([ \t]*)(?=\|)",
+            lambda cell: cell[1] + stock_label(cell[2]) + cell[3],
+            "|" + match[2], flags=re.I,
+        )[1:],
+        text, flags=re.I,
+    )
+
+
 def public_business(snapshot):
     business = snapshot.to_dict()
     return {
@@ -118,13 +172,36 @@ def get_public_store(database, short_code):
     if not business_snapshot.exists or business_snapshot.to_dict().get("status") != "active":
         raise ApiError("store_not_found", "This Vendly store is unavailable.", 404)
 
+    # Share one bounded Firestore scan across storefront pages and chatbot lookups.
     products = list_products(database, business_snapshot.id, status="active")
     store_data = {
         "business": public_business(business_snapshot),
         "products": [public_product(product) for product in products],
     }
-    _STORE_CACHE[short_code] = (now, store_data)
+    # Complete catalogues are larger, so release expired entries as stores are loaded.
+    for code, (cached_at, _) in list(_STORE_CACHE.items()):
+        if now - cached_at >= _STORE_CACHE_TTL:
+            _STORE_CACHE.pop(code, None)
+    _STORE_CACHE[short_code] = (time.time(), store_data)
     return store_data
+
+
+def get_public_store_page(database, short_code, after=""):
+    """Return a bounded response with a cursor scoped to this store's active products."""
+    if "/" in after or len(after.encode("utf-8")) > 1500:
+        raise ApiError("invalid_product_cursor", "The catalogue cursor is invalid.", 422)
+
+    catalog = get_public_store(database, short_code)
+    products = catalog["products"]
+    # The Firestore scan uses document ID order. A removed cursor still has a valid position.
+    start = bisect_right(products, after, key=itemgetter("id")) if after else 0
+    end = start + PRODUCT_PAGE_SIZE
+    page = products[start:end]
+    return {
+        "business": catalog["business"],
+        "products": page,
+        "nextCursor": page[-1]["id"] if end < len(products) else None,
+    }
 
 
 def get_public_product(database, short_code):

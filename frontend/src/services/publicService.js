@@ -1,9 +1,24 @@
 import { apiRequest } from "./apiClient";
 
-export function getPublicStore(storeCode) {
-  return apiRequest(`/public/stores/${storeCode}`, {
-    requiresAuthentication: false,
-  });
+export function getPublicStorePage(storeCode, { after, signal } = {}) {
+  const path = `/public/stores/${storeCode}`;
+  const query = after ? `?${new URLSearchParams({ after })}` : "";
+  return apiRequest(path + query, { requiresAuthentication: false, signal });
+}
+
+export async function getPublicStore(storeCode, { signal } = {}) {
+  const first = await getPublicStorePage(storeCode, { signal });
+  const products = [...first.products];
+
+  // Search and sort in the browser after loading the same complete catalogue as chat.
+  let cursor = first.nextCursor;
+  while (cursor) {
+    const page = await getPublicStorePage(storeCode, { after: cursor, signal });
+    if (page.nextCursor === cursor) throw new Error("The catalogue could not finish loading.");
+    products.push(...page.products);
+    cursor = page.nextCursor;
+  }
+  return { business: first.business, products };
 }
 
 export function getPublicProduct(productCode) {
@@ -52,8 +67,20 @@ export function getPublicChatMessages(sessionId, sessionToken, { before = "", si
   if (since) params.set("since", since);
   return apiRequest(`/public/chat/sessions/${sessionId}/messages?${params}`, {
     headers: { "X-Chat-Session-Token": sessionToken },
-    requiresAuthentication: false,
+    // Verified owners can read a shared chat after another device rotates its token.
+    requiresAuthentication: "optional",
   });
+}
+
+export function getPublicChatAttachmentLink(sessionId, sessionToken, { id, format }, signal) {
+  return apiRequest(
+    `/public/chat/sessions/${sessionId}/attachments/${encodeURIComponent(id)}/${encodeURIComponent(format)}`,
+    {
+      headers: { "X-Chat-Session-Token": sessionToken },
+      requiresAuthentication: "optional",
+      signal,
+    },
+  );
 }
 
 export function createPublicChatOrder(sessionId, sessionToken, orderData) {
@@ -81,19 +108,31 @@ export function submitPublicReview(storeCode, reviewData) {
   });
 }
 
-export function sendPublicChatImage(sessionId, sessionToken, image, caption = "") {
+export function sendPublicChatImage(sessionId, sessionToken, image, caption = "", payment) {
   return apiRequest(`/public/chat/sessions/${sessionId}/images`, {
     method: "POST",
     headers: { "X-Chat-Session-Token": sessionToken },
-    body: { image, caption },
-    requiresAuthentication: false,
+    body: payment ? { image, caption, payment } : { image, caption },
+    requiresAuthentication: "optional",
   });
 }
 
-export function submitGuestOrderEmail(storeCode, orderId, email) {
+// Send existing ownership credentials before changing the receipt destination.
+export function submitGuestOrderEmail(storeCode, orderId, email, chatSession) {
   return apiRequest(`/public/stores/${storeCode}/orders/${orderId}/email`, {
     method: "POST",
-    body: { email },
+    headers: chatSession?.sessionToken ? { "X-Chat-Session-Token": chatSession.sessionToken } : {},
+    body: { email, sessionId: chatSession?.sessionId },
+    requiresAuthentication: "optional",
+  });
+}
+
+// Prove ownership of the previous anonymous account before linking its orders to the signed-in one.
+export function claimGuestCustomerOrders(storeCode, guestIdToken, accountIdToken) {
+  return apiRequest(`/public/stores/${storeCode}/customer/claim-guest-orders`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accountIdToken}` },
+    body: { guestIdToken },
     requiresAuthentication: false,
   });
 }
@@ -106,3 +145,14 @@ export function resumePublicChatSession(sessionId) {
 }
 
 
+
+// The private WhatsApp payment link has its own token and never signs the customer into a chat.
+export function requestWhatsAppPayment(token, receipt, signal) {
+  return apiRequest("/public/whatsapp/payment", {
+    method: receipt ? "POST" : "GET",
+    headers: { "X-Chat-Session-Token": token },
+    body: receipt,
+    signal,
+    requiresAuthentication: false,
+  });
+}

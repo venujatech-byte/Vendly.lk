@@ -58,7 +58,7 @@ const STOREFRONT_TEXT = {
     sortPriceLow: "Price: low to high",
     sortPriceHigh: "Price: high to low",
     sortName: "Name A-Z",
-    sortStock: "Most available",
+    sortStock: "In stock first",
     filters: "Filters",
     inStockOnly: "In stock only",
     allBrands: "All brands",
@@ -136,6 +136,11 @@ const STOREFRONT_TEXT = {
     tax: "Tax",
     downloadReceipt: "Download Receipt PDF",
     returnToStorefront: "Return to Storefront",
+    paymentReceipt: "Payment receipt",
+    uploadPaymentReceipt: "Upload a receipt image",
+    transferAmount: "Amount transferred (LKR)",
+    sendPaymentReceipt: "Send receipt for verification",
+    receiptSentForVerification: "Receipt and amount sent to the seller for verification.",
     reviewAnOrder: "Review a delivered order",
     orderNumberPlaceholder: "Order number (VD-000001)",
     orderPhonePlaceholder: "Order phone number",
@@ -237,7 +242,7 @@ const STOREFRONT_TEXT = {
     sortPriceLow: "මිල: අඩුයි වැඩියි",
     sortPriceHigh: "මිල: වැඩියි අඩුයි",
     sortName: "නම A-Z",
-    sortStock: "වැඩිපුර තියෙන",
+    sortStock: "තොග ඇති දේ පළමුව",
     filters: "Filters",
     inStockOnly: "Stock තියෙන ඒවා විතරක්",
     allBrands: "සියලුම brands",
@@ -316,6 +321,11 @@ const STOREFRONT_TEXT = {
     tax: "බදු",
     downloadReceipt: "රිසිට්පත PDF බාගන්න",
     returnToStorefront: "වෙළඳසැලට ආපසු යන්න",
+    paymentReceipt: "ගෙවීම් රිසිට්පත",
+    uploadPaymentReceipt: "රිසිට්පතේ ඡායාරූපයක් එක් කරන්න",
+    transferAmount: "මාරු කළ මුදල (LKR)",
+    sendPaymentReceipt: "තහවුරු කිරීමට රිසිට්පත යවන්න",
+    receiptSentForVerification: "තහවුරු කිරීම සඳහා රිසිට්පත සහ මුදල විකුණුම්කරුට යවන ලදී.",
     reviewAnOrder: "බාර දුන් ඇණවුමක් සමාලෝචනය කරන්න",
     orderNumberPlaceholder: "ඇණවුම් අංකය (VD-000001)",
     orderPhonePlaceholder: "ඇණවුමේ දුරකථන අංකය",
@@ -417,7 +427,7 @@ const STOREFRONT_TEXT = {
     sortPriceLow: "விலை: குறைவு முதல்",
     sortPriceHigh: "விலை: அதிகம் முதல்",
     sortName: "பெயர் A-Z",
-    sortStock: "அதிகம் உள்ளவை",
+    sortStock: "கையிருப்பில் உள்ளவை முதலில்",
     filters: "Filters",
     inStockOnly: "Stock உள்ளவை மட்டும்",
     allBrands: "எல்லா brands",
@@ -496,6 +506,11 @@ const STOREFRONT_TEXT = {
     tax: "வரி",
     downloadReceipt: "ரசீது PDF பதிவிறக்கு",
     returnToStorefront: "கடைக்குத் திரும்பு",
+    paymentReceipt: "பணம் செலுத்திய ரசீது",
+    uploadPaymentReceipt: "ரசீதின் படத்தைப் பதிவேற்றவும்",
+    transferAmount: "பரிமாற்றிய தொகை (LKR)",
+    sendPaymentReceipt: "சரிபார்ப்புக்கு ரசீதை அனுப்பவும்",
+    receiptSentForVerification: "ரசீதும் தொகையும் சரிபார்ப்புக்காக விற்பனையாளருக்கு அனுப்பப்பட்டன.",
     reviewAnOrder: "வழங்கப்பட்ட ஆர்டரை மதிப்பிடுங்கள்",
     orderNumberPlaceholder: "ஆர்டர் எண் (VD-000001)",
     orderPhonePlaceholder: "ஆர்டர் தொலைபேசி எண்",
@@ -550,7 +565,7 @@ const STOREFRONT_TEXT = {
 };
 
 export function storefrontText(language) {
-  return { ...STOREFRONT_TEXT.en, ...(STOREFRONT_TEXT[language] || {}) };
+  return { ...STOREFRONT_TEXT.en, ...STOREFRONT_TEXT[language] };
 }
 
 export default STOREFRONT_TEXT;

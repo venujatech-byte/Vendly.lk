@@ -1,4 +1,5 @@
 // Icons used by the order statistics and export button.
+import { escapeCsvCell } from "../utils/csv.js";
 import {
   CircleCheck,
   Clock3,
@@ -191,6 +192,7 @@ function OrdersPage() {
 
   useEffect(() => {
     let requestIsCurrent = true;
+    const controller = new AbortController();
 
     async function loadOrders() {
       if (!business?.id) {
@@ -212,18 +214,16 @@ function OrdersPage() {
           ...(routeDateFrom ? { dateFrom: routeDateFrom } : {}),
           ...(routeDateTo ? { dateTo: routeDateTo } : {}),
           ...(routeCourier ? { courierId: routeCourier } : {}),
-        });
+        }, { signal: controller.signal });
 
         if (requestIsCurrent) {
           setOrders(orderRecords);
         }
       } catch (error) {
+        if (!requestIsCurrent) return;
         console.error("Orders could not be loaded:", error);
-
-        if (requestIsCurrent) {
-          setOrdersError(error);
-          setOrders([]);
-        }
+        setOrdersError(error);
+        setOrders([]);
       } finally {
         if (requestIsCurrent) setIsLoading(false);
       }
@@ -232,6 +232,8 @@ function OrdersPage() {
     loadOrders();
     return () => {
       requestIsCurrent = false;
+      // Stop obsolete page requests when the tenant or active filters change.
+      controller.abort();
     };
   }, [business?.id, filters, routeSearch, routeDateFrom, routeDateTo, routeCourier]);
 
@@ -415,7 +417,6 @@ function OrdersPage() {
   function handleExportShopSales() {
     const activeSales = shopSales.filter((sale) => sale.status !== "voided");
     const columns = ["Sale number", "Customer", "Items", "Subtotal", "Discount", "Total", "Date"];
-    const escape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
     const rows = activeSales.map((sale) => [
       sale.saleNumber,
       sale.customerName || "Walk-in customer",
@@ -425,7 +426,7 @@ function OrdersPage() {
       sale.total,
       `${sale.date} ${sale.time}`,
     ]);
-    const csv = [columns, ...rows].map((row) => row.map(escape).join(",")).join("\r\n");
+    const csv = [columns, ...rows].map((row) => row.map(escapeCsvCell).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
@@ -601,6 +602,7 @@ function OrdersPage() {
           {/* Main expandable orders table with integrated filters and action buttons */}
           {isLoading && orders.length === 0 ? null : (
             <OrderTable
+              businessId={business?.id}
               orders={visibleOrders}
               filterControls={
                 <OrderFilters
@@ -668,6 +670,7 @@ function OrdersPage() {
               paymentTarget.id,
               payment,
             );
+            setOrdersError((error) => error?.code === "payment_not_received" ? null : error);
             // Replaced in place: the row's colour and the balance the courier
             // collects both come from this order, so a stale copy would show
             // the seller a payment they have just recorded as still missing.
@@ -760,7 +763,9 @@ function OrdersPage() {
 
       {(accountError || ordersError) && (
         <p className="dashboard-notice dashboard-notice--error" role="alert">
-          Orders could not be loaded from the Vendly API.
+          {ordersError?.code === "payment_not_received"
+            ? ordersError.message
+            : "Orders could not be loaded from the Vendly API."}
         </p>
       )}
 

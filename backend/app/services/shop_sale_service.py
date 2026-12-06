@@ -6,9 +6,12 @@ from google.cloud import firestore as google_firestore
 
 from app.core.errors import ApiError
 from app.core.serialization import serialize_snapshot
-from app.services.inventory_batches import consume_fifo_batches
+from app.services.inventory_batches import (
+    consume_fifo_batches, get_active_unit_cost, normalize_batches, restore_fifo_batches,
+)
 from app.services.numbers import money_to_minor_units, non_negative_integer
 from app.services.product_service import stock_status
+from app.services.cache_revision_service import mark_cache_changed
 from app.services.text import optional_text, required_text
 from app.services.warranty import warranty_is_active, warranty_snapshot
 
@@ -127,11 +130,22 @@ def create_shop_sale(database, business_id, uid, payload):
             image_url = variant.get("imageUrl") or (media[0].get("url", "") if media else "")
 
             # FIFO batch consumption for accurate cost of goods sold
-            existing_batches = variant.get("inventoryBatches")
+            default_cost = variant.get("costPriceMinor", product.get("costPriceMinor", 0))
+            existing_batches = normalize_batches(
+                variant.get("inventoryBatches"), variant.get("stockOnHand", 0), default_cost,
+            )
+            # Persist a tie-breaker so later reversals retain the order of same-date arrivals.
+            next_order = max((batch.get("fifoOrder", -1) for batch in existing_batches), default=-1) + 1
+            for batch in existing_batches:
+                if "fifoOrder" not in batch:
+                    batch["fifoOrder"] = next_order
+                    next_order += 1
+            allocations = []
             updated_batches, line_cost, weighted_unit_cost, active_cost = consume_fifo_batches(
                 existing_batches,
                 quantity,
-                variant.get("costPriceMinor", product.get("costPriceMinor", 0)),
+                default_cost,
+                consumed_batches=allocations,
             )
             consumed_variant_batches[variant_snapshot.id] = {
                 "batches": updated_batches,
@@ -148,6 +162,7 @@ def create_shop_sale(database, business_id, uid, payload):
                 "quantity": quantity,
                 "unitPriceMinor": price_minor,
                 "unitCostMinor": weighted_unit_cost,
+                "consumedBatches": allocations,
                 "lineTotalMinor": line_total_minor,
                 "mediaUrl": image_url,
                 **warranty_snapshot(product, warranty_started_at),
@@ -217,6 +232,8 @@ def create_shop_sale(database, business_id, uid, payload):
 
             current_transaction.update(product_snapshot.reference, product_updates)
 
+        # Stock and its cache revision commit together for shop sales from either client.
+        mark_cache_changed(database, business_id, "products", current_transaction)
         total_minor = subtotal_minor - discount_minor
         current_transaction.set(sale_ref, {
             "saleNumber": sale_number, "source": "physical-shop", "status": "completed",
@@ -258,6 +275,7 @@ def delete_shop_sale(database, business_id, sale_id, uid):
 
         timestamp = firestore.SERVER_TIMESTAMP
         quantity_by_product = defaultdict(int)
+        restored_variant_batches = {}
         for item in sale.get("items", []):
             quantity = item["quantity"]
             variant_snapshot = variant_snapshots[item["variantId"]]
@@ -265,15 +283,43 @@ def delete_shop_sale(database, business_id, sale_id, uid):
             product = product_snapshots[item["productId"]].to_dict()
             on_hand = variant.get("stockOnHand", 0) + quantity
             available = variant.get("stockAvailable", 0) + quantity
-            current_transaction.update(variant_snapshot.reference, {
+            variant_updates = {
                 "stockOnHand": on_hand, "stockAvailable": available,
                 "stockStatus": stock_status(available, product.get("lowStockThreshold", 0)), "updatedAt": timestamp,
-            })
+            }
+            # Restore the saved cost allocations in the same transaction as the stock reversal.
+            estimated_cost = "consumedBatches" not in item
+            if not estimated_cost:
+                allocations = normalize_batches(item["consumedBatches"])
+                if sum(batch["quantity"] for batch in allocations) != quantity:
+                    raise ApiError("invalid_sale_cost_allocations", "Sale cost allocations need review before stock can be restored.", 409)
+            else:
+                # Older sales only retain an average; identify that estimate instead of inventing original batches.
+                created_at = sale.get("createdAt") or datetime.now(timezone.utc)
+                allocations = [{
+                    "batchId": f"legacy-shop-sale-{sale_id}-{item['variantId']}",
+                    "quantity": quantity, "initialQuantity": quantity,
+                    "unitCostMinor": item.get("unitCostMinor", 0), "estimatedCost": True,
+                    "createdAt": created_at.isoformat() if isinstance(created_at, datetime) else str(created_at),
+                }]
+            existing_batches = normalize_batches(
+                variant.get("inventoryBatches"), variant.get("stockOnHand", 0), variant.get("costPriceMinor", 0),
+            )
+            if estimated_cost:
+                allocations[0]["fifoOrder"] = max((batch.get("fifoOrder", -1) for batch in existing_batches), default=-1) + 1
+            batches = restore_fifo_batches(existing_batches, allocations)
+            active_cost = get_active_unit_cost(batches, variant.get("costPriceMinor", 0))
+            restored_variant_batches[item["variantId"]] = {
+                "inventoryBatches": batches, "costPriceMinor": active_cost,
+            }
+            variant_updates.update(restored_variant_batches[item["variantId"]])
+            current_transaction.update(variant_snapshot.reference, variant_updates)
             current_transaction.set(business_ref.collection("inventoryTransactions").document(), {
                 "productId": item["productId"], "variantId": item["variantId"],
                 "type": "shop-sale-reversal", "quantity": quantity,
                 "stockBefore": on_hand - quantity, "stockAfter": on_hand,
                 "shopSaleId": sale_id, "reference": sale.get("saleNumber", ""),
+                "estimatedCost": estimated_cost or any(batch.get("estimatedCost") is True for batch in allocations),
                 "reason": "Physical shop sale deleted", "performedBy": uid, "createdAt": timestamp,
             })
             quantity_by_product[item["productId"]] += quantity
@@ -288,13 +334,20 @@ def delete_shop_sale(database, business_id, sale_id, uid):
                 available = summary.get("stockAvailable", 0) + amount
                 summaries.append({**summary, "stockOnHand": summary.get("stockOnHand", 0) + amount,
                                   "stockAvailable": available,
-                                  "stockStatus": stock_status(available, product.get("lowStockThreshold", 0))})
+                                  "stockStatus": stock_status(available, product.get("lowStockThreshold", 0)),
+                                  **restored_variant_batches.get(summary.get("id"), {})})
             available_stock = product.get("availableStock", 0) + quantity
-            current_transaction.update(product_snapshot.reference, {
+            product_updates = {
                 "totalStock": product.get("totalStock", 0) + quantity,
                 "availableStock": available_stock, "variantSummaries": summaries,
                 "stockStatus": stock_status(available_stock, product.get("lowStockThreshold", 0)), "updatedAt": timestamp,
-            })
+            }
+            # Keep the product's displayed cost consistent with its restored single variant.
+            if (not product.get("hasSizes") or len(summaries) <= 1) and summaries:
+                product_updates["costPriceMinor"] = summaries[0].get("costPriceMinor", product.get("costPriceMinor", 0))
+            current_transaction.update(product_snapshot.reference, product_updates)
+        if quantity_by_product:
+            mark_cache_changed(database, business_id, "products", current_transaction)
         current_transaction.update(sale_ref, {"status": "voided", "voidedBy": uid, "voidedAt": timestamp, "updatedAt": timestamp})
 
     reverse(transaction)
@@ -314,7 +367,11 @@ def create_warranty_claim(database, business_id, uid, payload):
         claim_quantity = non_negative_integer(payload.get("claimQuantity", 1), "Claim quantity")
         claim_type = required_text(payload.get("claimType", "supplier-warranty"), "Claim handling", 30)
         repair_cost_minor = money_to_minor_units(payload.get("repairCost", 0), "Repair cost")
-        other_expenses_minor = money_to_minor_units(payload.get("otherExpenses", payload.get("otherExpensesMinor", 0)), "Other expenses")
+        # Preserve whole-rupee precedence; the older minor-unit field is already converted.
+        if "otherExpenses" in payload:
+            other_expenses_minor = money_to_minor_units(payload["otherExpenses"], "Other expenses")
+        else:
+            other_expenses_minor = non_negative_integer(payload.get("otherExpensesMinor", 0), "Other expenses")
         reason = required_text(payload.get("reason"), "Warranty reason", 300)
         details = optional_text(payload.get("details"), 1500)
         other_expenses_notes = optional_text(payload.get("otherExpensesNotes", payload.get("expenseNotes")), 500)
@@ -330,46 +387,54 @@ def create_warranty_claim(database, business_id, uid, payload):
     if claim_type != "shop-repair" and repair_cost_minor:
         raise ApiError("validation_error", "Repair cost is only used for shop repairs.", 422)
     business_ref = database.collection("businesses").document(business_id)
-    source_snapshot = business_ref.collection(collection_name).document(source_id).get()
-    if not source_snapshot.exists:
-        raise ApiError("sale_not_found", "The original order or shop sale was not found.", 404)
-    source = source_snapshot.to_dict()
-    source_items = source.get("items", [])
-    if item_index >= len(source_items):
-        raise ApiError("item_not_found", "The selected item is not part of this sale.", 422)
-    item = source_items[item_index]
-    if claim_quantity > item.get("quantity", 0):
-        raise ApiError("validation_error", "Claim quantity cannot exceed the purchased quantity.", 422)
-
-    # Store the exact financial impact with the claim so it remains auditable
-    # even if a seller edits the product price later.
-    base_impact_minor = 0
-    if claim_type == "shop-warranty":
-        base_impact_minor = item.get("unitPriceMinor", 0) * claim_quantity
-    elif claim_type == "shop-repair":
-        base_impact_minor = repair_cost_minor
-    
-    total_expenses_minor = base_impact_minor + other_expenses_minor
-    revenue_impact_minor = total_expenses_minor
-
-    business = business_ref.get().to_dict() or {}
-    sequence = business.get("nextWarrantyClaimSequence", 1)
+    source_ref = business_ref.collection(collection_name).document(source_id)
     claim_ref = business_ref.collection("warrantyClaims").document()
-    timestamp = firestore.SERVER_TIMESTAMP
-    claim_ref.set({
-        "claimNumber": f"WC-{sequence:06d}", "sourceType": source_type, "sourceId": source_id,
-        "sourceNumber": source.get("orderNumber") or source.get("saleNumber"),
-        "customerName": source.get("customerSnapshot", {}).get("name") or source.get("customerName", "Walk-in customer"),
-        "phoneNumber": source.get("customerSnapshot", {}).get("phoneNumber") or source.get("phoneNumber", ""),
-        "item": item, "itemIndex": item_index, "claimQuantity": claim_quantity,
-        "claimType": claim_type, "repairCostMinor": repair_cost_minor,
-        "otherExpensesMinor": other_expenses_minor,
-        "otherExpensesNotes": other_expenses_notes,
-        "revenueImpactMinor": revenue_impact_minor,
-        "totalExpensesMinor": total_expenses_minor,
-        "reason": reason, "details": details, "status": "open",
-        "createdBy": uid, "createdAt": timestamp, "updatedAt": timestamp,
-    })
-    business_ref.update({"nextWarrantyClaimSequence": sequence + 1, "updatedAt": timestamp})
+    transaction = database.transaction()
+
+    # Recheck the source and reserve the claim number in the same atomic save.
+    @google_firestore.transactional
+    def save(current_transaction):
+        source_snapshot = source_ref.get(transaction=current_transaction)
+        if not source_snapshot.exists:
+            raise ApiError("sale_not_found", "The original order or shop sale was not found.", 404)
+        source = source_snapshot.to_dict()
+        source_items = source.get("items", [])
+        if item_index >= len(source_items):
+            raise ApiError("item_not_found", "The selected item is not part of this sale.", 422)
+        item = source_items[item_index]
+        if claim_quantity > item.get("quantity", 0):
+            raise ApiError("validation_error", "Claim quantity cannot exceed the purchased quantity.", 422)
+
+        # Store the exact financial impact with the claim so it remains auditable
+        # even if a seller edits the product price later.
+        base_impact_minor = 0
+        if claim_type == "shop-warranty":
+            base_impact_minor = item.get("unitPriceMinor", 0) * claim_quantity
+        elif claim_type == "shop-repair":
+            base_impact_minor = repair_cost_minor
+
+        total_expenses_minor = base_impact_minor + other_expenses_minor
+        revenue_impact_minor = total_expenses_minor
+
+        business = business_ref.get(transaction=current_transaction).to_dict() or {}
+        sequence = business.get("nextWarrantyClaimSequence", 1)
+        timestamp = firestore.SERVER_TIMESTAMP
+        current_transaction.set(claim_ref, {
+            "claimNumber": f"WC-{sequence:06d}", "sourceType": source_type, "sourceId": source_id,
+            "sourceNumber": source.get("orderNumber") or source.get("saleNumber"),
+            "customerName": source.get("customerSnapshot", {}).get("name") or source.get("customerName", "Walk-in customer"),
+            "phoneNumber": source.get("customerSnapshot", {}).get("phoneNumber") or source.get("phoneNumber", ""),
+            "item": item, "itemIndex": item_index, "claimQuantity": claim_quantity,
+            "claimType": claim_type, "repairCostMinor": repair_cost_minor,
+            "otherExpensesMinor": other_expenses_minor,
+            "otherExpensesNotes": other_expenses_notes,
+            "revenueImpactMinor": revenue_impact_minor,
+            "totalExpensesMinor": total_expenses_minor,
+            "reason": reason, "details": details, "status": "open",
+            "createdBy": uid, "createdAt": timestamp, "updatedAt": timestamp,
+        })
+        current_transaction.update(business_ref, {"nextWarrantyClaimSequence": sequence + 1, "updatedAt": timestamp})
+
+    save(transaction)
     return serialize_snapshot(claim_ref.get())
 

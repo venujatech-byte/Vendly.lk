@@ -1,10 +1,12 @@
 import uuid
 from datetime import datetime, timezone
 from firebase_admin import auth, firestore
+from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.core.errors import ApiError
 from app.core.serialization import serialize_snapshot
 from app.services.text import required_text
+from app.services import realtime_access_service
 
 
 ROLE_PERMISSIONS = {
@@ -90,9 +92,11 @@ def validate_member_payload(payload, require_email=True):
             {"allowedRoles": sorted(list(ROLE_PERMISSIONS) + ["custom"])},
         )
 
-    # Check for custom permissions in payload
+    # Preset roles use server-defined grants; only Custom accepts permission overrides.
     custom_perms = payload.get("permissions")
-    if custom_perms is not None and isinstance(custom_perms, list):
+    if role in ROLE_PERMISSIONS:
+        permissions = list(ROLE_PERMISSIONS[role])
+    elif isinstance(custom_perms, list):
         cleaned_permissions = set()
         for perm in custom_perms:
             perm_str = str(perm).strip().lower()
@@ -102,12 +106,9 @@ def validate_member_payload(payload, require_email=True):
                 cleaned_permissions.update(MODULE_PERMISSIONS[perm_str])
             elif perm_str in AVAILABLE_PERMISSIONS:
                 cleaned_permissions.add(perm_str)
-                prefix = perm_str.split(":", 1)[0]
-                if prefix in MODULE_PERMISSIONS:
-                    cleaned_permissions.add(prefix)
         permissions = sorted(list(cleaned_permissions))
     else:
-        permissions = ROLE_PERMISSIONS.get(role, ["orders:read", "inventory:read"])
+        permissions = ["orders:read", "inventory:read"]
 
     return {"email": email, "role": role, "permissions": permissions}
 
@@ -151,11 +152,12 @@ def list_members(database, business_id):
 
 
 def list_invitations(database, business_id):
+    # Fetch pending invitations only, within this business.
     snapshots = (
         database.collection("businesses")
         .document(business_id)
         .collection("invitations")
-        .where("status", "==", "pending")
+        .where(filter=FieldFilter("status", "==", "pending"))
         .stream()
     )
     invitations = []
@@ -201,8 +203,8 @@ def add_member(database, business_id, invited_by, payload):
     # 2. Check if an active invitation already exists for this email in this business
     existing_invitations = list(
         business_reference.collection("invitations")
-        .where("email", "==", member_data["email"])
-        .where("status", "==", "pending")
+        .where(filter=FieldFilter("email", "==", member_data["email"]))
+        .where(filter=FieldFilter("status", "==", "pending"))
         .stream()
     )
     if existing_invitations:
@@ -322,7 +324,9 @@ def update_member(database, business_id, member_uid, payload, updated_by=None):
             )
         changes["status"] = status
 
-    member_reference.update(changes)
+    # Revoke reduced rights before the edit while preserving unaffected subscriptions.
+    with realtime_access_service.changing_business_member_access(database, business_id, member_uid, changes):
+        member_reference.update(changes)
     return next(
         member
         for member in list_members(database, business_id)
@@ -357,7 +361,9 @@ def remove_member(database, business_id, member_uid, removed_by=None):
             403,
         )
 
-    member_reference.delete()
+    # Keep realtime access blocked until the deleted membership is mirrored.
+    with realtime_access_service.changing_business_member_access(database, business_id, member_uid):
+        member_reference.delete()
 
     # Clean up user's businessIds
     user_reference = database.collection("users").document(member_uid)
@@ -409,10 +415,11 @@ def claim_pending_invitations_for_user(database, firebase_user):
         return []
 
     try:
+        # Match pending invitations to the verified user's email.
         invitations = list(
             database.collection("businessInvitations")
-            .where("email", "==", email)
-            .where("status", "==", "pending")
+            .where(filter=FieldFilter("email", "==", email))
+            .where(filter=FieldFilter("status", "==", "pending"))
             .stream()
         )
     except Exception:
@@ -429,19 +436,21 @@ def claim_pending_invitations_for_user(database, firebase_user):
         role = inv.get("role") or "viewer"
         permissions = inv.get("permissions") or ROLE_PERMISSIONS.get(role, ["orders:read"])
 
-        # Create active member document
-        database.collection("businesses").document(business_id).collection("members").document(uid).set(
-            {
-                "uid": uid,
-                "role": role,
-                "permissions": permissions,
-                "status": "active",
-                "invitedBy": inv.get("invitedBy", ""),
-                "joinedAt": firestore.SERVER_TIMESTAMP,
-                "updatedAt": firestore.SERVER_TIMESTAMP,
-            },
-            merge=True,
-        )
+        # Publish the accepted invitation and its realtime rights as one guarded change.
+        membership = {
+            "uid": uid,
+            "role": role,
+            "permissions": permissions,
+            "status": "active",
+            "invitedBy": inv.get("invitedBy", ""),
+            "joinedAt": firestore.SERVER_TIMESTAMP,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }
+        with realtime_access_service.changing_business_member_access(database, business_id, uid, membership):
+            database.collection("businesses").document(business_id).collection("members").document(uid).set(
+                membership,
+                merge=True,
+            )
 
         timestamp = firestore.SERVER_TIMESTAMP
         inv_updates = {

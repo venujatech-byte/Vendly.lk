@@ -10,6 +10,9 @@ Only real boundaries are faked: Firestore, the AI provider, and the other
 services. The ordering under test is the production code.
 """
 
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
 from app.services import public_chat_service
@@ -156,6 +159,8 @@ def chat(monkeypatch):
 
     patches = {
         "authorize_public_chat_session": lambda *a, **k: (snapshot, session),
+        # Keep real message saves on fake Firestore instead of contacting live RTDB.
+        "get_rtdb_reference": lambda *a, **k: None,
         "save_chat_message": lambda *a, **k: None,
         "session_catalog": lambda *a: {"business": {"name": "VS Tech", "storefrontFaq": ""},
                                        "products": products},
@@ -197,6 +202,21 @@ def test_a_product_question_does_not_touch_the_cart(chat):
     assert chat.state == "browsing"
 
 
+@pytest.mark.parametrize("link,expected", [("shoe-link", "shoes"), ("foreign-link", "buds")])
+def test_shared_chat_product_link_context_is_limited_to_this_stores_catalogue(chat, monkeypatch, link, expected):
+    # A new product link may change the subject, but never resolve another seller's product.
+    products = catalogue()
+    products[1]["shortCode"] = "shoe-link"
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {"products": products, "business": {"name": "VS Tech"}})
+    chat.session.update({"sharedConversation": True, "selectedProductId": "buds"})
+    chat.intent_holder["value"] = {"intent": "product_question", "language": "en"}
+    response = answer_public_message(FakeBusinessDatabase(chat.bank), "session-1", "token", {
+        "message": "tell me about this product", "productCode": link,
+    })
+    assert response["product"]["id"] == expected
+    assert chat.cart == []
+
+
 def test_ordering_asks_the_quantity_before_adding_anything(chat):
     reply = chat.say("mata GM2 pro ona", intent="start_order",
                      productQuery="GM2 pro", quantity=0, quantityMode="total")
@@ -209,6 +229,26 @@ def test_ordering_asks_the_quantity_before_adding_anything(chat):
 
     assert chat.cart == [{"variantId": "v-buds", "quantity": 2}]
     assert chat.state == "browsing"
+
+
+@pytest.mark.parametrize("command, intent", [("skip", None), ("Cancel!", None), ("cancel this item", "cancel_order")])
+def test_skipping_quantity_keeps_the_rest_of_the_cart(chat, command, intent):
+    chat.session.update({
+        "cart": [{"variantId": "v-xl", "quantity": 1}],
+        "orderId": "previous-order",
+    })
+    prompt = chat.say("I want GM2 Pro Earbuds", intent="start_order", productQuery="GM2 pro")
+    assert chat.state == "awaiting-item-quantity"
+    assert "skip" in prompt["suggestions"]
+    assert chat.session["pendingVariantId"] == "v-buds"
+
+    reply = chat.say(command, intent=intent)
+
+    assert reply["state"] == "browsing"
+    assert "skipped that item" in reply["message"]
+    assert chat.cart == [{"variantId": "v-xl", "quantity": 1}]
+    assert chat.session["pendingVariantId"] == ""
+    assert chat.session["orderId"] == "previous-order"
 
 
 def test_a_stated_quantity_skips_the_question(chat):
@@ -315,13 +355,13 @@ def test_changing_your_mind_escapes_the_variant_question(chat):
     assert chat.state != "awaiting-variant"
 
 
-def test_a_named_size_is_accepted_and_capped_at_stock(chat):
-    chat.say("I want 5 Runner Shoes size XL", intent="start_order",
+def test_a_named_size_with_unavailable_quantity_is_rejected(chat):
+    reply = chat.say("I want 5 Runner Shoes size XL", intent="start_order",
              productQuery="Runner Shoes", sizeQuery="XL", quantity=5,
              quantityMode="total")
 
-    # Only one XL exists.
-    assert chat.cart == [{"variantId": "v-xl", "quantity": 1}]
+    assert chat.cart == []
+    assert "try a smaller quantity" in reply["message"]
 
 
 def test_a_delivery_question_asks_for_the_district_then_quotes_it(chat):
@@ -382,6 +422,65 @@ def test_a_full_order_reaches_confirmation_with_a_real_total(chat, monkeypatch):
     assert "9,000.00" in reply["message"]
     assert "450.00" in reply["message"]
     assert "9,450.00" in reply["message"]
+    labels = ("Customer:", "Delivery address:", "Items:", "Delivery to ", "Total:", "Payment:")
+    summary_lines = [line.strip() for line in reply["message"].splitlines() if ":" in line]
+    assert len(summary_lines) == len(labels)
+    assert all(line.startswith(label) for line, label in zip(summary_lines, labels))
+
+
+@pytest.mark.parametrize("translation_keeps_markers", [True, False])
+def test_checkout_details_stay_out_of_ai_requests_and_history(chat, monkeypatch, translation_keeps_markers):
+    provider_inputs = []
+    saved_messages = []
+    monkeypatch.setattr(public_chat_service, "save_chat_message", REAL_SAVE_CHAT_MESSAGE)
+    monkeypatch.setattr(public_chat_service, "get_rtdb_reference", lambda path: (
+        SimpleNamespace(push=saved_messages.append)
+        if path.startswith("chatMessages/") else None
+    ))
+    monkeypatch.setattr(public_chat_service, "storefront_intent", REAL_STOREFRONT_INTENT)
+    monkeypatch.setattr(public_chat_service, "generate_storefront_intent", lambda *args: provider_inputs.append(args))
+    monkeypatch.setattr(public_chat_service, "detect_chat_language", lambda text: provider_inputs.append(text))
+
+    def translate(text, language):
+        provider_inputs.append(text)
+        if language == "si":
+            return f"සිංහල {text}" if translation_keeps_markers else text.replace("VENDLY_PRIVATE_", "")
+        return text
+
+    monkeypatch.setattr(public_chat_service, "translate_chat_message", translate)
+    chat.session.update({
+        "state": "collecting-name",
+        "cart": [{"variantId": "v-buds", "quantity": 2}],
+        "recentTurns": [{"role": "customer", "text": "Legacy private delivery detail"}],
+    })
+
+    # The UI and seller history retain the real checkout values.
+    name = "Synthetic Checkout Customer Name"
+    details = [name, "0770000123", "0710000456", "Synthetic Apartment Number Twelve",
+               "Colombo", "Synthetic Nearest City", "Leave by the synthetic side gate"]
+    greeting = chat.say(name)
+    assert name in greeting["message"]
+    for detail in details[1:]:
+        chat.say(detail)
+    assert chat.session["language"] == "en"
+    chat.session["language"] = "si"
+    summary = chat.say("cash on delivery")
+    assert summary["state"] == "awaiting-confirmation"
+    assert summary["message"].startswith("සිංහල ") == translation_keeps_markers
+    for detail in details:
+        assert detail in summary["message"]
+        assert any(message["message"] == detail for message in saved_messages)
+    assert "VENDLY_PRIVATE_" not in summary["message"]
+    assert "\n\n" in summary["message"]
+
+    # A later normal provider call can still use shopping context.
+    chat.session["recentTurns"].append({"role": "customer", "text": "Unmarked mixed-version reply"})
+    chat.say("show my cart")
+    assert any(isinstance(item, tuple) for item in provider_inputs)
+    assert "cash on delivery" in str(provider_inputs)
+    for detail in [*details, "Legacy private delivery detail", "Unmarked mixed-version reply"]:
+        assert detail not in str(provider_inputs)
+        assert detail not in str(chat.session["recentTurns"])
 
 
 def test_a_name_is_never_classified_as_an_intent(chat, monkeypatch):
@@ -830,12 +929,49 @@ def test_a_seller_with_no_bank_details_says_cash_on_delivery_only(chat):
     assert chat.session["customerDraft"].get("paymentMethod") is None
 
 
+def test_whatsapp_checkout_keeps_bank_details_in_vendly(chat, monkeypatch):
+    chat.session["channel"] = "whatsapp"
+    chat.bank = BANK
+    reply = chat.say("can I do a bank transfer?")
+    assert "private payment link" in reply["message"]
+    assert BANK["accountNumber"] not in reply["message"]
+    assert not chat.session["customerDraft"].get("paymentMethod")
+
+    create = Mock(return_value={"id": "o1", "orderNumber": "VD-TEST", "subtotalMinor": 900000,
+                                "deliveryFeeMinor": 45000, "totalAmountMinor": 945000})
+    monkeypatch.setattr(public_chat_service, "create_public_chat_order", create)
+    for line in ["I want to order GM2 Pro Earbuds", "2", "that's all", "Test Customer", "0771234567",
+                 "skip", "1 Example Road", "Colombo", "Nugegoda", "skip", "half bank transfer",
+                 "confirm order"]:
+        chat.say(line)
+    assert chat.state == "completed"
+    assert create.call_args.args[3]["paymentMethod"] == "deposit"
+
+
+def test_whatsapp_photo_card_selects_and_orders_exact_catalog_product(chat):
+    chat.session["channel"] = "whatsapp"
+    database = FakeBusinessDatabase(chat.bank)
+    detail = answer_public_message(database, "session-1", "token", {"message": "show selected product"},
+                                   whatsapp_product_id="buds")
+    assert detail["action"] == "show-product"
+    assert detail["product"]["name"] == "GM2 Pro Earbuds"
+    assert chat.session["selectedProductId"] == "buds"
+
+    quantity = answer_public_message(database, "session-1", "token", {"message": "I want to order"},
+                                     whatsapp_product_id="buds")
+    assert quantity["state"] == "awaiting-item-quantity"
+    assert "4,500.00" in quantity["message"]
+    chat.say("2")
+    assert chat.cart == [{"variantId": "v-buds", "quantity": 2}]
+    assert chat.say("that's all")["state"] == "collecting-name"
+
+
 def test_the_recorded_payment_method_reaches_the_order(chat, monkeypatch):
     created = []
     monkeypatch.setattr(
         public_chat_service,
         "create_public_chat_order",
-        lambda _db, _sid, _tok, payload: created.append(payload)
+        lambda _db, _sid, _tok, payload, **_kwargs: created.append(payload)
         or {"id": "o1", "orderNumber": "VD-000014", "subtotalMinor": 900000,
             "deliveryFeeMinor": 45000, "totalAmountMinor": 945000},
     )
@@ -866,7 +1002,7 @@ def test_a_plain_order_is_still_cash_on_delivery(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service,
         "create_public_chat_order",
-        lambda _db, _sid, _tok, payload: created.append(payload)
+        lambda _db, _sid, _tok, payload, **_kwargs: created.append(payload)
         or {"id": "o1", "orderNumber": "VD-000015", "subtotalMinor": 900000,
             "deliveryFeeMinor": 45000, "totalAmountMinor": 945000},
     )
@@ -892,7 +1028,7 @@ def test_the_stated_deposit_amount_is_captured_and_sent_to_the_order(chat, monke
     monkeypatch.setattr(
         public_chat_service,
         "create_public_chat_order",
-        lambda _db, _sid, _tok, payload: created.append(payload)
+        lambda _db, _sid, _tok, payload, **_kwargs: created.append(payload)
         or {"id": "o1", "orderNumber": "VD-000016", "subtotalMinor": 900000,
             "deliveryFeeMinor": 45000, "totalAmountMinor": 945000},
     )
@@ -913,6 +1049,36 @@ def test_the_stated_deposit_amount_is_captured_and_sent_to_the_order(chat, monke
 
     assert created[0]["depositChoice"] == "part"
     assert created[0]["paymentMethod"] == "deposit"
+
+
+def test_chat_shows_the_new_price_before_accepting_confirmation(chat, monkeypatch):
+    from app.core.errors import ApiError
+
+    create = Mock(side_effect=[
+        ApiError("checkout_quote_changed", "Price changed.", 409, {
+            "subtotalMinor": 500000, "deliveryFeeMinor": 45000,
+            "unitPricesMinor": {"v-buds": 500000},
+        }),
+        {"id": "o1", "orderNumber": "VD-TEST", "subtotalMinor": 500000,
+         "deliveryFeeMinor": 45000, "totalAmountMinor": 545000},
+    ])
+    monkeypatch.setattr(public_chat_service, "create_public_chat_order", create)
+
+    for message in ["I want to order GM2 Pro Earbuds", "1", "that's all",
+                    "Test Customer", "0771234567", "skip", "1 Example Road",
+                    "Colombo", "Nugegoda", "skip", "cash on delivery"]:
+        chat.say(message)
+    assert chat.state == "awaiting-confirmation"
+
+    quote = chat.say("confirm order")
+    assert chat.state == "awaiting-confirmation"
+    assert "Total: LKR 5,450.00" in quote["message"]
+    assert quote["cartSummary"][0]["lineTotalMinor"] == 500000
+    assert create.call_args.kwargs["confirmed_amounts"]["subtotalMinor"] == 450000
+
+    chat.say("confirm order")
+    assert chat.state == "completed"
+    assert create.call_args.kwargs["confirmed_amounts"]["subtotalMinor"] == 500000
 
 
 def test_a_full_transfer_is_captured_as_full(chat):
@@ -946,7 +1112,7 @@ def test_suggestions_follow_the_conversation(chat):
     # Being asked how many: offer the numbers, nothing else.
     reply = chat.say("mata GM2 pro ona", intent="start_order",
                      productQuery="GM2 pro", quantity=0, quantityMode="total")
-    assert reply["suggestions"] == ["qty-1", "qty-2", "qty-3"]
+    assert reply["suggestions"] == ["qty-1", "qty-2", "qty-3", "skip"]
 
     # With items in the cart, finishing becomes the useful next step.
     reply = chat.say("2", intent="set_quantity", quantity=2, quantityMode="total")
@@ -1209,6 +1375,27 @@ def test_best_among_them_compares_the_products_on_screen(chat, monkeypatch):
     assert "wins on build quality" in reply["message"]
 
 
+def test_ai_can_resolve_an_unlisted_followup_to_the_products_just_shown(chat, monkeypatch):
+    scopes = []
+    monkeypatch.setattr(
+        public_chat_service,
+        "generate_catalogue_answer",
+        lambda question, scope, *a: scopes.append([item["id"] for item in scope])
+        or "GM2 Pro Earbuds are the best fit for you.",
+    )
+    chat.session["lastShownProductIds"] = ["buds", "shoes"]
+
+    reply = chat.say(
+        "oyala pennapu eken mata galapenne mokakda",
+        intent="recommend_product",
+        productScope="shown",
+        language="si",
+    )
+
+    assert scopes == [["buds", "shoes"]]
+    assert "best fit" in reply["message"]
+
+
 def test_a_comparison_needs_more_than_one_product_on_screen(chat, monkeypatch):
     scopes = []
     monkeypatch.setattr(
@@ -1240,6 +1427,19 @@ def test_checking_the_cart_mid_checkout_does_not_restart_it(chat):
     # asked for their name again from the top.
     assert chat.state == "collecting-name"
     assert "GM2" in reply["message"]
+
+
+@pytest.mark.parametrize("intent", [None, "product_question", "show_cart", "cancel_order"])
+def test_checkout_button_command_starts_contact_collection_with_a_cart(chat, intent):
+    chat.say("I want GM2 Pro Earbuds", intent="start_order", productQuery="GM2 pro", quantity=1)
+    assert chat.state == "browsing"
+    assert chat.cart == [{"variantId": "v-buds", "quantity": 1}]
+
+    reply = chat.say("that is everything", intent=intent)
+
+    assert reply["action"] == "collect-name"
+    assert reply["state"] == "collecting-name"
+    assert reply["cart"] == [{"variantId": "v-buds", "quantity": 1}]
 
 
 def open_order(status="needs-confirmation"):
@@ -1418,10 +1618,15 @@ def test_compare_returns_a_table_and_no_verdict(chat, monkeypatch):
 
 
 def test_the_best_product_path_is_untouched(chat, monkeypatch):
+    calls = []
+    chat.session["recentTurns"] = [
+        {"role": "customer", "text": "show me these earbuds", "aiHistoryVersion": 1},
+        {"role": "assistant", "text": "Here are the earbuds.", "aiHistoryVersion": 1},
+    ]
     monkeypatch.setattr(
         public_chat_service,
         "generate_catalogue_answer",
-        lambda *a, **k: "The GM2 Pro Earbuds are the better buy. [ANSWERED]",
+        lambda *a, **k: calls.append(a) or "The GM2 Pro Earbuds are the better buy. [ANSWERED]",
     )
     monkeypatch.setattr(
         public_chat_service,
@@ -1433,9 +1638,10 @@ def test_the_best_product_path_is_untouched(chat, monkeypatch):
     reply = chat.say("what is best from these", intent="product_question")
 
     assert "better buy" in reply["message"]
+    assert calls[0][-1] == chat.session["recentTurns"][:2]
 
 
-def test_a_comparison_falls_back_to_stored_facts_when_the_ai_is_down(chat, monkeypatch):
+def test_comparison_still_includes_catalogue_prices_when_ai_is_down(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service, "generate_comparison_answer", lambda *a, **k: None,
     )
@@ -1443,11 +1649,8 @@ def test_a_comparison_falls_back_to_stored_facts_when_the_ai_is_down(chat, monke
 
     reply = chat.say("compare these two", intent="product_question")
 
-    # Rate limited is the normal case on the free tier. A table from stored
-    # fields is worse than the model reading the descriptions, but it is an
-    # answer.
-    assert "|" in reply["message"]
-    assert "Price" in reply["message"]
+    assert "| Price | LKR 4,500.00 | LKR 9,000.00 |" in reply["message"]
+    assert "Availability" not in reply["message"]
 
 
 def test_a_named_category_is_compared_without_anything_on_screen(chat, monkeypatch):
@@ -1468,9 +1671,28 @@ def test_a_named_category_is_compared_without_anything_on_screen(chat, monkeypat
     # what happened to be listed before it - here, nothing was.
     reply = chat.say("compare the earbuds", intent="product_question")
 
-    assert "compared |" in reply["message"]
+    assert "| Price |" in reply["message"]
     assert len(reply["products"]) > 1
     assert all(item["categoryName"] == "Earbuds" for item in reply["products"])
+
+
+def test_whatsapp_compares_the_current_product_in_readable_sections(chat, monkeypatch):
+    chat.session["channel"] = "whatsapp"
+    products = big_catalogue()
+    products[6]["description"] = "Bluetooth 5.3. Up to 8 hours of playback."
+    monkeypatch.setattr(public_chat_service, "generate_comparison_answer", lambda *_a, **_k: None)
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *a: {
+        "business": {"name": "Test Store"}, "products": products,
+    })
+    response = answer_public_message(
+        FakeBusinessDatabase(chat.bank), "session-1", "token", {"message": "compare similar products"},
+        whatsapp_product_id="p6",
+    )
+    assert [product["id"] for product in response["products"]] == ["p6", "p0", "p3", "p9"]
+    assert "*Product 6*\nPrice: LKR 1,000.06\nBluetooth connectivity: Bluetooth 5.3" in response["message"]
+    assert "Battery life: Up to 8 hours of playback" in response["message"]
+    assert "|" not in response["message"]
+    assert response["comparison"] is True
 
 
 def test_comparing_one_product_asks_what_to_compare_it_with(chat):
@@ -1532,6 +1754,123 @@ def test_a_feature_request_filters_the_category_without_calling_the_ai(chat, mon
     assert "water resistant" in reply["message"]
 
 
+@pytest.mark.parametrize(("question", "language", "single_product", "expected_ids"), [
+    ("Oyalage anc thiyena earbuds monada", "si", False, ["pro"]),
+    ("ඔයාලගේ ANC තියෙන earbuds මොනවාද?", "si", False, ["pro"]),
+    ("Ungalidam ANC earbuds irukka?", "ta", False, ["pro"]),
+    ("Do you have ANC earbuds?", "en", True, []),
+    ("Do you have ANC earbuds under LKR 5,000?", "en", False, []),
+    ("Do you have ANC earbuds under LKR 7,000?", "en", False, ["pro"]),
+])
+def test_storefront_availability_uses_the_named_feature(
+    chat, monkeypatch, question, language, single_product, expected_ids,
+):
+    lite = {**catalogue()[0], "name": "Buds Lite Earbuds", "description": "ENC for calls. No ANC."}
+    pro = {**lite, "id": "pro", "name": "Buds Pro ANC Earbuds", "sellingPriceMinor": 600000,
+           "description": "Active noise cancellation is supported."}
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"},
+        "products": [lite] if single_product else [lite, pro],
+    })
+
+    # Availability stays read-only even if the classifier guesses an order.
+    reply = chat.say(question, intent="start_order")
+
+    assert [item["id"] for item in reply["products"]] == expected_ids
+    assert chat.session["language"] == language
+    assert chat.state == "browsing"
+    assert chat.cart == []
+    assert "ANC" in reply["message"]
+    assert "oyala" not in reply["message"].casefold()
+
+
+@pytest.mark.parametrize(("topic", "question", "intent"), [
+    ("deliveryTime", "How many days does delivery take?", None),
+    ("deliveryAreas", "Where do you deliver?", None),
+    ("warrantyClaim", "Warranty claim karanne kohomada?", None),
+    ("returns", "திருப்பிக் கொடுப்பது எப்படி?", None),
+    ("exchanges", "මේක මාරු කරගන්න පුළුවන්ද?", None),
+    ("openingHours", "Are you open on Sundays?", "policy_question"),
+    ("paymentMethods", "Do you accept bank transfer?", None),
+])
+def test_saved_policy_answers_work_with_a_product_selected(chat, monkeypatch, topic, question, intent):
+    answer = "Our saved answer for this question."
+    chat.session["selectedProductId"] = "buds"
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"storefrontPolicyAnswers": {topic: answer}, "storefrontFaq": "Old policy notes."},
+        "products": catalogue(),
+    })
+
+    reply = chat.say(question, intent=intent, policyTopic=topic)
+
+    assert reply["message"] == answer
+    assert reply["action"] == "conversation"
+    assert chat.session["selectedProductId"] == "buds"
+    assert chat.cart == []
+
+
+def test_legacy_policy_notes_still_reach_the_model(chat, monkeypatch):
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"storefrontFaq": "Exchanges are available within 10 days."},
+        "products": catalogue(),
+    })
+
+    def answer_from_policy(question, products, language, policies, history):
+        assert products == []
+        assert policies == "Exchanges are available within 10 days."
+        return "You can exchange it within 10 days. [ANSWERED]"
+
+    monkeypatch.setattr(public_chat_service, "generate_catalogue_answer", answer_from_policy)
+
+    assert chat.say("How can I exchange it?")["message"] == "You can exchange it within 10 days."
+
+
+@pytest.mark.parametrize("correction", [
+    "powerbanks neme mata earbuds vala visthara dana ganna ona.",
+    "Not powerbanks, but show me earbuds.",
+])
+def test_storefront_follows_the_corrected_category_after_an_anc_search(chat, monkeypatch, correction):
+    earbuds = {**catalogue()[0], "description": "ENC for calls."}
+    power_bank = {**catalogue()[1], "name": "Travel Power Bank", "categoryName": "PowerBanks"}
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": [power_bank, earbuds],
+    })
+
+    chat.say("show me powerbanks")
+    anc = chat.say("mata anc thiyena earbuds ewanavada")
+    assert anc["products"] == []
+    assert "ANC" in anc["message"]
+    assert "ewanavada" not in anc["message"].casefold()
+
+    # The explicit correction wins even when the classifier returns the prior category.
+    reply = chat.say(correction, intent="show_category", categoryQuery="PowerBanks")
+    assert [item["id"] for item in reply["products"]] == ["buds"]
+    assert chat.session["lastCategoryShown"] == "Earbuds"
+    assert "Earbuds" in reply["message"]
+    if "neme" in correction:
+        assert reply["language"] == "si"
+        assert "මෙන්න" in reply["message"]
+    assert chat.cart == []
+
+
+def test_storefront_answers_anc_for_the_named_product(chat, monkeypatch):
+    lite = {**catalogue()[0], "description": "ENC for calls. No ANC."}
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": [lite],
+    })
+    monkeypatch.setattr(
+        public_chat_service, "generate_product_answer",
+        lambda *_: "It has ANC. " + public_chat_service.ANSWERED_MARKER,
+    )
+
+    reply = chat.say("Do you have ANC on the GM2 Pro Earbuds?", intent="product_question")
+
+    assert reply["action"] == "product-answer"
+    assert "No ANC" in reply["message"]
+    assert "It has ANC" not in reply["message"]
+    assert chat.cart == []
+
+
 def test_a_feature_nobody_has_is_said_plainly(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service,
@@ -1544,9 +1883,8 @@ def test_a_feature_nobody_has_is_said_plainly(chat, monkeypatch):
                      intent="show_category", categoryQuery="Smart watch")
 
     # The AI is stubbed to None here, standing in for a rate limited provider.
-    # A plain "we do not have it" plus alternatives beats both a wrong yes and
-    # a dead end.
-    assert "do not have any" in reply["message"]
+    # Missing specifications cannot prove the seller has no matches.
+    assert "couldn’t verify" in reply["message"]
     assert reply["products"], "an outright no with nothing beside it ends the chat"
 
 
@@ -1657,7 +1995,7 @@ def test_a_sinhala_feature_question_is_not_answered_with_products_lacking_it(
     # Both watches matched on "smart watch" and the bot asked which one was
     # meant - about two products that neither take a SIM. The Sinhala request
     # words were also being read as features, so nothing could ever match.
-    assert "do not have any" in reply["message"]
+    assert "couldn’t verify" in reply["message"]
     assert "which one" not in reply["message"].lower()
 
 
@@ -1748,6 +2086,150 @@ def test_a_question_about_one_product_is_not_treated_as_a_filter(chat, monkeypat
     assert reply["action"] in {"show-product", "product-answer"}
 
 
+def test_a_new_product_question_without_punctuation_gets_a_focused_answer(chat, monkeypatch):
+    monkeypatch.setattr(
+        public_chat_service, "generate_product_answer",
+        lambda *_: "The case supports wireless charging. [ANSWERED]",
+    )
+    reply = chat.say("GM2 Pro Earbuds case eka wireless charge karanna puluwanda",
+                     intent="product_question", searchTerms="case wireless charging")
+
+    assert reply["action"] == "product-answer"
+    assert reply["message"] == "The case supports wireless charging."
+    assert chat.cart == []
+
+
+def test_a_classified_product_question_does_not_need_question_marks_or_search_terms(chat, monkeypatch):
+    monkeypatch.setattr(
+        public_chat_service,
+        "generate_product_answer",
+        lambda *_args, **_kwargs: "The listing does not mention aptX support. "
+        + public_chat_service.MISSING_FACT_MARKER,
+    )
+
+    reply = chat.say(
+        "Does the GM2 Pro Earbuds support aptX",
+        intent="product_question",
+        productQuery="GM2 Pro Earbuds",
+    )
+
+    assert reply["action"] == "product-answer"
+    assert "aptX" in reply["message"]
+    assert chat.cart == []
+
+
+def test_romanized_product_reply_keeps_the_answer_and_flags_the_missing_detail(chat, monkeypatch):
+    product = {**catalogue()[0], "description": "Up to 8 hours of playback."}
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": [product],
+    })
+    answer = "Playback eka up to 8 hours. Water resistance gana listing eke sadahan wela na."
+    monkeypatch.setattr(public_chat_service, "generate_product_answer", lambda *_: f"{answer} [NO_DATA]")
+    questions = []
+    monkeypatch.setattr(public_chat_service, "notify_seller_attention", lambda *args: questions.append(args[3]))
+    message = "GM2 Pro Earbuds battery eka kochchara da? Wessata use karanna puluwanda?"
+
+    reply = chat.say(message, intent="product_question", language="si")
+
+    assert reply["message"] == f"{answer} E gana mama balala kiyannam."
+    assert reply["language"] == "si"
+    assert questions == [message]
+    assert chat.cart == []
+
+
+def test_storewide_search_uses_catalogue_instead_of_a_remembered_product(chat, monkeypatch):
+    chat.session.update(selectedProductId="buds", lastCategoryShown="Earbuds")
+    monkeypatch.setattr(
+        public_chat_service, "generate_catalogue_answer",
+        lambda question, products, *_: (
+            "Runner Shoes meet that requirement. [ANSWERED]"
+            if {item["id"] for item in products} == {"buds", "shoes"} else None
+        ),
+    )
+    reply = chat.say("what do you have that grips wet pavement", intent="show_catalog",
+                     searchTerms="running shoes wet grip slip resistance")
+
+    assert [item["id"] for item in reply["products"]] == ["shoes"]
+    assert chat.cart == []
+
+
+@pytest.fixture
+def followup_catalogue(chat, monkeypatch):
+    earbuds, other = catalogue()
+    items = [
+        {**earbuds, "id": "pro", "name": "Pro Earbuds", "sellingPriceMinor": 800000,
+         "description": "ANC. Water-resistant housing."},
+        {**earbuds, "id": "lite", "name": "Lite Earbuds", "sellingPriceMinor": 400000,
+         "description": "ANC available. Water resistance: not supported."},
+        {**earbuds, "id": "unseen", "name": "Sport Earbuds", "sellingPriceMinor": 300000,
+         "description": "Water resistant."},
+        {**other, "id": "bank", "name": "Travel Power Bank", "categoryName": "PowerBanks"},
+    ]
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": items,
+    })
+    chat.session.update(lastShownProductIds=["lite", "pro"], lastCategoryShown="Earbuds", language="si")
+
+
+@pytest.mark.parametrize("message", [
+    "mavagen water resistant thiyenne monavalada",
+    "Which of the above products are water resistant?",
+    "Which of these earbuds has water resistance?",
+])
+def test_feature_followup_checks_only_the_visible_matches(chat, followup_catalogue, message):
+    reply = chat.say(message)
+
+    assert [item["id"] for item in reply["products"]] == ["pro"]
+    assert chat.cart == []
+
+
+def test_a_followup_that_cannot_be_confirmed_does_not_widen_the_list(chat, followup_catalogue):
+    reply = chat.say("which of these has ENC?")
+    assert reply["products"] == []
+    assert chat.session["lastShownProductIds"] == ["lite", "pro"]
+
+
+def test_a_second_item_question_uses_display_order_and_answers_the_feature(chat, followup_catalogue):
+    reply = chat.say("is the second one water resistant?")
+    assert reply["action"] == "product-answer"
+    assert reply["product"]["id"] == "pro"
+
+
+def test_a_sold_out_item_does_not_shift_the_visible_positions(chat, followup_catalogue):
+    chat.session["lastShownProductIds"] = ["lite", "sold-out", "pro"]
+    reply = chat.say("the second one")
+    assert reply["product"] is None
+    assert reply["products"] == []
+    assert chat.session["lastShownProductIds"] == ["lite", "sold-out", "pro"]
+
+
+@pytest.mark.parametrize("question", [
+    "which of these is cheapest?",
+    "mavagen aduma eka",
+    "which of these is under LKR 5,000?",
+])
+def test_a_price_followup_ignores_an_unseen_cheaper_product(chat, followup_catalogue, question):
+    reply = chat.say(question)
+    assert [item["id"] for item in reply["products"]] == ["lite"]
+
+
+def test_new_category_overrides_visible_products_and_stale_classifier(chat, followup_catalogue):
+    reply = chat.say("show me powerbanks instead", intent="show_category", categoryQuery="Earbuds")
+    assert [item["id"] for item in reply["products"]] == ["bank"]
+    assert chat.session["lastShownProductIds"] == ["bank"]
+
+
+@pytest.mark.parametrize("question", ["that is too expensive", "I don't like this one"])
+def test_a_shopper_objection_offers_genuinely_cheaper_options(chat, followup_catalogue, question):
+    chat.session.update(selectedProductId="pro", language="en")
+    reply = chat.say(question)
+
+    assert reply["action"] == "suggest-alternatives"
+    assert [item["id"] for item in reply["products"]] == ["unseen", "lite"]
+    assert "LKR 3,000.00" in reply["message"]
+    assert chat.cart == []
+
+
 def test_a_product_overview_does_not_repeat_what_the_card_shows(chat):
     reply = chat.say("tell me about GM2 pro", intent="product_question",
                      productQuery="GM2 pro")
@@ -1818,7 +2300,7 @@ def test_the_model_is_given_the_turns_before_the_current_message(chat, monkeypat
     monkeypatch.setattr(
         public_chat_service,
         "generate_storefront_intent",
-        lambda message, names, categories, state, history=None: seen.update(
+        lambda message, names, categories, state, history=None, shown_products=None: seen.update(
             {"message": message, "history": list(history or [])},
         ) or {"intent": "product_question", "language": "en"},
     )

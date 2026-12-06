@@ -4,10 +4,14 @@ The rule underneath all of these: a promise is not money. An order marked paid
 before the transfer lands is a parcel shipped for free if it never arrives.
 """
 
+from unittest.mock import Mock
+
 import pytest
 
+from firestore_memory import MemoryFirestore
+
 from app.core.errors import ApiError
-from app.services import order_service
+from app.services import order_service, public_chat_service
 from app.services.order_service import record_order_payment, validate_order_request
 
 
@@ -25,75 +29,11 @@ def base_request(**overrides):
     }
 
 
-class FakeEvents:
-    def __init__(self):
-        self.written = []
-
-    def document(self):
-        return self
-
-    def set(self, data):
-        self.written.append(data)
-
-
-class FakeOrderReference:
-    def __init__(self, order):
-        self.order = order
-        self.updates = []
-        self.events = FakeEvents()
-
-    def get(self):
-        return FakeSnapshot(self.order)
-
-    def update(self, changes):
-        self.updates.append(changes)
-        self.order.update(changes)
-
-    def collection(self, _name):
-        return self.events
-
-
-class FakeSnapshot:
-    def __init__(self, order):
-        self.order = order
-
-    @property
-    def exists(self):
-        return self.order is not None
-
-    def to_dict(self):
-        return dict(self.order or {})
-
-
-class FakeDatabase:
-    def __init__(self, reference):
-        self.reference = reference
-
-    def collection(self, _name):
-        return self
-
-    def document(self, _name=None):
-        return self if _name != "order-1" else self.reference
-
-
-class FakeBusinessChain:
-    """Resolves businesses/<id>/orders/<id> down to the one order reference."""
-
-    def __init__(self, reference):
-        self.reference = reference
-
-    def collection(self, _name):
-        return self
-
-    def document(self, name=None):
-        if name == "order-1":
-            return self.reference
-        return self
-
-
 def make_database(order):
-    reference = FakeOrderReference(order)
-    return FakeBusinessChain(reference), reference
+    # Keep existing payment scenarios on real SDK transactions with in-memory RPCs.
+    store = MemoryFirestore()
+    store.put("businesses/biz/orders/order-1", order)
+    return store.client, store
 
 
 def test_a_promised_transfer_is_not_recorded_as_money():
@@ -117,11 +57,11 @@ def test_recording_the_full_amount_leaves_nothing_to_collect(monkeypatch):
         "paymentStatus": "pending-payment",
         "fulfilmentStatus": "needs-confirmation",
     }
-    database, reference = make_database(order)
-    monkeypatch.setattr(order_service, "get_order", lambda *a: reference.order)
+    database, store = make_database(order)
     monkeypatch.setattr(
         order_service, "send_payment_recorded_chat_message", lambda *a: None,
     )
+    monkeypatch.setattr(order_service, "_publish_order_status_change", lambda *a: None)
 
     result = record_order_payment(
         database, "biz", "order-1", "seller-1",
@@ -131,6 +71,7 @@ def test_recording_the_full_amount_leaves_nothing_to_collect(monkeypatch):
     assert result["paymentStatus"] == "paid"
     assert result["balanceAmountMinor"] == 0
     assert result["paymentPending"] is False
+    assert result["fulfilmentStatus"] == "confirmed"
     assert result["paymentReceipts"][0]["url"] == "https://cdn/slip.jpg"
 
 
@@ -140,11 +81,11 @@ def test_a_part_payment_leaves_the_rest_as_cash_on_delivery(monkeypatch):
         "paymentStatus": "pending-payment",
         "fulfilmentStatus": "needs-confirmation",
     }
-    database, reference = make_database(order)
-    monkeypatch.setattr(order_service, "get_order", lambda *a: reference.order)
+    database, store = make_database(order)
     monkeypatch.setattr(
         order_service, "send_payment_recorded_chat_message", lambda *a: None,
     )
+    monkeypatch.setattr(order_service, "_publish_order_status_change", lambda *a: None)
 
     result = record_order_payment(
         database, "biz", "order-1", "seller-1", {"paidAmountMinor": 45000},
@@ -153,6 +94,7 @@ def test_a_part_payment_leaves_the_rest_as_cash_on_delivery(monkeypatch):
     # The courier collects the difference. Half and full are the same
     # operation with different numbers.
     assert result["paymentStatus"] == "partially-paid"
+    assert result["fulfilmentStatus"] == "confirmed"
     assert result["balanceAmountMinor"] == 135000
 
 
@@ -180,8 +122,7 @@ def test_zero_is_refused(monkeypatch):
 
 def test_the_receipt_is_kept_for_later_viewing(monkeypatch):
     order = {"totalAmountMinor": 180000, "fulfilmentStatus": "needs-confirmation"}
-    database, reference = make_database(order)
-    monkeypatch.setattr(order_service, "get_order", lambda *a: reference.order)
+    database, store = make_database(order)
     monkeypatch.setattr(
         order_service, "send_payment_recorded_chat_message", lambda *a: None,
     )
@@ -197,17 +138,18 @@ def test_the_receipt_is_kept_for_later_viewing(monkeypatch):
 
     # Both slips are kept. A customer who pays in two transfers has two
     # receipts, and the seller may need either of them later.
-    assert len(reference.order["paymentReceipts"]) == 2
+    assert len(store.documents["businesses/biz/orders/order-1"]["paymentReceipts"]) == 2
 
 
 def test_an_order_awaiting_a_transfer_cannot_be_confirmed():
-    from app.services.order_service import STATUS_TRANSITIONS
+    database, store = make_database({
+        "fulfilmentStatus": "needs-confirmation", "paymentStatus": "pending-payment",
+    })
+    with pytest.raises(ApiError, match="Record the payment before confirming it") as failure:
+        order_service.update_order_status(database, "biz", "order-1", "seller-1", {"status": "confirmed"})
 
-    # The guard lives inside the status transaction, so this asserts the rule
-    # it depends on: confirmed is reachable from needs-confirmation, and the
-    # guard is what stops it while payment is pending.
-    assert "confirmed" in STATUS_TRANSITIONS["needs-confirmation"]
-    assert "cancelled" in STATUS_TRANSITIONS["needs-confirmation"]
+    assert failure.value.code == "payment_not_received"
+    assert store.commits == 0
 
 
 def test_cancelling_stays_available_while_payment_is_pending():
@@ -225,8 +167,7 @@ def test_the_customer_is_told_their_payment_arrived(monkeypatch):
         "orderNumber": "VD-000018",
         "fulfilmentStatus": "needs-confirmation",
     }
-    database, reference = make_database(order)
-    monkeypatch.setattr(order_service, "get_order", lambda *a: reference.order)
+    database, store = make_database(order)
     monkeypatch.setattr(
         order_service,
         "send_payment_recorded_chat_message",
@@ -253,8 +194,7 @@ def test_changing_to_cash_on_delivery_frees_the_order(monkeypatch):
         "paidAmountMinor": 0,
         "fulfilmentStatus": "needs-confirmation",
     }
-    database, reference = make_database(order)
-    monkeypatch.setattr(order_service, "get_order", lambda *a: reference.order)
+    database, store = make_database(order)
     monkeypatch.setattr(
         order_service, "send_payment_recorded_chat_message", lambda *a: None,
     )
@@ -297,8 +237,7 @@ def test_the_customer_is_told_about_the_change_not_a_zero_payment(monkeypatch):
         "orderNumber": "VD-000019",
         "fulfilmentStatus": "needs-confirmation",
     }
-    database, reference = make_database(order)
-    monkeypatch.setattr(order_service, "get_order", lambda *a: reference.order)
+    database, store = make_database(order)
     monkeypatch.setattr(
         order_service,
         "send_payment_recorded_chat_message",
@@ -334,3 +273,47 @@ def test_a_seller_typed_part_payment_is_a_deposit():
 
     assert request["paymentMethod"] == "deposit"
     assert request["depositMinor"] == 45000
+
+
+@pytest.mark.parametrize("payment_method", ["paid", "deposit", " paid ", " deposit ", "cod", None])
+@pytest.mark.parametrize("pending_fields", [{}, {"paymentPending": False}, {"paymentPending": True}])
+def test_guest_payment_choices_cannot_claim_verified_money(monkeypatch, payment_method, pending_fields):
+    # Fake every external boundary so checkout cannot access live customer or bank data.
+    database = Mock()
+    database.collection.return_value.document.return_value.get.return_value.exists = False
+    snapshot = Mock()
+    monkeypatch.setattr(
+        public_chat_service, "authorize_public_chat_session",
+        lambda *a: (snapshot, {"businessId": "biz"}),
+    )
+    monkeypatch.setattr(
+        public_chat_service, "list_customers", lambda *a, **k: [{"id": "cust-1"}],
+    )
+    create_order = Mock(return_value={"id": "order-1"})
+    monkeypatch.setattr(public_chat_service, "create_order", create_order)
+
+    # Exercise the shared guest checkout path with forged payment amounts and flags.
+    public_chat_service.create_public_chat_order(
+        database, "session-1", "test-token",
+        {
+            "customer": {
+                "name": "Guest", "phoneNumber": "0712345678",
+                "address": {"line1": "1 Test Road", "city": "Matara", "district": "Matara"},
+            },
+            "courierId": "courier-1",
+            "items": [{"variantId": "v-1", "quantity": 1}],
+            "paymentMethod": payment_method,
+            "depositAmount": 1800,
+            "paidAmountMinor": 180000,
+            **pending_fields,
+        },
+    )
+
+    # Verify the actual order validator receives transfer intent, never received money.
+    request = validate_order_request(create_order.call_args.args[3])
+    method = payment_method.strip() if payment_method else "cod"
+    assert request["paymentMethod"] == method
+    assert request["paymentPending"] is (
+        method in {"paid", "deposit"} or pending_fields.get("paymentPending") is True
+    )
+    assert request["depositMinor"] == 0

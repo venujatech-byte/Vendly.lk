@@ -3,19 +3,22 @@ from datetime import datetime, timezone
 from datetime import datetime, timezone
 
 from flask import Blueprint, current_app, g, jsonify, request, send_file
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from app.core.auth import require_firebase_user
 from app.core.authorization import require_business_member
 from app.core.firebase import get_firestore_client
+from app.core.rate_limit import business_user_key, limiter
 from app.core.requests import get_json_object
 from app.services.product_service import (
     adjust_variant_stock,
     create_product,
     get_product,
-    list_products,
+    list_products_page,
     update_product,
 )
 from app.services.analytics_service import bump_analytics_version
+from app.services.cache_revision_service import get_cache_revision
 from app.services.media_service import upload_product_media, upload_variant_image
 from app.services.ai_service import generate_product_description
 from app.services.spreadsheet_service import (
@@ -25,19 +28,30 @@ from app.services.spreadsheet_service import (
 
 
 products_blueprint = Blueprint("products", __name__, url_prefix="/api/v1")
+DESCRIPTION_REQUEST_LIMIT = 16 * 1024
+
+
+@products_blueprint.get("/businesses/<business_id>/inventory/version")
+@require_firebase_user
+@require_business_member(permission="inventory:read")
+def inventory_version(business_id):
+    # Revalidate current access before permitting the client to reuse cached inventory.
+    return jsonify({"revision": get_cache_revision(get_firestore_client(), business_id, "products")})
 
 
 @products_blueprint.get("/businesses/<business_id>/products")
 @require_firebase_user
 @require_business_member(permission="inventory:read")
 def get_products(business_id):
-    products = list_products(
+    # Bound each private list response while checking tenant membership/read permission on every page.
+    result = list_products_page(
         get_firestore_client(),
         business_id,
+        after=request.args.get("after"),
         category_id=request.args.get("categoryId"),
         status=request.args.get("status"),
     )
-    return jsonify({"products": products})
+    return jsonify(result)
 
 
 @products_blueprint.get("/businesses/<business_id>/inventory-export.xlsx")
@@ -96,7 +110,18 @@ def add_product(business_id):
 @products_blueprint.post("/businesses/<business_id>/products/generate-description")
 @require_firebase_user
 @require_business_member("owner", "admin", "inventory_manager", permission="inventory:manage")
+@limiter.limit("12 per minute", key_func=business_user_key, override_defaults=False)
 def generate_description(business_id):
+    # Bound the AI input before JSON parsing, including streams without Content-Length.
+    limit = DESCRIPTION_REQUEST_LIMIT
+    if request.max_content_length is not None:
+        limit = min(limit, request.max_content_length)
+    if request.content_length is not None and request.content_length > limit:
+        raise RequestEntityTooLarge()
+    # Read one extra byte to detect oversized streams rather than parsing a truncated prefix.
+    request.max_content_length = limit + 1
+    if len(request.get_data()) > limit:
+        raise RequestEntityTooLarge()
     payload = get_json_object()
     name = str(payload.get("name", "")).strip()
     if not name:

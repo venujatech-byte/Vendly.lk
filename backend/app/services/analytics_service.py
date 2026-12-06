@@ -1,10 +1,27 @@
 from collections import defaultdict
+import hashlib
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 
 from firebase_admin import firestore
+from app.services.numbers import MAX_INTEGER
+from app.services.cache_revision_service import cache_revision_reference
 
 LOGGER = logging.getLogger(__name__)
+REPORT_BATCH_SIZE = 500
+
+
+def stream_report_snapshots(query, read_time):
+    """Read every report document in bounded pages at one consistent server read time."""
+    query = query.limit(REPORT_BATCH_SIZE)
+    while True:
+        snapshots = list(query.stream(read_time=read_time))
+        yield from snapshots
+        if len(snapshots) < REPORT_BATCH_SIZE:
+            return
+        # Snapshot cursors include the document name, preserving rows with equal ordered values.
+        query = query.start_after(snapshots[-1])
 
 
 def bump_analytics_version(database, business_id):
@@ -24,6 +41,20 @@ def get_analytics_version(database, business_id):
     snapshot = database.collection("businesses").document(business_id).get()
     data = snapshot.to_dict() or {}
     return data.get("analyticsVersion", 0)
+
+
+def get_analytics_cache_revision(database, business_id):
+    # Bind legacy invalidations and existing source markers to one read time without scanning report data.
+    snapshot = database.collection("businesses").document(business_id).get()
+    version = (snapshot.to_dict() or {}).get("analyticsVersion", 0)
+    revisions = dict.fromkeys(("orders", "products", "customers"), "0")
+    references = [cache_revision_reference(database, business_id, collection) for collection in revisions]
+    for marker in database.get_all(references, read_time=snapshot.read_time):
+        revisions[marker.id] = (marker.to_dict() or {}).get("revision", "0")
+    revisions["analyticsVersion"] = version
+    revision = hashlib.sha256(json.dumps(revisions, sort_keys=True).encode()).hexdigest()
+    return {"analyticsVersion": version, "analyticsRevision": revision}
+
 
 from app.core.errors import ApiError
 from app.core.serialization import serialize_snapshot
@@ -915,21 +946,23 @@ def calculate_analytics(
 
 def get_business_analytics(database, business_id):
     business_reference = database.collection("businesses").document(business_id)
-    business = business_reference.get().to_dict() or {}
+    # Pin all financial inputs to the business read so concurrent writes cannot move between pages.
+    business_snapshot = business_reference.get()
+    business = business_snapshot.to_dict() or {}
+    read_time = business_snapshot.read_time
     orders = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("orders")
-        .order_by("createdAt", direction="DESCENDING")
-        .limit(1000)
-        .stream()
+        for snapshot in stream_report_snapshots(
+            business_reference.collection("orders").order_by("createdAt", direction="DESCENDING"), read_time,
+        )
     ]
     products = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("products").limit(1000).stream()
+        for snapshot in stream_report_snapshots(business_reference.collection("products"), read_time)
     ]
     customers = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("customers").limit(1000).stream()
+        for snapshot in stream_report_snapshots(business_reference.collection("customers"), read_time)
     ]
     notifications = [
         snapshot.to_dict()
@@ -937,13 +970,11 @@ def get_business_analytics(database, business_id):
     ]
     warranty_claims = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("warrantyClaims").limit(1000).stream()
+        for snapshot in stream_report_snapshots(business_reference.collection("warrantyClaims"), read_time)
     ]
     shop_sales = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("shopSales")
-        .limit(1000)
-        .stream()
+        for snapshot in stream_report_snapshots(business_reference.collection("shopSales"), read_time)
     ]
     return calculate_analytics(
         orders,
@@ -975,9 +1006,12 @@ def update_monthly_revenue_target(database, business_id, payload):
         )
 
     business_reference = database.collection("businesses").document(business_id)
+    # Save the target and cache version together so other clients refresh the forecast after this change.
     business_reference.update({
         "monthlyRevenueTargetMinor": target,
         "updatedAt": firestore.SERVER_TIMESTAMP,
+        "analyticsVersion": firestore.Increment(1),
+        "analyticsUpdatedAt": firestore.SERVER_TIMESTAMP,
     })
     return target
 
@@ -986,7 +1020,7 @@ def _minor_units(value):
     """Coerce saved money values without allowing malformed data to break analytics."""
     try:
         return max(int(value or 0), 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -1245,29 +1279,27 @@ def build_transaction_ledger(
 
 def get_business_ledger(database, business_id):
     business_reference = database.collection("businesses").document(business_id)
+    # Use one server snapshot across every collection contributing to the ledger balance.
+    read_time = business_reference.get().read_time
     orders = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("orders").limit(1000).stream()
+        for snapshot in stream_report_snapshots(business_reference.collection("orders"), read_time)
     ]
     shop_sales = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("shopSales").limit(1000).stream()
+        for snapshot in stream_report_snapshots(business_reference.collection("shopSales"), read_time)
     ]
     warranty_claims = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("warrantyClaims").limit(1000).stream()
+        for snapshot in stream_report_snapshots(business_reference.collection("warrantyClaims"), read_time)
     ]
     inventory_transactions = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("inventoryTransactions")
-        .limit(2000)
-        .stream()
+        for snapshot in stream_report_snapshots(business_reference.collection("inventoryTransactions"), read_time)
     ]
     manual_entries = [
         serialize_snapshot(snapshot)
-        for snapshot in business_reference.collection("ledgerEntries")
-        .limit(2000)
-        .stream()
+        for snapshot in stream_report_snapshots(business_reference.collection("ledgerEntries"), read_time)
     ]
     return build_transaction_ledger(
         orders,
@@ -1296,12 +1328,15 @@ def record_ledger_entry(database, business_id, payload, user_id=None):
     if raw_amount is None and payload.get("amount") is not None:
         try:
             raw_amount = int(round(float(payload.get("amount")) * 100))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             raise ApiError("validation_error", "Invalid amount.", 422)
 
     amount_minor = _minor_units(raw_amount)
     if amount_minor <= 0:
         raise ApiError("validation_error", "Amount must be greater than 0.", 422)
+    # Manual ledger amounts must fit the same integer storage used by other money fields.
+    if amount_minor > MAX_INTEGER:
+        raise ApiError("validation_error", "Amount is outside the supported range.", 422)
 
     description = str(payload.get("description") or payload.get("title") or "").strip()
     if not description:

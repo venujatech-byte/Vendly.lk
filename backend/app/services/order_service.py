@@ -3,6 +3,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from firebase_admin import auth as firebase_auth, firestore
+from google.api_core.exceptions import FailedPrecondition
 from google.cloud import firestore as google_firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
@@ -24,6 +25,8 @@ from app.services.chat_event_service import (
     send_payment_recorded_chat_message,
 )
 from app.services.inventory_batches import consume_fifo_batches
+from app.services.analytics_service import stream_report_snapshots
+from app.services.cache_revision_service import mark_cache_changed
 from app.services.numbers import money_to_minor_units, non_negative_integer
 from app.services.product_service import stock_status
 from app.services.text import optional_text, required_text
@@ -56,6 +59,7 @@ STATUS_TRANSITIONS = {
     "returned": set(),
     "cancelled": set(),
 }
+ORDER_PAGE_SIZE = 200
 
 
 def returned_customer_risk(returned_order_count):
@@ -230,6 +234,20 @@ def filter_orders(
     return orders
 
 
+def stream_orders(database, business_id):
+    collection = (
+        database.collection("businesses")
+        .document(business_id)
+        .collection("orders")
+    )
+    # Keep server ordering and one read time while callers stop after enough matches.
+    for snapshot in stream_report_snapshots(
+        collection.order_by("createdAt", direction="DESCENDING"),
+        collection.parent.get().read_time,
+    ):
+        yield serialize_snapshot(snapshot)
+
+
 def list_orders(
     database,
     business_id,
@@ -239,17 +257,7 @@ def list_orders(
     date_to=None,
     courier_id=None,
 ):
-    collection = (
-        database.collection("businesses")
-        .document(business_id)
-        .collection("orders")
-    )
-    orders = [
-        serialize_snapshot(snapshot)
-        for snapshot in collection.order_by("createdAt", direction="DESCENDING")
-        .limit(200)
-        .stream()
-    ]
+    orders = list(stream_orders(database, business_id))
 
     return filter_orders(
         orders,
@@ -259,6 +267,37 @@ def list_orders(
         date_to=date_to,
         courier_id=courier_id,
     )
+
+
+def list_orders_page(
+    database, business_id, *, after=None, status=None, search=None,
+    date_from=None, date_to=None, courier_id=None,
+):
+    """Return one bounded scan page; clients continue even when its filter matches are empty."""
+    collection = database.collection("businesses").document(business_id).collection("orders")
+    query = collection.order_by("createdAt", direction="DESCENDING")
+    if after:
+        # Cursors identify only a document inside this authenticated tenant, never a caller-supplied path.
+        if (
+            not isinstance(after, str) or "/" in after or len(after.encode("utf-8")) > 1500
+            or after in {".", ".."} or (after.startswith("__") and after.endswith("__"))
+        ):
+            raise ApiError("invalid_order_cursor", "The order cursor is invalid. Reload the orders list.", 422)
+        cursor = collection.document(after).get()
+        if not cursor.exists or "createdAt" not in (cursor.to_dict() or {}):
+            raise ApiError("invalid_order_cursor", "The order cursor is no longer available. Reload the orders list.", 422)
+        query = query.start_after(cursor)
+    snapshots = list(query.limit(ORDER_PAGE_SIZE).stream())
+    has_more = len(snapshots) == ORDER_PAGE_SIZE
+    return {
+        "orders": filter_orders(
+            [serialize_snapshot(snapshot) for snapshot in snapshots],
+            status=status, search=search, date_from=date_from, date_to=date_to, courier_id=courier_id,
+        ),
+        "hasMore": has_more,
+        # Advance using scanned rows, so sparse searches do not stop at an empty matching page.
+        "nextCursor": snapshots[-1].id if has_more else None,
+    }
 
 
 def get_order(database, business_id, order_id):
@@ -302,7 +341,7 @@ def choose_courier(database, business_id, courier_id, weight_grams, district):
     return recommendations[0]["courier"]
 
 
-def create_order(database, business_id, uid, payload):
+def create_order(database, business_id, uid, payload, *, customer_contact=None, confirmed_amounts=None):
     request_data = validate_order_request(payload)
     business_reference = database.collection("businesses").document(business_id)
     customer_reference = business_reference.collection("customers").document(
@@ -312,7 +351,8 @@ def create_order(database, business_id, uid, payload):
 
     try:
         delivery_address = validate_address(
-            request_data["deliveryAddress"] or customer.get("defaultAddress"),
+            customer_contact["address"] if customer_contact is not None
+            else request_data["deliveryAddress"] or customer.get("defaultAddress"),
         )
     except ValueError as error:
         raise ApiError("validation_error", str(error), 422) from error
@@ -504,6 +544,22 @@ def create_order(database, business_id, uid, payload):
             + delivery_fee_minor
             + tax_minor
         )
+        # Compare against the customer's quote before committing stock or order writes.
+        if confirmed_amounts is not None:
+            current_amounts = {
+                "subtotalMinor": subtotal_minor,
+                "deliveryFeeMinor": delivery_fee_minor,
+            }
+            if current_amounts != confirmed_amounts:
+                raise ApiError(
+                    "checkout_quote_changed",
+                    "The order price needs your confirmation.",
+                    409,
+                    details={
+                        **current_amounts,
+                        "unitPricesMinor": {item["variantId"]: item["unitPriceMinor"] for item in items},
+                    },
+                )
         timestamp = firestore.SERVER_TIMESTAMP
 
         for requested_item in request_data["items"]:
@@ -601,6 +657,9 @@ def create_order(database, business_id, uid, payload):
                 product_updates,
             )
 
+        # Order reservations also change cached inventory, including orders placed by the mobile app.
+        mark_cache_changed(database, business_id, "products", current_transaction)
+
         if request_data["depositMinor"] > total_minor:
             raise ApiError("invalid_deposit", "Deposit cannot exceed the order total.", 422)
 
@@ -622,8 +681,13 @@ def create_order(database, business_id, uid, payload):
             else "partially-paid" if paid_amount_minor > 0
             else "unpaid"
         )
-        resolved_customer_email = request_data.get("customerEmail") or customer_data.get("email", "")
-        if not resolved_customer_email and request_data.get("customerUid"):
+        # Phone matching remains internal; guest order contacts never inherit the matched profile.
+        contact = customer_contact if customer_contact is not None else customer_data
+        resolved_customer_email = (
+            customer_contact["email"] if customer_contact is not None
+            else request_data.get("customerEmail") or customer_data.get("email", "")
+        )
+        if customer_contact is None and not resolved_customer_email and request_data.get("customerUid"):
             try:
                 user_rec = firebase_auth.get_user(request_data["customerUid"])
                 resolved_customer_email = (user_rec.email or "").strip()
@@ -636,10 +700,10 @@ def create_order(database, business_id, uid, payload):
                 "orderNumber": order_number,
                 "customerId": customer_snapshot.id,
                 "customerSnapshot": {
-                    "name": customer_data.get("name", ""),
-                    "normalizedPhone": customer_data.get("normalizedPhone", ""),
+                    "name": contact.get("name", ""),
+                    "normalizedPhone": contact.get("normalizedPhone", ""),
                     "email": resolved_customer_email,
-                    "secondaryPhoneNumber": request_data["secondaryPhoneNumber"] or customer_data.get("normalizedSecondaryPhone", ""),
+                    "secondaryPhoneNumber": request_data["secondaryPhoneNumber"] or contact.get("normalizedSecondaryPhone", ""),
                     "riskLevel": customer_data.get("riskLevel", "low"),
                 },
                 "items": items,
@@ -675,6 +739,8 @@ def create_order(database, business_id, uid, payload):
                 "stockReservationStatus": "reserved",
                 "createdBy": uid,
                 "customerUid": request_data["customerUid"],
+                # Record provenance so old copied contacts can be distinguished from submitted details.
+                **({"customerContactSource": "checkout"} if customer_contact is not None else {}),
                 "fraudRiskSnapshot": {
                     **registry_summary,
                     "matched": has_global_fraud_warning,
@@ -698,7 +764,8 @@ def create_order(database, business_id, uid, payload):
             "lastOrderDate": datetime.now(timezone.utc),
             "updatedAt": timestamp,
         }
-        if resolved_customer_email and not customer_data.get("email"):
+        # Only authenticated seller-created orders may fill a matched customer's contact record.
+        if customer_contact is None and resolved_customer_email and not customer_data.get("email"):
             customer_changes["email"] = resolved_customer_email
         if has_global_fraud_warning:
             customer_changes.update(
@@ -717,6 +784,7 @@ def create_order(database, business_id, uid, payload):
                 },
             )
         current_transaction.update(customer_reference, customer_changes)
+        mark_cache_changed(database, business_id, "customers", current_transaction)
         current_transaction.update(
             courier_reference,
             {
@@ -736,8 +804,8 @@ def create_order(database, business_id, uid, payload):
                     "code": courier_data.get("code", ""),
                 },
                 "customerSnapshot": {
-                    "name": customer_data.get("name", ""),
-                    "normalizedPhone": customer_data.get("normalizedPhone", ""),
+                    "name": contact.get("name", ""),
+                    "normalizedPhone": contact.get("normalizedPhone", ""),
                 },
                 "deliveryAddress": delivery_address,
                 "totalWeightGrams": total_weight_grams,
@@ -788,6 +856,8 @@ def create_order(database, business_id, uid, payload):
                     "createdAt": timestamp,
                 },
             )
+
+        mark_cache_changed(database, business_id, "orders", current_transaction)
 
     create_in_transaction(transaction)
     created_order = get_order(database, business_id, order_reference.id)
@@ -850,7 +920,7 @@ def create_order(database, business_id, uid, payload):
                 send_email=True,
             )
 
-        customer_email = cust_snapshot.get("email") or customer.get("email") or resolved_customer_email
+        customer_email = cust_snapshot.get("email") or (customer.get("email") if customer_contact is None else "")
         if customer_email:
             b_snap = business_reference.get()
             b_dict = b_snap.to_dict() if b_snap.exists else {}
@@ -859,6 +929,23 @@ def create_order(database, business_id, uid, payload):
         LOGGER.warning("Could not dispatch post-order notifications or email: %s", notif_err)
 
     return created_order
+
+
+def _order_status_changes(current_status, new_status, uid, note):
+    # Keep manual and payment-triggered confirmations consistent in history.
+    return {
+        "fulfilmentStatus": new_status,
+        "updatedAt": firestore.SERVER_TIMESTAMP,
+        "statusHistory": firestore.ArrayUnion([
+            {
+                "from": current_status,
+                "to": new_status,
+                "note": note,
+                "changedBy": uid,
+                "changedAt": datetime.now(timezone.utc),
+            },
+        ]),
+    }
 
 
 def update_order_status(database, business_id, order_id, uid, payload):
@@ -1100,21 +1187,11 @@ def update_order_status(database, business_id, order_id, uid, payload):
                     },
                 )
 
-        order_changes = {
-            "fulfilmentStatus": new_status,
-            "updatedAt": timestamp,
-            "statusHistory": firestore.ArrayUnion(
-                [
-                    {
-                        "from": current_status,
-                        "to": new_status,
-                        "note": note,
-                        "changedBy": uid,
-                        "changedAt": datetime.now(timezone.utc),
-                    },
-                ],
-            ),
-        }
+        # Only stock-changing transitions affect the product cache.
+        if product_snapshots:
+            mark_cache_changed(database, business_id, "products", current_transaction)
+
+        order_changes = _order_status_changes(current_status, new_status, uid, note)
 
         if stock_action == "release":
             order_changes["stockReservationStatus"] = "released"
@@ -1122,6 +1199,7 @@ def update_order_status(database, business_id, order_id, uid, payload):
             order_changes["stockReservationStatus"] = "sold"
 
         current_transaction.update(order_reference, order_changes)
+        mark_cache_changed(database, business_id, "orders", current_transaction)
 
         # A customer cancelling is news to the seller: stock has just been
         # released, anything already picked has to be put back, and a courier
@@ -1188,6 +1266,10 @@ def update_order_status(database, business_id, order_id, uid, payload):
                     merge=True,
                 )
 
+        # Customer totals and return risk change only on these terminal transitions.
+        if new_status in {"delivered", "returned"} and customer_snapshot and customer_snapshot.exists:
+            mark_cache_changed(database, business_id, "customers", current_transaction)
+
         if courier_snapshot and courier_snapshot.exists and new_status in {"delivered", "returned"}:
             courier = courier_snapshot.to_dict()
             delivered_count = courier.get("deliveredOrderCount", 0)
@@ -1220,6 +1302,18 @@ def update_order_status(database, business_id, order_id, uid, payload):
                 409,
             ) from error
         raise
+    cancellation_notification_id = (
+        status_notification_reference.id
+        if new_status == "cancelled" and str(uid).startswith("public-chat:")
+        else None
+    )
+    _publish_order_status_change(database, business_reference, order_reference, new_status, note, cancellation_notification_id)
+    return get_order(database, business_id, order_id)
+
+
+def _publish_order_status_change(database, business_reference, order_reference, new_status, note, cancellation_notification_id=None):
+    business_id = business_reference.id
+    order_id = order_reference.id
     # The order update is already committed; chat delivery is a separate
     # best-effort event so a temporary chat problem cannot roll back stock.
     try:
@@ -1248,13 +1342,13 @@ def update_order_status(database, business_id, order_id, uid, payload):
         updated_order = get_order(database, business_id, order_id)
 
         # 1. Customer cancellation notification to seller
-        if new_status == "cancelled" and str(uid).startswith("public-chat:"):
+        if cancellation_notification_id:
             dispatch_notification(
                 database,
                 business_id,
-                status_notification_reference.id,
+                cancellation_notification_id,
                 {
-                    "id": status_notification_reference.id,
+                    "id": cancellation_notification_id,
                     "type": "order-cancelled",
                     "title": f"Order {updated_order.get('orderNumber', '')} cancelled",
                     "message": (
@@ -1307,8 +1401,6 @@ def update_order_status(database, business_id, order_id, uid, payload):
             )
     except Exception as status_sync_err:
         LOGGER.warning("Could not sync order status to RTDB or email: %s", status_sync_err)
-
-    return get_order(database, business_id, order_id)
 
 
 def update_order(database, business_id, order_id, uid, payload, editable_statuses=None):
@@ -1396,28 +1488,36 @@ def update_order(database, business_id, order_id, uid, payload, editable_statuse
             changes["courierId"] = ""
             changes["courierSnapshot"] = {}
 
-    order_reference.update(changes)
+    # Reject edits based on an outdated order instead of overwriting another edit or confirmation.
+    batch = database.batch()
+    batch.update(order_reference, changes, option=database.write_option(last_update_time=snapshot.update_time))
+    mark_cache_changed(database, business_id, "orders", batch)
 
     if "waybillNumber" in changes and changes["waybillNumber"]:
+        # The waybill must contain the edited values and commit atomically with the order.
+        edited_order = {**current_order, **changes}
         waybill_reference = (
             database.collection("businesses").document(business_id)
             .collection("waybills").document(order_id)
         )
-        waybill_reference.set(
-            {
-                "waybillNumber": changes["waybillNumber"],
-                "orderId": order_id,
-                "orderNumber": current_order.get("orderNumber", ""),
-                "courierId": current_order.get("courierId", ""),
-                "courierSnapshot": current_order.get("courierSnapshot", {}),
-                "customerSnapshot": current_order.get("customerSnapshot", {}),
-                "deliveryAddress": current_order.get("deliveryAddress", {}),
-                "totalWeightGrams": current_order.get("totalWeightGrams", 0),
-                "updatedBy": uid,
-                "updatedAt": firestore.SERVER_TIMESTAMP,
-            },
-            merge=True,
-        )
+        waybill_changes = {
+            "waybillNumber": changes["waybillNumber"],
+            "orderId": order_id,
+            "orderNumber": edited_order.get("orderNumber", ""),
+            "courierId": edited_order.get("courierId", ""),
+            "courierSnapshot": edited_order.get("courierSnapshot", {}),
+            "customerSnapshot": edited_order.get("customerSnapshot", {}),
+            "deliveryAddress": edited_order.get("deliveryAddress", {}),
+            "totalWeightGrams": edited_order.get("totalWeightGrams", 0),
+            "updatedBy": uid,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }
+        # Replace complete snapshot maps while preserving unrelated top-level waybill metadata.
+        batch.set(waybill_reference, waybill_changes, merge=list(waybill_changes))
+    try:
+        batch.commit()
+    except FailedPrecondition:
+        raise ApiError("order_changed", "Order changed. Please reload and try again.", 409) from None
     return get_order(database, business_id, order_id)
 
 
@@ -1649,6 +1749,7 @@ def add_items_to_order(database, business_id, order_id, uid, items):
                 },
             )
 
+        mark_cache_changed(database, business_id, "products", current_transaction)
         subtotal_minor = sum(line["lineTotalMinor"] for line in existing_items)
         total_weight_grams = sum(
             line.get("unitWeightGrams", 0) * line["quantity"]
@@ -1704,14 +1805,38 @@ def add_items_to_order(database, business_id, order_id, uid, items):
             },
         )
 
+        mark_cache_changed(database, business_id, "orders", current_transaction)
+
     apply(database.transaction())
     return get_order(database, business_id, order_id)
 
 
-def record_order_payment(database, business_id, order_id, uid, payload):
+def _notify_payment_recorded(database, business_id, order_id, order, paid_minor, balance_minor):
+    # Payment is committed; a failed chat must not invite another payment submission.
+    try:
+        send_payment_recorded_chat_message(
+            database, business_id, order_id, order, paid_minor, balance_minor,
+        )
+    except Exception:
+        # shortcut: Failed chat delivery is logged once; add a durable outbox if retries are required.
+        LOGGER.warning("Payment saved, but its customer chat notification could not be delivered.")
+
+
+def can_report_chat_transfer(order):
+    return (
+        order.get("paymentMethod") in {"paid", "deposit"}
+        and order.get("fulfilmentStatus") in {"needs-confirmation", "confirmed", "packed", "shipped", "delivered"}
+        and order.get("paidAmountMinor", 0) < order.get("totalAmountMinor", 0)
+    )
+
+
+def record_order_payment(
+    database, business_id, order_id, uid, payload, *, receipt_asset=None, chat_report_reference=None,
+):
     """Record money the seller has actually received against an order.
 
-    The seller enters what landed in their account and attaches the receipt.
+    The order-page amount is the cumulative total. A chat report records one
+    additional transfer and is consumed in the same transaction.
     Anything still outstanding becomes the cash-on-delivery amount, so a half
     transfer and a full transfer are the same operation with different numbers
     rather than two code paths that can disagree.
@@ -1728,7 +1853,7 @@ def record_order_payment(database, business_id, order_id, uid, payload):
         )
 
     try:
-        paid_amount_minor = int(payload.get("paidAmountMinor") or 0)
+        received_minor = int(payload.get("paidAmountMinor") or 0)
     except (TypeError, ValueError) as error:
         raise ApiError(
             "validation_error",
@@ -1736,7 +1861,7 @@ def record_order_payment(database, business_id, order_id, uid, payload):
             422,
         ) from error
 
-    if paid_amount_minor <= 0:
+    if received_minor <= 0:
         raise ApiError(
             "validation_error",
             "Enter the amount you received.",
@@ -1745,81 +1870,113 @@ def record_order_payment(database, business_id, order_id, uid, payload):
 
     receipt_url = optional_text(payload.get("receiptUrl"), 2000)
     note = optional_text(payload.get("note"), 500)
-    order_reference = (
-        database.collection("businesses").document(business_id)
-        .collection("orders").document(order_id)
-    )
-    snapshot = order_reference.get()
+    business_reference = database.collection("businesses").document(business_id)
+    order_reference = business_reference.collection("orders").document(order_id)
+    event_reference = order_reference.collection("events").document()
+    confirmation_note = "Confirmed after the seller recorded the bank transfer."
 
-    if not snapshot.exists:
-        raise ApiError("order_not_found", "Order not found.", 404)
+    # Re-read payment state on conflicts and commit the amount, receipts and audit event together.
+    @google_firestore.transactional
+    def record_in_transaction(current_transaction):
+        snapshot = order_reference.get(transaction=current_transaction)
 
-    order = snapshot.to_dict()
-    total_minor = order.get("totalAmountMinor", 0)
+        if not snapshot.exists:
+            raise ApiError("order_not_found", "Order not found.", 404)
 
-    # Overpayment is a data-entry slip, and silently accepting it would show a
-    # negative balance to collect on the courier's sheet.
-    if paid_amount_minor > total_minor:
-        raise ApiError(
-            "invalid_payment",
-            "The amount received cannot be more than the order total.",
-            422,
-        )
+        order = snapshot.to_dict()
+        total_minor = order.get("totalAmountMinor", 0)
+        paid_amount_minor = received_minor
+        verified_receipt = receipt_asset
 
-    balance_minor = total_minor - paid_amount_minor
-    payment_status = "paid" if balance_minor == 0 else "partially-paid"
-    receipts = list(order.get("paymentReceipts") or [])
+        if chat_report_reference is not None:
+            # Resolve one server-owned receipt once, even if two staff members act at the same time.
+            report = chat_report_reference.get(transaction=current_transaction).to_dict() or {}
+            if report.get("orderId") != order_id:
+                raise ApiError("payment_report_not_found", "Payment report not found.", 404)
+            if report.get("verifiedAmountMinor") is not None:
+                return None
+            if not can_report_chat_transfer(order):
+                raise ApiError("payment_report_closed", "This order no longer accepts a bank transfer.", 409)
+            paid_amount_minor += order.get("paidAmountMinor", 0)
+            verified_receipt = {
+                **report["receipt"],
+                "chatSessionId": chat_report_reference.parent.parent.id,
+            }
 
-    if receipt_url:
-        receipts.append(
-            {
-                "url": receipt_url,
-                "amountMinor": paid_amount_minor,
-                "recordedBy": uid,
-                "recordedAt": datetime.now(timezone.utc),
-            },
-        )
+        # Overpayment is a data-entry slip, and silently accepting it would show a
+        # negative balance to collect on the courier's sheet.
+        if paid_amount_minor > total_minor:
+            raise ApiError(
+                "invalid_payment",
+                "The amount received cannot be more than the order total.",
+                422,
+            )
 
-    order_reference.update(
-        {
+        balance_minor = total_minor - paid_amount_minor
+        payment_status = "paid" if balance_minor == 0 else "partially-paid"
+        receipts = list(order.get("paymentReceipts") or [])
+
+        if verified_receipt or receipt_url:
+            receipts.append(
+                {
+                    **({"privateAsset": verified_receipt} if verified_receipt else {"url": receipt_url}),
+                    "amountMinor": received_minor,
+                    "recordedBy": uid,
+                    "recordedAt": datetime.now(timezone.utc),
+                },
+            )
+
+        changes = {
             "paidAmountMinor": paid_amount_minor,
             "balanceAmountMinor": balance_minor,
             "paymentStatus": payment_status,
-            # Settled either way: the rest is collected on delivery, so nothing
-            # is still waiting on a transfer.
+            # A verified partial transfer leaves the balance for collection on delivery.
             "paymentPending": False,
             "paymentReceipts": receipts,
             "paymentVerifiedBy": uid,
             "paymentVerifiedAt": firestore.SERVER_TIMESTAMP,
             "updatedAt": firestore.SERVER_TIMESTAMP,
-        },
-    )
-    # The customer sent a receipt and then heard nothing. Confirming it closes
-    # the loop they started, and says what the courier will still collect.
-    send_payment_recorded_chat_message(
-        database,
-        business_id,
-        order_id,
-        order,
-        paid_amount_minor,
-        balance_minor,
-    )
-    order_reference.collection("events").document().set(
-        {
-            "status": order.get("fulfilmentStatus", "needs-confirmation"),
-            "message": (
-                f"Payment of {paid_amount_minor / 100:,.2f} recorded."
-                + (
-                    f" Balance {balance_minor / 100:,.2f} to collect on delivery."
-                    if balance_minor
-                    else " Order fully paid."
-                )
-                + (f" {note}" if note else "")
-            ),
-            "performedBy": uid,
-            "createdAt": firestore.SERVER_TIMESTAMP,
-        },
-    )
+        }
+        # Confirm a pending bank-transfer order in the same transaction as its payment.
+        confirmed = (
+            order.get("fulfilmentStatus") == "needs-confirmation"
+            and order.get("paymentStatus") == "pending-payment"
+        )
+        if confirmed:
+            changes.update(_order_status_changes("needs-confirmation", "confirmed", uid, confirmation_note))
+        current_transaction.update(order_reference, changes)
+        if chat_report_reference is not None:
+            current_transaction.update(chat_report_reference, {
+                "verifiedAmountMinor": received_minor,
+                "verifiedBy": uid,
+                "verifiedAt": firestore.SERVER_TIMESTAMP,
+            })
+        current_transaction.set(
+            event_reference,
+            {
+                "status": changes.get("fulfilmentStatus", order.get("fulfilmentStatus", "needs-confirmation")),
+                "message": (
+                    f"Payment of {received_minor / 100:,.2f} recorded."
+                    + (
+                        f" Balance {balance_minor / 100:,.2f} to collect on delivery."
+                        if balance_minor
+                        else " Order fully paid."
+                    )
+                    + (f" {note}" if note else "")
+                ),
+                "performedBy": uid,
+                "createdAt": firestore.SERVER_TIMESTAMP,
+            },
+        )
+        mark_cache_changed(database, business_id, "orders", current_transaction)
+        return order, balance_minor, confirmed
+
+    recorded = record_in_transaction(database.transaction())
+    if recorded is not None:
+        order, balance_minor, confirmed = recorded
+        _notify_payment_recorded(database, business_id, order_id, order, received_minor, balance_minor)
+        if confirmed:
+            _publish_order_status_change(database, business_reference, order_reference, "confirmed", confirmation_note)
     return get_order(database, business_id, order_id)
 
 
@@ -1834,55 +1991,59 @@ def convert_order_to_cash_on_delivery(database, business_id, order_id, uid):
         database.collection("businesses").document(business_id)
         .collection("orders").document(order_id)
     )
-    snapshot = order_reference.get()
+    event_reference = order_reference.collection("events").document()
 
-    if not snapshot.exists:
-        raise ApiError("order_not_found", "Order not found.", 404)
+    # A concurrent payment must prevent conversion rather than be reset to zero.
+    @google_firestore.transactional
+    def convert_in_transaction(current_transaction):
+        snapshot = order_reference.get(transaction=current_transaction)
 
-    order = snapshot.to_dict()
-    total_minor = order.get("totalAmountMinor", 0)
-    already_paid = order.get("paidAmountMinor", 0)
+        if not snapshot.exists:
+            raise ApiError("order_not_found", "Order not found.", 404)
 
-    # Money already banked cannot be turned into cash the courier collects.
-    if already_paid:
-        raise ApiError(
-            "payment_already_recorded",
-            "Part of this order is already paid, so it cannot be moved to cash "
-            "on delivery. Record the rest of the payment instead.",
-            409,
+        order = snapshot.to_dict()
+        total_minor = order.get("totalAmountMinor", 0)
+        already_paid = order.get("paidAmountMinor", 0)
+
+        # Money already banked cannot be turned into cash the courier collects.
+        if already_paid:
+            raise ApiError(
+                "payment_already_recorded",
+                "Part of this order is already paid, so it cannot be moved to cash "
+                "on delivery. Record the rest of the payment instead.",
+                409,
+            )
+
+        current_transaction.update(
+            order_reference,
+            {
+                "paymentMethod": "cod",
+                "paymentPending": False,
+                "paymentStatus": "unpaid",
+                "paidAmountMinor": 0,
+                "depositAmountMinor": 0,
+                "balanceAmountMinor": total_minor,
+                "updatedAt": firestore.SERVER_TIMESTAMP,
+                "updatedBy": uid,
+            },
         )
+        current_transaction.set(
+            event_reference,
+            {
+                "status": order.get("fulfilmentStatus", "needs-confirmation"),
+                "message": (
+                    "Changed to cash on delivery. The courier collects "
+                    f"{total_minor / 100:,.2f} in full."
+                ),
+                "performedBy": uid,
+                "createdAt": firestore.SERVER_TIMESTAMP,
+            },
+        )
+        mark_cache_changed(database, business_id, "orders", current_transaction)
+        return order, total_minor
 
-    order_reference.update(
-        {
-            "paymentMethod": "cod",
-            "paymentPending": False,
-            "paymentStatus": "unpaid",
-            "paidAmountMinor": 0,
-            "depositAmountMinor": 0,
-            "balanceAmountMinor": total_minor,
-            "updatedAt": firestore.SERVER_TIMESTAMP,
-            "updatedBy": uid,
-        },
-    )
-    order_reference.collection("events").document().set(
-        {
-            "status": order.get("fulfilmentStatus", "needs-confirmation"),
-            "message": (
-                "Changed to cash on delivery. The courier collects "
-                f"{total_minor / 100:,.2f} in full."
-            ),
-            "performedBy": uid,
-            "createdAt": firestore.SERVER_TIMESTAMP,
-        },
-    )
-    send_payment_recorded_chat_message(
-        database,
-        business_id,
-        order_id,
-        order,
-        0,
-        total_minor,
-    )
+    order, total_minor = convert_in_transaction(database.transaction())
+    _notify_payment_recorded(database, business_id, order_id, order, 0, total_minor)
     return get_order(database, business_id, order_id)
 
 
@@ -1893,6 +2054,8 @@ def attach_order_payment_receipt(
     uid,
     receipt_url,
     paid_amount_minor,
+    *,
+    receipt_asset=None,
 ):
     """Store a receipt against an order whose payment is already recorded.
 
@@ -1905,24 +2068,32 @@ def attach_order_payment_receipt(
         database.collection("businesses").document(business_id)
         .collection("orders").document(order_id)
     )
-    snapshot = order_reference.get()
+    # Retry receipt-list changes so attaching proof never drops another seller's receipt.
+    @google_firestore.transactional
+    def attach_in_transaction(current_transaction):
+        snapshot = order_reference.get(transaction=current_transaction)
 
-    if not snapshot.exists:
-        raise ApiError("order_not_found", "Order not found.", 404)
+        if not snapshot.exists:
+            raise ApiError("order_not_found", "Order not found.", 404)
 
-    receipts = list((snapshot.to_dict() or {}).get("paymentReceipts") or [])
-    receipts.append(
-        {
-            "url": receipt_url,
-            "amountMinor": paid_amount_minor,
-            "recordedBy": uid,
-            "recordedAt": datetime.now(timezone.utc),
-        },
-    )
-    order_reference.update(
-        {
-            "paymentReceipts": receipts,
-            "updatedAt": firestore.SERVER_TIMESTAMP,
-        },
-    )
+        receipts = list((snapshot.to_dict() or {}).get("paymentReceipts") or [])
+        receipts.append(
+            {
+                **({"privateAsset": receipt_asset} if receipt_asset else {"url": receipt_url}),
+                "amountMinor": paid_amount_minor,
+                "recordedBy": uid,
+                "recordedAt": datetime.now(timezone.utc),
+            },
+        )
+        current_transaction.update(
+            order_reference,
+            {
+                "paymentReceipts": receipts,
+                "updatedAt": firestore.SERVER_TIMESTAMP,
+            },
+        )
+
+        mark_cache_changed(database, business_id, "orders", current_transaction)
+
+    attach_in_transaction(database.transaction())
     return get_order(database, business_id, order_id)

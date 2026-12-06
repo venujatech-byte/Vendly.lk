@@ -138,7 +138,7 @@ def test_the_real_classifier_accepts_history_and_puts_it_in_the_prompt(monkeypat
     ):
         captured["prompt"] = prompt
         captured["history"] = list(history or [])
-        return '{"intent":"product_question","language":"en"}'
+        return '{"intent":"recommend_product","language":"si","productScope":"shown"}'
 
     monkeypatch.setattr(
         ai_service, "generate_openai_compatible_answer", fake_provider,
@@ -160,9 +160,11 @@ def test_the_real_classifier_accepts_history_and_puts_it_in_the_prompt(monkeypat
             ["Smart watch"],
             "browsing",
             turns(),
+            ["WIWU power bank", "ASPOR power bank"],
         )
 
-    assert result["intent"] == "product_question"
+    assert result["intent"] == "recommend_product"
+    assert result["productScope"] == "shown"
     # The turns have to reach the request, not just be accepted and dropped.
     assert [turn["text"] for turn in captured["history"]] == [
         "show me power banks",
@@ -170,3 +172,4 @@ def test_the_real_classifier_accepts_history_and_puts_it_in_the_prompt(monkeypat
         "the 20000mah one",
     ]
     assert "CUSTOMER MESSAGE:\nand the warranty?" in captured["prompt"]
+    assert 'PRODUCTS JUST SHOWN TO CUSTOMER: ["WIWU power bank", "ASPOR power bank"]' in captured["prompt"]

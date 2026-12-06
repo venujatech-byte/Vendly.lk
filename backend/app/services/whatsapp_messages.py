@@ -1,0 +1,701 @@
+import io
+import re
+import secrets
+from functools import lru_cache
+from ipaddress import ip_address
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+from PIL import Image, ImageDraw, ImageFont
+
+GREETINGS = {"hi", "hello", "hey", "good morning", "good afternoon", "good evening", "ayubowan", "vanakkam"}
+LANGUAGES = {"en": "English", "si": "සිංහල", "ta": "தமிழ்"}
+
+# These short replies still work during an AI outage.
+CONVERSATION_TEXT = {
+    "ask-seller": (
+        "Want us to check that for you?",
+        "ඒ ගැන බලලා කියන්නද?",
+        "அதைச் சரிபார்த்துச் சொல்லவா?",
+    ),
+    "check-detail": (
+        "I’ll check that for you and get back to you here.",
+        "මම ඒ ගැන බලලා මෙතනින් කියන්නම්.",
+        "அதைச் சரிபார்த்து இங்கேயே சொல்கிறேன்.",
+    ),
+    "sent-to-seller": (
+        "I’ve made a note. I’ll get back to you here.",
+        "මම ඒක සටහන් කරගත්තා. බලලා මෙතනින් කියන්නම්.",
+        "குறித்துக்கொண்டேன். இங்கேயே பதில் சொல்கிறேன்.",
+    ),
+    "already-with-seller": (
+        "We already have your question and will reply here.",
+        "ඔයාගේ ප්‍රශ්නය ලැබිලා තියෙන්නේ. අපි මෙතනින් කියන්නම්.",
+        "உங்கள் கேள்வி எங்களிடம் இருக்கிறது. இங்கேயே பதில் சொல்கிறோம்.",
+    ),
+    "declined": ("No problem. What else can I help with?", "හරි. වෙන මොනවද දැනගන්න ඕන?",
+                 "சரி. வேறு என்ன தெரிந்துகொள்ள விரும்புகிறீர்கள்?"),
+    "unknown": (
+        "I don’t see that detail in our listing.",
+        "ඒ විස්තරේ අපේ listing එකේ සඳහන් වෙලා නැහැ.",
+        "அந்த விவரம் எங்கள் பட்டியலில் இல்லை.",
+    ),
+    "seller-specs": (
+        "Here’s what our listing says.", "අපේ listing එකේ තියෙන්නේ මෙහෙමයි.",
+        "எங்கள் பட்டியலில் உள்ள விவரங்கள் இதோ.",
+    ),
+    "category-products": (
+        "Here are the available products in {category}.",
+        "{category} වල දැනට තියෙන products මෙන්න.",
+        "{category} பிரிவில் தற்போது கிடைக்கும் பொருட்கள் இதோ.",
+    ),
+    "shown-feature-matches": (
+        "Of the products above, these match based on the seller’s descriptions.",
+        "උඩින් පෙන්නපු products වලින්, sellerගේ විස්තර අනුව මේවා ගැළපෙනවා.",
+        "மேலே காட்டிய பொருட்களில், விற்பனையாளர் விவரங்களின்படி இவை பொருந்துகின்றன.",
+    ),
+    "shown-unconfirmed": (
+        "I couldn’t confirm that for the products above. Want me to check other options?",
+        "උඩින් පෙන්නපු products වල ඒක තහවුරු කරන්න බැහැ. වෙන options බලමුද?",
+        "மேலே காட்டிய பொருட்களில் அதை உறுதிப்படுத்த முடியவில்லை. வேறு தேர்வுகளைப் பார்க்கலாமா?",
+    ),
+    "shown-item-unavailable": (
+        "That item from the list is no longer available. Which other one would you like to see?",
+        "List එකේ ඒ item එක දැන් නැහැ. වෙන මොන එකද බලන්න ඕන?",
+        "பட்டியலில் உள்ள அந்தப் பொருள் இப்போது கிடைக்கவில்லை. வேறு எதைப் பார்க்க விரும்புகிறீர்கள்?",
+    ),
+    "cheaper-alternatives": (
+        "There’s a lower-priced option in the same category. {product} is {amount}. Want to see its details?",
+        "ඒ category එකේ අඩු මිල option එකක් තියෙනවා. {product} එක {amount}. විස්තර බලමුද?",
+        "அதே பிரிவில் குறைந்த விலைத் தேர்வு உள்ளது. {product} விலை {amount}. விவரங்களைப் பார்க்கலாமா?",
+    ),
+    "other-options": (
+        "Here are some other options in the same category. Which one would you like to look at?",
+        "ඒ category එකේ තව options තියෙනවා. මොන එකද බලන්න කැමති?",
+        "அதே பிரிவில் வேறு சில தேர்வுகள் உள்ளன. எதைப் பார்க்க விரும்புகிறீர்கள்?",
+    ),
+    "shown-cheapest": (
+        "{product} is the lowest-priced option above at {amount}.",
+        "උඩින් පෙන්නපු ඒවගෙන් අඩුම මිල {product}, {amount}.",
+        "மேலே காட்டியவற்றில் {product} தான் குறைந்த விலை, {amount}.",
+    ),
+    "feature-matches": (
+        "The seller lists {feature} on these products.", "Seller මේ products වල {feature} තියෙනවා කියලා දාලා තියෙනවා.",
+        "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",
+    ),
+    "feature-unconfirmed": (
+        "I couldn’t verify {feature} on any of these products from their descriptions.",
+        "මේ products වල {feature} තියෙනවා කියලා descriptions වලින් තහවුරු කරන්න බැහැ.",
+        "இந்தப் பொருட்களில் {feature} இருப்பதை அவற்றின் விவரங்களிலிருந்து உறுதிப்படுத்த முடியவில்லை.",
+    ),
+    "budget": ("What’s your budget in LKR?", "ඔයාගේ budget එක රුපියල් කීයක් වගේද?",
+               "உங்கள் பட்ஜெட் எத்தனை ரூபாய்?"),
+    "budget-matches": ("Here’s what fits your budget of {amount}.", "{amount} budget එකට මේවා ගන්න පුළුවන්.",
+                       "{amount} பட்ஜெட்டுக்குள் இவை கிடைக்கின்றன."),
+    "budget-missing": ("I couldn’t find an in-stock match within {amount}. Want to try a different budget?",
+                       "{amount} අඩුවෙන් stock තියෙන එකක් හම්බ වුණේ නැහැ. වෙන budget එකක් බලමුද?",
+                       "{amount} பட்ஜெட்டுக்குள் கையிருப்பில் எதுவும் இல்லை. வேறு பட்ஜெட்டைப் பார்க்கலாமா?"),
+    "district": ("Which district should I check for delivery?", "Delivery එකට මොන දිස්ත්‍රික්කයද බලන්න ඕන?",
+                 "டெலிவரிக்கு எந்த மாவட்டத்தைப் பார்க்க வேண்டும்?"),
+    "delivery-estimate": (
+        "Delivery to {district} starts at {amount} for 1 kg.",
+        "{district} වලට 1 kg delivery එක {amount} ඉඳන්.",
+        "{district} டெலிவரி 1 கிலோவுக்கு {amount} முதல்.",
+    ),
+    "delivery-total": (
+        "Delivery to {district} for your cart is {amount}.",
+        "ඔයාගේ cart එක {district} වලට deliver කරන්න {amount}.",
+        "உங்கள் கூடைக்கு {district} டெலிவரி கட்டணம் {amount}.",
+    ),
+    "delivery-time": (
+        "It usually takes about {days} working day(s).",
+        "සාමාන්‍යයෙන් වැඩ කරන දවස් {days}ක් වගේ යනවා.",
+        "பொதுவாக சுமார் {days} வேலை நாட்கள் ஆகும்.",
+    ),
+    "delivery-time-unknown": (
+        "The seller hasn’t confirmed a delivery time for {district}.",
+        "Seller {district} වලට delivery දවස් ගාණක් තහවුරු කරලා නැහැ.",
+        "{district} டெலிவரி நேரத்தை விற்பனையாளர் உறுதிப்படுத்தவில்லை.",
+    ),
+    "thanks": ("You’re welcome!", "හරි, ඕන වෙලාවක අහන්න!", "பரவாயில்லை, எப்போது வேண்டுமானாலும் கேளுங்கள்!"),
+    "in-stock": ("{product} is in stock.", "{product} stock තියෙනවා.", "{product} கையிருப்பில் உள்ளது."),
+    "out-of-stock": ("{product} is out of stock right now.", "{product} දැනට stock නැහැ.",
+                     "{product} இப்போது கையிருப்பில் இல்லை."),
+    "price": ("{product} costs {amount}.", "{product} එක {amount}.", "{product} விலை {amount}."),
+    "price-from": ("{product} starts at {amount}.", "{product} එකේ මිල {amount} ඉඳන්.",
+                   "{product} விலை {amount} முதல்."),
+    "warranty": ("Our listing shows a {months}-month warranty.", "අපේ listing එකේ මාස {months}ක warranty එකක් තියෙනවා.",
+                 "எங்கள் பட்டியலில் {months} மாத உத்தரவாதம் குறிப்பிடப்பட்டுள்ளது."),
+    "cart-choose": (
+        "Which item should I change? Type 'make <product name> 2' or 'remove <product name>'.",
+        "වෙනස් කරන්න ඕන මොන item එකද? 'make <product name> 2' හෝ 'remove <product name>' කියලා එවන්න.",
+        "எந்தப் பொருளை மாற்ற வேண்டும்? 'make <product name> 2' அல்லது 'remove <product name>' என அனுப்புங்கள்.",
+    ),
+    "cart-changed": ("{product} is now ×{quantity}.", "{product} දැන් ×{quantity}.", "{product} இப்போது ×{quantity}."),
+    "cart-removed": ("I removed {product} from your cart.", "{product} cart එකෙන් අයින් කළා.",
+                     "{product} உங்கள் கூடையிலிருந்து நீக்கப்பட்டது."),
+    "cart-empty": ("Your cart is empty. What else would you like?", "Cart එක දැන් හිස්. වෙන මොනවද ඕන?",
+                   "இப்போது உங்கள் கூடை காலியாக உள்ளது. வேறு என்ன வேண்டும்?"),
+    "collecting-name": ("What’s your full name?", "ඔයාගේ සම්පූර්ණ නම මොකක්ද?", "உங்கள் முழுப் பெயர் என்ன?"),
+    "collecting-phone": ("What’s your mobile number?", "ඔයාගේ mobile number එක මොකක්ද?",
+                         "உங்கள் மொபைல் எண் என்ன?"),
+    "collecting-secondary-phone": ("Send a second phone number or type 'skip'.",
+                                   "තව number එකක් තියෙනවා නම් එවන්න. නැත්නම් 'skip' කියලා එවන්න.",
+                                   "இன்னொரு தொலைபேசி எண்ணை அனுப்புங்கள் அல்லது 'skip' என அனுப்புங்கள்."),
+    "collecting-address": ("What’s your street address?", "ඔයාගේ ලිපිනය මොකක්ද?", "உங்கள் தெரு முகவரி என்ன?"),
+    "collecting-district": ("Which district should we deliver to?", "Delivery එක මොන දිස්ත්‍රික්කයටද?",
+                            "எந்த மாவட்டத்திற்கு டெலிவரி செய்ய வேண்டும்?"),
+    "collecting-nearest-city": ("What’s the nearest city?", "ළඟම නගරය මොකක්ද?", "அருகிலுள்ள நகரம் எது?"),
+    "collecting-delivery-note": ("Send a delivery note or type 'skip'.",
+                                 "Delivery note එකක් තියෙනවා නම් එවන්න. නැත්නම් 'skip' කියලා එවන්න.",
+                                 "டெலிவரிக் குறிப்பை அனுப்புங்கள் அல்லது 'skip' என அனுப்புங்கள்."),
+    "choosing-payment": ("How would you like to pay?", "කොහොමද ගෙවන්න කැමති?", "எப்படி பணம் செலுத்த விரும்புகிறீர்கள்?"),
+}
+
+
+ROMANIZED_SHOP_TEXT = {
+    "ask-seller": "E gana balala kiyannada?",
+    "check-detail": "E gana mama balala kiyannam.",
+    "unknown": "E detail eka ape listing eke sadahan wela na.",
+    "seller-specs": "Ape listing eke thiyenne mehemai.",
+    "in-stock": "{product} eka stock thiyenawa.",
+    "out-of-stock": "{product} eka dan stock na.",
+    "price": "{product} eka {amount}.",
+    "price-from": "{product} eka {amount} idan thiyenawa.",
+    "warranty": "Listing eke masa {months}ka warranty ekak sadahan wela thiyenawa.",
+}
+
+
+def conversation_text(key, language, **values):
+    if language == "si-Latn":
+        return ROMANIZED_SHOP_TEXT.get(key, CONVERSATION_TEXT[key][1]).format(**values)
+    return CONVERSATION_TEXT[key][{"en": 0, "si": 1, "ta": 2}.get(language, 0)].format(**values)
+
+
+# Keep buttons usable in all three languages without calling the AI provider.
+LABELS = {
+    "Order this": ("ඇණවුම් කරන්න", "ஆர்டர் செய்ய"),
+    "Add to cart": ("Cart එකට දාන්න", "கூடையில் சேர்க்க"),
+    "More photos": ("තවත් ඡායාරූප", "மேலும் படங்கள்"),
+    "View photo": ("ඡායාරූපය බලන්න", "படம் பார்க்க"),
+    "More options": ("තවත් විකල්ප", "மேலும் தேர்வுகள்"),
+    "Show similar": ("සමාන ඒවා", "ஒத்த பொருட்கள்"),
+    "Compare similar": ("සසඳන්න", "ஒப்பிடவும்"),
+    "Reviews": ("සමාලෝචන", "மதிப்புரைகள்"),
+    "Delivery fee?": ("බෙදාහැරීමේ ගාස්තු", "விநியோகக் கட்டணம்"),
+    "Browse products": ("නිෂ්පාදන බලන්න", "பொருட்கள் பார்க்க"),
+    "Back to product": ("නිෂ්පාදනයට යන්න", "பொருளுக்குத் திரும்ப"),
+    "Choose an action": ("විකල්පයක් තෝරන්න", "தேர்வை எடுக்கவும்"),
+    "Choose product": ("නිෂ්පාදනය තෝරන්න", "பொருளைத் தேர்வு செய்"),
+    "Browse categories": ("කාණ්ඩ බලන්න", "வகைகள் பார்க்க"),
+    "Choose option": ("විකල්පයක් තෝරන්න", "தேர்வை எடுக்கவும்"),
+    "Confirm order": ("ඇණවුම තහවුරු කරන්න", "ஆர்டரை உறுதிப்படுத்து"),
+    "Change details": ("විස්තර වෙනස් කරන්න", "விவரங்களை மாற்று"),
+    "Cash on delivery": ("ලැබුණු විට ගෙවන්න", "பெறும்போது செலுத்து"),
+    "Full bank transfer": ("සම්පූර්ණ බැංකු ගෙවීම", "முழு வங்கி பரிமாற்றம்"),
+    "Part bank transfer": ("අර්ධ බැංකු ගෙවීම", "பகுதி வங்கி பரிமாற்றம்"),
+    "Checkout": ("ඇණවුම ඉදිරියට", "ஆர்டரை தொடரவும்"),
+    "Cancel": ("අවලංගු කරන්න", "ரத்து செய்யவும்"),
+    "Keep shopping": ("තව මිලදී ගන්න", "தொடர்ந்து வாங்கு"),
+    "Skip": ("මඟ හරින්න", "தவிர்க்கவும்"),
+    "Order status": ("ඇණවුමේ තත්ත්වය", "ஆர்டர் நிலை"),
+    "Another order": ("තවත් ඇණවුමක්", "மற்றொரு ஆர்டர்"),
+    "Cancel order": ("ඇණවුම අවලංගු කරන්න", "ஆர்டரை ரத்துசெய்"),
+    "Add to my order": ("ඇණවුමට එක් කරන්න", "ஆர்டரில் சேர்க்க"),
+    "Separate order": ("වෙනම ඇණවුමක්", "தனி ஆர்டர்"),
+    "Check for me": ("බලලා කියන්න", "பார்த்துச் சொல்லுங்கள்"),
+}
+
+
+def language_prompt():
+    return _buttons(
+        "Choose your language.\nඔබේ භාෂාව තෝරන්න.\nஉங்கள் மொழியைத் தேர்ந்தெடுக்கவும்.",
+        [(label, {"text": label, "language": code}) for code, label in LANGUAGES.items()],
+    )
+
+
+def _label(text, language):
+    translations = LABELS.get(text)
+    if translations and language in ("si", "ta"):
+        return translations[language == "ta"]
+    return text
+
+
+def selected_action(message, menu):
+    # Use the latest server-generated choices, never the customer-supplied title.
+    interactive = message.get("interactive") or {}
+    kind = interactive.get("type")
+    if kind not in {"button_reply", "list_reply"}:
+        return None
+    action_id = (interactive.get(kind) or {}).get("id")
+    return menu.get(action_id) if isinstance(action_id, str) else None
+
+
+def product_photos(product):
+    # Use seller-published images only. No file is downloaded by Vendly here.
+    urls = [item.get("url") for item in product.get("media", []) if item.get("type", "image") == "image"]
+    urls.extend(item.get("imageUrl") for item in product.get("variants", []))
+    photos = []
+    for url in dict.fromkeys(urls):
+        if not isinstance(url, str) or not url:
+            continue
+        try:
+            parts = urlsplit(url)
+            if (parts.scheme != "https" or not parts.hostname or "." not in parts.hostname
+                    or parts.username or parts.password or parts.hostname.endswith(".local")):
+                continue
+            try:
+                if not ip_address(parts.hostname).is_global:
+                    continue
+            except ValueError:
+                pass
+        except ValueError:
+            continue
+        photos.append(url)
+    return photos
+
+
+def _money(minor):
+    return f"LKR {minor // 100:,}.{minor % 100:02d}"
+
+
+@lru_cache(maxsize=48)
+def _comparison_font_path(script):
+    font_root = Path("/usr/share/fonts")
+    pattern = {
+        "si": "NotoSansSinhala*.ttf",
+        "ta": "NotoSansTamil*.ttf",
+        "default": "DejaVuSans.ttf",
+    }[script]
+    paths = list(font_root.rglob(pattern)) if font_root.exists() else []
+    return str(paths[0]) if paths else None
+
+
+@lru_cache(maxsize=48)
+def _comparison_font(size, script):
+    paths = [_comparison_font_path(script)]
+    if script != "default" and not paths[0]:
+        paths = [_comparison_font_path("default")]
+    for path in paths:
+        if not path:
+            continue
+        try:
+            return ImageFont.truetype(path, size=size, layout_engine=ImageFont.Layout.RAQM)
+        except (OSError, ValueError):
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def _comparison_text_font(text, size):
+    if any("\u0d80" <= char <= "\u0dff" for char in text):
+        return _comparison_font(size, "si")
+    if any("\u0b80" <= char <= "\u0bff" for char in text):
+        return _comparison_font(size, "ta")
+    return _comparison_font(size, "default")
+
+
+def _comparison_cell_lines(draw, text, width, size):
+    clean = " ".join(str(text or "-").replace("|", " ").split())[:220]
+    font = _comparison_text_font(clean, size)
+    lines, current = [], ""
+    for word in clean.split():
+        candidate = f"{current} {word}".strip()
+        if current and draw.textbbox((0, 0), candidate, font=font)[2] > width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines or ["-"], font
+
+
+def comparison_grid(products, markdown):
+    count = len(products)
+    parsed_rows = []
+    for line in str(markdown or "").splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [re.sub(r"[*_`]", "", value.strip()) for value in line.strip().strip("|").split("|")]
+        if len(cells) != count + 1 or all(re.fullmatch(r":?-{2,}:?", cell) for cell in cells):
+            continue
+        parsed_rows.append(cells)
+    # Match the source columns before attaching model values to catalogue products.
+    def column_name(value):
+        return " ".join(re.sub(r"[*_`]", "", value).casefold().split())
+
+    names = [column_name(item.get("name", "")) for item in products]
+    technical = []
+    if parsed_rows and [column_name(cell) for cell in parsed_rows[0][1:]] == names:
+        technical = [
+            row for row in parsed_rows[1:]
+            if not re.search(
+                r"\b(?:price|cost|warranty|stock|inventory|availability)\b|මිල|වගකීම|තොග|விலை|உத்தரவாதம்|கையிருப்பு",
+                row[0], re.I,
+            )
+            and any(cell not in {"", "-", "—", "–"} for cell in row[1:])
+        ]
+
+    # Add clearly stated specs that a short AI response may have missed.
+    labels = {row[0].casefold() for row in technical}
+    for row in comparison_feature_rows(products):
+        aliases = {row[0].casefold()}
+        if row[0] == "Bluetooth connectivity":
+            aliases.update(("bluetooth", "bluetooth version"))
+        if not aliases & labels:
+            technical.append(row)
+
+    prices = [_money(item["sellingPriceMinor"]) if item.get("sellingPriceMinor") is not None else "-" for item in products]
+    warranties = []
+    for item in products:
+        months = item.get("warrantyPeriodMonths")
+        warranties.append(f"{months} {'month' if months == 1 else 'months'}" if months else "-")
+
+    return [["Price", *prices], ["Warranty", *warranties], *technical[:12]]
+
+
+# shortcut: recognize explicit English spec phrases when AI is unavailable, extend when seller formats require it.
+_COMPARISON_SPECS = {
+    "Bluetooth connectivity": r"\bBluetooth(?:\s+(?:version\s*)?[:v]?\s*\d+(?:\.\d+){0,2})?",
+    "Battery life": (
+        r"\b(?:battery life|playback(?: time)?|runtime)\s*(?:of|:)?\s*(?:up to\s+)?"
+        r"\d+(?:\.\d+)?\s*(?:hours?|hrs?|h)\b"
+        r"|\b(?:up to\s+)?\d+(?:\.\d+)?\s*(?:hours?|hrs?|h)\s+(?:of\s+)?(?:playback|battery life|runtime)\b"
+    ),
+    "Battery capacity": r"\b[\d,]+(?:\.\d+)?\s*mAh\b",
+    "Charging time": (
+        r"\b(?:full charge|charging time|recharge time|charges? fully)\s*(?:in|of|:)?\s*"
+        r"(?:up to\s+|about\s+)?\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?|h)\b"
+    ),
+    "Charging port": r"\b(?:USB[- ]?C|Micro[- ]?USB)\s+charg(?:ing|er)\b",
+    "Water resistance": r"\bIP(?:[0-6]|X)[0-9]K?\b",
+    "Technologies": r"\b(?:active noise cancellation|adaptive noise cancellation|ANC|ENC|LDAC|aptX|AAC|multipoint|touch controls)\b",
+}
+
+
+def comparison_feature_rows(products):
+    """Extract short, explicit specs from each seller description."""
+    descriptions = [
+        "\n".join(str(item.get(field) or "") for field in ("description", "aiDescription"))
+        for item in products
+    ]
+    rows = []
+    for label, pattern in _COMPARISON_SPECS.items():
+        values = []
+        for description in descriptions:
+            matches = []
+            for clause in re.split(r"[;!?\n]+|\.\s+", description):
+                # Keep claims with negation or conditions out of the simple fallback.
+                if re.search(r"\b(?:no|not|without|unsupported|lacks?|only if|optional|except|sold separately)\b", clause, re.I):
+                    continue
+                matches.extend(match.group() for match in re.finditer(pattern, clause, re.I))
+            values.append(", ".join(dict.fromkeys(matches[:3])) or "-")
+        if any(value != "-" for value in values):
+            rows.append([label, *values])
+    return rows
+
+
+def render_comparison_image(products, markdown="", language="en"):
+    products = [item for item in (products or [])[:4] if item.get("name")]
+    if len(products) < 2:
+        return None
+    image_text = " ".join([
+        str(markdown or ""),
+        *(str(item.get("name") or "") for item in products),
+        *(str(item.get("description") or item.get("aiDescription") or "") for item in products),
+    ])
+    if language in {"si", "ta"} and not _comparison_font_path(language):
+        return None
+    if any("\u0d80" <= char <= "\u0dff" for char in image_text) and not _comparison_font_path("si"):
+        return None
+    if any("\u0b80" <= char <= "\u0bff" for char in image_text) and not _comparison_font_path("ta"):
+        return None
+
+    rows = comparison_grid(products, markdown)
+    if not rows:
+        return None
+    margin, label_width = 36, 220
+    product_width = 420 if len(products) == 2 else 315
+    width = margin * 2 + label_width + product_width * len(products)
+    padding, header_top = 20, 156
+    probe = Image.new("RGB", (width, 1), "white")
+    draw = ImageDraw.Draw(probe)
+    prepared = []
+    feature_label = {"si": "විශේෂාංග", "ta": "அம்சம்"}.get(language, "Feature")
+    header_lines, _ = _comparison_cell_lines(draw, feature_label, label_width - padding * 2, 26)
+    header_cells = [header_lines] + [
+        _comparison_cell_lines(draw, item["name"], product_width - padding * 2, 25)[0]
+        for item in products
+    ]
+    header_height = max(94, max(len(lines) for lines in header_cells) * 38 + padding * 2)
+    for row in rows:
+        cell_lines = [_comparison_cell_lines(draw, value, label_width - padding * 2, 23)[0]
+                      for value in row]
+        value_lines = [
+            _comparison_cell_lines(draw, value, product_width - padding * 2, 22)[0]
+            for value in row[1:]
+        ]
+        prepared.append((cell_lines, value_lines,
+                         max(76, max(map(len, cell_lines + value_lines)) * 34 + padding * 2)))
+    height = header_top + header_height + sum(item[2] for item in prepared) + 54
+    image = Image.new("RGB", (width, height), "#f2f6fb")
+    draw = ImageDraw.Draw(image)
+    title = {"si": "නිෂ්පාදන සංසන්දනය", "ta": "தயாரிப்பு ஒப்பீடு"}.get(language, "Product comparison")
+    title_font = _comparison_font(36, "si" if language == "si" else "ta" if language == "ta" else "default")
+    draw.text((margin, 48), title, font=title_font, fill="#12324a")
+
+    x0, y0 = margin, header_top
+    columns = [label_width, *([product_width] * len(products))]
+    draw.rectangle((x0, y0, x0 + sum(columns), y0 + header_height), fill="#0c4a6e")
+    x = x0
+    for index, column_width in enumerate(columns):
+        text = feature_label if index == 0 else products[index - 1]["name"]
+        lines, font = _comparison_cell_lines(draw, text, column_width - padding * 2, 26 if index == 0 else 25)
+        for line_index, line in enumerate(lines):
+            draw.text((x + padding, y0 + padding + line_index * 38), line, font=font, fill="white")
+        x += column_width
+    y = y0 + header_height
+    for row_index, (labels, values, row_height) in enumerate(prepared):
+        draw.rectangle((x0, y, x0 + sum(columns), y + row_height),
+                       fill="white" if row_index % 2 == 0 else "#eaf1f8")
+        x = x0
+        for index, column_width in enumerate(columns):
+            text_lines = labels[0] if index == 0 else values[index - 1]
+            text = " ".join(text_lines)
+            if index == 0:
+                font = _comparison_text_font(text, 23)
+                fill = "#17496b"
+            else:
+                font = _comparison_text_font(text, 22)
+                fill = "#23384b"
+            for line_index, line in enumerate(text_lines):
+                draw.text((x + padding, y + padding + line_index * 34), line, font=font, fill=fill)
+            x += column_width
+        draw.line((x0, y + row_height, x0 + sum(columns), y + row_height), fill="#d2deea", width=2)
+        y += row_height
+
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    return output.getvalue()
+
+
+def _interactive(kind, text, action, menu=None, header=None, fallback=None):
+    message = {"type": kind, "body": {"text": text}, "action": action}
+    if header:
+        message["header"] = header
+    return {"interactive": message, "menu": menu or {}, "fallback": fallback or text}
+
+
+def _buttons(text, options, *, image="", fallback=None, language="en"):
+    if not text or len(text) > 1024:
+        return fallback or text
+    choices = {secrets.token_hex(12): item for _, item in options}
+    buttons = [
+        {"type": "reply", "reply": {"id": key, "title": _label(title, language)[:20]}}
+        for key, (title, _) in zip(choices, options)
+    ]
+    header = {"type": "image", "image": {"link": image}} if image else None
+    return _interactive("button", text, {"buttons": buttons}, choices, header, fallback)
+
+
+def _list(text, label, entries, fallback, *, language="en"):
+    if not entries or not text or len(text) > 1024:
+        return fallback
+    choices = {secrets.token_hex(12): action for _, _, action in entries}
+    rows = []
+    for key, (title, detail, _) in zip(choices, entries):
+        row = {"id": key, "title": _label(title, language)[:24]}
+        if detail:
+            row["description"] = detail[:72]
+        rows.append(row)
+    return _interactive("list", text, {"button": _label(label, language)[:20], "sections": [{"rows": rows}]},
+                        choices, fallback=fallback)
+
+
+def _review_text(response, language):
+    reviews = response.get("reviews") or []
+    if not reviews:
+        return ""
+    summary = response.get("reviewSummary") or {}
+    rating = summary.get("averageRating", 0)
+    count = summary.get("reviewCount", len(reviews))
+    blocks = [f"*{_label('Reviews', language)}* · {rating:.1f}/5 ({count})"]
+    # Use only approved review text from the shared bot response.
+    blocks.extend(
+        f"*{review['rating']}/5*\n{review.get('reviewText') or '★'}"
+        for review in reviews
+    )
+    return "\n\n".join(blocks)
+
+
+def _product_reply(response, text, storefront, action, language):
+    product = response["product"]
+    pick_product = {"text": "show selected product", "productId": product["id"]}
+    order = {**pick_product, "text": "I want to order"}
+    photos = product_photos(product)
+    options = [
+        ("Show similar", "", {**pick_product, "text": "show similar products"}),
+        ("Compare similar", "", {**pick_product, "text": "compare similar products"}),
+        ("Reviews", "", {**pick_product, "text": "show product reviews"}),
+        ("Delivery fee?", "", {"text": "delivery fee"}),
+    ]
+    variants = product.get("variants") or []
+    if variants:
+        options.insert(0, ("Add to cart", "", order))
+    if action.get("productOptions"):
+        return _list(
+            f"*{product['name']}*", "Choose an action",
+            [*options, ("Browse products", "", {"text": "show products"}),
+             ("Back to product", "", pick_product)],
+            "Type 'show similar products', 'compare similar products', 'reviews', or 'delivery fee'.",
+            language=language,
+        )
+
+    if (action.get("showPhotos") or "photoIndex" in action) and photos:
+        # Keep the product card buttons usable after resending the gallery.
+        return {"photos": photos, "preserveMenu": True}
+
+    if response["action"] == "product-answer":
+        if variants:
+            options[0] = ("Order this", "", order)
+        if response.get("offerSeller"):
+            options.insert(0, ("Check for me", "", {"text": "ask the seller", "sellerHandoff": True}))
+        menu_text = text if len(text) <= 1024 else f"*{product['name']}*"
+        reply = _list(menu_text, "Choose an action", options, text, language=language)
+        if menu_text != text:
+            reply["followups"] = [{"text": text}]
+        return reply
+
+    prices = {variant["sellingPriceMinor"] for variant in variants if variant.get("sellingPriceMinor")}
+    price = min(prices) if prices else product.get("sellingPriceMinor", 0)
+    price_label = ("From " if len(prices) > 1 else "") + _money(price)
+    facts = ["In stock" if variants else "Out of stock"]
+    warranty = product.get("warrantyPeriodMonths")
+    if warranty:
+        facts.append(f"Warranty: {warranty} {'month' if warranty == 1 else 'months'}")
+    if product.get("weightGrams"):
+        facts.append(f"{product['weightGrams']} g")
+    product_link = ""
+    if product.get("shortCode"):
+        product_link = f"{storefront.split('/s/', 1)[0]}/p/{quote(product['shortCode'], safe='')}"
+    detail = f"*{product['name']}*\n*{price_label}*\n" + " · ".join(facts)
+    if product_link:
+        detail += f"\n\nFull details: {product_link}"
+
+    buttons = [("Order this", order)] if variants else []
+    if photos:
+        buttons.append((
+            "More photos" if len(photos) > 1 else "View photo", {**pick_product, "showPhotos": True},
+        ))
+    buttons.append(("More options", {**pick_product, "productOptions": True}))
+
+    # Keep long seller descriptions and review text intact in ordinary WhatsApp messages.
+    description = product.get("description") or product.get("aiDescription") or ""
+    reviews = _review_text(response, language)
+    reply = _buttons(detail, buttons, image=photos[0] if photos else "", language=language,
+                     fallback=detail + (f"\n{photos[0]}" if photos else ""))
+    if isinstance(reply, str):
+        reply = {"fallback": reply}
+    reply["followups"] = (
+        [{"text": description}] if description else []
+    ) + [{"photo": photo} for photo in photos[1:]] + ([{"text": reviews}] if reviews else [])
+    return reply
+
+
+def format_reply(response, text, body, storefront, action=None):
+    # Keep checkout state and amount validation in the existing storefront bot.
+    state = response.get("state")
+    language = response.get("language", "en")
+    product = response.get("product") or {}
+    if state == "awaiting-confirmation" and response.get("action") == "confirm-order":
+        return _buttons(text, [
+            ("Confirm order", {"text": "confirm order"}),
+            ("Change details", {"text": "change order"}),
+        ], language=language)
+    if state == "choosing-payment":
+        options = [
+            ("Cash on delivery", {"text": "cash on delivery"}),
+            ("Full bank transfer", {"text": "full bank transfer"}),
+            ("Part bank transfer", {"text": "half bank transfer"}),
+        ]
+        return _buttons(text, options[:1] if text.startswith("This store currently accepts cash on delivery.") else options, language=language)
+    if state == "awaiting-item-quantity":
+        return _list(text, "Choose option", [
+            ("1", "", {"text": "1"}), ("2", "", {"text": "2"}), ("3", "", {"text": "3"}),
+            ("Cancel", "", {"text": "cancel"}),
+        ], text, language=language)
+    if state == "awaiting-variant":
+        variants = list(dict.fromkeys(
+            str(variant.get("size") or variant.get("sku") or "") for variant in product.get("variants", [])
+        ))
+        entries = [(variant, "", {"text": variant}) for variant in variants if variant][:10]
+        return _list(text, "Choose option", entries, text, language=language)
+    if state == "choosing-order-merge":
+        return _buttons(text, [
+            ("Add to my order", {"text": "add to my order"}), ("Separate order", {"text": "separate order"}),
+        ], language=language)
+    if state == "completed" and "order-status" in response.get("suggestions", []):
+        return _buttons(text, [
+            ("Order status", {"text": "where is my order"}), ("Another order", {"text": "another order"}),
+            ("Cancel order", {"text": "cancel my order"}),
+        ], language=language)
+    if state != "browsing":
+        if "skip" in response.get("suggestions", []):
+            return _buttons(text, [("Skip", {"text": "skip"})], language=language)
+        return text
+
+    if response.get("offerSeller") and not product:
+        return _buttons(text, [
+            ("Check for me", {"text": "ask the seller", "sellerHandoff": True}),
+        ], language=language)
+
+    if response.get("action") in {"show-product", "product-answer"} and product.get("id"):
+        return _product_reply(response, text, storefront, action or {}, language)
+
+    if response.get("action") == "show-reviews" and product.get("id"):
+        reviews = _review_text(response, language)
+        reply = _buttons(text, [
+            ("Back to product", {"text": "show selected product", "productId": product["id"]}),
+        ], language=language)
+        if reviews:
+            if isinstance(reply, str):
+                reply = {"fallback": reply}
+            reply["followups"] = [{"text": reviews}]
+        return reply
+
+
+    if response.get("cartSummary") and response.get("action") in {"show-cart", "start-order"}:
+        return _buttons(text, [
+            ("Checkout", {"text": "that's all"}),
+            ("Keep shopping", {"text": "show products"}),
+        ], fallback=text + "\nReply 'that's all' to check out.", language=language)
+
+    products = [item for item in response.get("products") or [] if item.get("id") and item.get("name")]
+    categories = response.get("categories") or []
+    greeting = body.casefold().strip(" !.") in GREETINGS
+    if greeting:
+        categories = categories or list(dict.fromkeys(item["categoryName"] for item in products if item.get("categoryName")))
+        text = {
+            "en": "What would you like to shop for?",
+            "si": "ඔබට මිලදී ගැනීමට අවශ්‍ය මොනවාද?",
+            "ta": "நீங்கள் என்ன வாங்க விரும்புகிறீர்கள்?",
+        }.get(language, text)
+    if categories or products:
+        entries = (
+            [(name, "", {"text": name}) for name in categories]
+            if categories else [
+                (item["name"], _money(item.get("sellingPriceMinor", 0)),
+                 {"text": "show selected product", "productId": item["id"]}) for item in products
+            ]
+        )
+        if len(entries) > 10:
+            text += f"\nShowing 10 options. Type a name or browse all: {storefront}#catalog"
+        entries = entries[:10]
+        fallback = text + "\n\n" + "\n".join(f"• {title}" for title, _, _ in entries)
+        menu_label = "Browse categories" if categories else "Choose product"
+        if len(text) > 1024:
+            reply = _list(_label(menu_label, language), menu_label, entries, fallback, language=language)
+            reply["followups"] = [{"text": text}]
+            return reply
+        return _list(text, menu_label, entries, fallback, language=language)
+    return text

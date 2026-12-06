@@ -29,7 +29,7 @@ def test_product_prompt_asks_for_one_language_only():
     # Replying in two languages at once made every English customer read
     # Sinhala too. The customer's own language is now the only one used.
     english = product_prompt("Is it waterproof?", sample_product(), "en")
-    sinhala = product_prompt("Is it waterproof?", sample_product(), "si")
+    sinhala = product_prompt("මේක waterproof ද?", sample_product(), "si")
     tamil = product_prompt("Is it waterproof?", sample_product(), "ta")
 
     assert "Reply only in English" in english
@@ -54,7 +54,17 @@ def test_product_prompt_forces_a_choice_between_both_status_markers():
     assert MISSING_FACT_MARKER in prompt
     assert ANSWERED_MARKER in prompt
     assert "never both and never neither" in prompt
-    assert "not provided that information yet" in prompt
+    assert "our listing does not specify" in prompt
+
+
+def test_product_prompt_matches_sinhala_writing_style():
+    romanized = product_prompt("Meke playback eka kochchara da?", sample_product(), "si")
+    sinhala = product_prompt("මේකේ playback එක කොච්චරද?", sample_product(), "si")
+
+    assert "Reply in casual Romanized Sinhala" in romanized
+    assert "Write as the shop in first person" in romanized
+    assert "give that part and name the missing detail" in romanized
+    assert "Reply only in Sinhala" in sinhala
 
 
 def test_a_configuration_error_is_logged_as_one_actionable_line(caplog, monkeypatch):
@@ -93,6 +103,8 @@ def test_a_configuration_error_is_logged_as_one_actionable_line(caplog, monkeypa
     # buried among transient stack traces.
     assert "AI DISABLED" in caplog.text
     assert "retired-model" in caplog.text
+    assert "HTTP 404" in caplog.text
+    assert "model_not_found" not in caplog.text
 
 
 def test_catalogue_context_lets_the_model_compare_real_products():
@@ -194,6 +206,22 @@ def test_a_rate_limit_is_not_reported_as_a_broken_configuration(caplog, monkeypa
     # editing a model name that was never wrong.
     assert "AI RATE LIMITED" in caplog.text
     assert "AI DISABLED" not in caplog.text
+    assert "tokens per minute" not in caplog.text
+
+
+def test_ai_transport_failure_logs_exception_type_without_details(caplog, monkeypatch):
+    from app.services import ai_service
+
+    # Provider exceptions can include URLs or private request details.
+    def fail(*args, **kwargs):
+        raise RuntimeError("synthetic-private-provider-detail")
+
+    monkeypatch.setattr(ai_service, "generate_openai_compatible_answer", fail)
+    monkeypatch.setattr(ai_service, "fallback_ai_text", lambda *args: None)
+    with provider_app().app_context():
+        assert ai_service.request_ai_text("hello") is None
+    assert "RuntimeError" in caplog.text
+    assert "synthetic-private-provider-detail" not in caplog.text
 
 
 def test_store_policies_are_the_only_source_for_policy_answers():
@@ -260,6 +288,28 @@ def test_a_long_description_is_trimmed_not_dropped():
     assert row["description"] and len(row["description"]) <= 400
 
 
+def test_search_terms_retrieve_late_specs_from_both_description_fields():
+    from flask import Flask, g
+    from app.services.ai_service import catalogue_prompt
+
+    question = "Phone ekak gahala monitor ekata pennanna puluwanda"
+    product = {
+        "name": "Travel Hub",
+        "description": "Compact aluminium enclosure. " * 180 + "DisplayPort Alt Mode is required.",
+        "aiDescription": "Easy to carry. " * 160 + "HDMI output supports 4K at 30 Hz.",
+    }
+
+    with Flask(__name__).test_request_context():
+        g.shopping_search = (question, "displayport HDMI video output")
+        for prompt in (catalogue_prompt(question, [product]), product_prompt(question, product)):
+            assert "DisplayPort Alt Mode is required." in prompt
+            assert "HDMI output supports 4K at 30 Hz." in prompt
+            assert "Compact aluminium enclosure." not in prompt
+
+        # Search terms from a previous or unrelated question cannot affect this one.
+        assert "DisplayPort Alt Mode" not in catalogue_prompt("warranty?", [product])
+
+
 def test_a_product_with_no_description_says_none():
     from app.services.ai_service import catalogue_entry
 
@@ -297,6 +347,31 @@ def test_the_comparison_prompt_asks_for_a_table_and_forbids_a_verdict():
     assert "30h battery" in prompt
     assert "Never invent a value" in prompt
     assert "put a dash" in prompt
+    assert "each useful specification its own row" in prompt
+
+
+def test_comparison_ai_uses_only_saved_description_text():
+    from app.services.ai_service import comparison_prompt
+
+    long_detail = "Extra feature " * 40 + "USB-C fast charging"
+    prompt = comparison_prompt([
+        {"name": "A", "description": long_detail, "aiDescription": "Seller says ANC 52dB.",
+         "categoryName": "Earbuds", "brand": "Hidden brand", "sellingPriceMinor": 500000,
+         "colourName": "Black", "productSize": "Medium", "weightGrams": 42,
+         "availableStock": 8, "variants": [{"size": "Black", "availableStock": 5}]},
+        {"name": "B", "description": "IPX4 water resistance", "categoryName": "Earbuds",
+         "availableStock": 3},
+    ])
+
+    assert "USB-C fast charging" in prompt
+    assert "ANC 52dB" in prompt
+    assert '"name": "A"' in prompt
+    assert "ONLY the supplied description" in prompt
+    assert "do not infer specifications from a name" in prompt
+    assert "Hidden brand" not in prompt
+    assert '"weightGrams"' not in prompt
+    assert '"availableStock"' not in prompt
+    assert '"priceText"' not in prompt
 
 
 def test_a_comparison_needs_at_least_two_products():

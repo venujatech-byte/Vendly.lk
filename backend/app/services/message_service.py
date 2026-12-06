@@ -1,47 +1,81 @@
 from datetime import datetime, timezone
+import re
 
 from firebase_admin import firestore
+from google.cloud.firestore_v1.base_query import FieldFilter
 from flask import current_app
 
 from app.core.errors import ApiError
 from app.core.firebase import get_rtdb_reference
 from app.core.serialization import serialize_snapshot
 from app.services.ai_service import translate_chat_message
+from app.services.chat_payment_service import chat_payment_report_reference
+from app.services.media_service import chat_attachment_download_url
 from app.services.text import required_text
+from app.services import realtime_access_service
 
 
-def _session_reference(database, business_id, session_id):
+def _session_reference(database, business_id, session_id, *, include_hidden=False, sync_access=True):
     reference = database.collection("publicChatSessions").document(session_id)
     snapshot = reference.get()
-    if not snapshot.exists or snapshot.to_dict().get("businessId") != business_id:
+    session = snapshot.to_dict() or {}
+    if session.get("businessId") != business_id or (session.get("hiddenFromSellerInbox") and not include_hidden):
         raise ApiError("chat_session_not_found", "Chat conversation not found.", 404)
-    return reference, snapshot.to_dict()
+    # Repair legacy metadata only after verifying the session's tenant.
+    if sync_access and not include_hidden:
+        realtime_access_service.sync_chat_access(snapshot)
+    return reference, session
+
+
+def get_chat_attachment_url(database, business_id, session_id, asset_id, image_format):
+    # Reuse inbox visibility checks without writing to RTDB for every preview.
+    reference, _ = _session_reference(database, business_id, session_id, sync_access=False)
+    return chat_attachment_download_url(business_id, reference.id, asset_id, image_format)
+
+
+def get_chat_payment_report_reference(database, business_id, session_id, report_id):
+    reference, _ = _session_reference(database, business_id, session_id, sync_access=False)
+    return chat_payment_report_reference(reference, report_id)
 
 
 def _message_rows(reference, limit=10, before=None):
+    # The SDK accepts paths as child arguments. A cursor must identify one message.
+    if before and (re.search(r"[./\\#$\[\]%?\x00-\x1f\x7f]", before) or len(before.encode("utf-8")) > 768):
+        raise ApiError("invalid_chat_cursor", "The chat cursor is invalid. Reload the conversation.", 422)
+
     session_id = reference.id
     rtdb_ref = get_rtdb_reference(f"chatMessages/{session_id}")
-    rtdb_data = None
     if rtdb_ref is not None:
         try:
-            rtdb_data = rtdb_ref.get()
+            # Keys are the existing push-ID cursors; never issue a whole-conversation read.
+            cursor_exists = bool(before and rtdb_ref.child(before).get() is not None)
+            boundary = before if cursor_exists else None
+            found_source = cursor_exists
+            entries = []
+            while len(entries) <= limit:
+                query = rtdb_ref.order_by_key()
+                if boundary:
+                    query = query.end_at(boundary)
+                window_size = limit + (2 if boundary else 1)
+                data = query.limit_to_last(window_size).get()
+                if not isinstance(data, dict) or not data:
+                    break
+                found_source = True
+                window = [(key, value) for key, value in data.items() if key != boundary]
+                # Skip malformed legacy children in bounded windows without hiding valid older messages.
+                entries = [(key, value) for key, value in window if isinstance(value, dict)] + entries
+                if not window or len(data) < window_size:
+                    break
+                boundary = window[0][0]
+            if found_source:
+                has_more = len(entries) > limit
+                entries = entries[-limit:]
+                next_cursor = entries[0][0] if has_more else None
+                rows = [{"id": key, **value} for key, value in entries]
+                rows.sort(key=lambda item: str(item.get("createdAt") or item.get("id") or ""))
+                return rows, has_more, next_cursor
         except Exception as err:
             current_app.logger.warning("Failed to fetch messages from RTDB: %s", err)
-
-    if rtdb_data and isinstance(rtdb_data, dict):
-        all_msgs = []
-        for msg_id, val in rtdb_data.items():
-            if isinstance(val, dict):
-                all_msgs.append({"id": msg_id, **val})
-        all_msgs.sort(key=lambda m: str(m.get("createdAt") or m.get("id") or ""))
-        if before:
-            idx = next((i for i, m in enumerate(all_msgs) if m.get("id") == before), None)
-            if idx is not None:
-                all_msgs = all_msgs[:idx]
-        has_more = len(all_msgs) > limit
-        rows = all_msgs[-limit:] if has_more else all_msgs
-        next_cursor = rows[0].get("id") if has_more and rows else None
-        return rows, has_more, next_cursor
 
     query = reference.collection("messages").order_by(
         "createdAt", direction="DESCENDING"
@@ -95,6 +129,7 @@ def _customer_details(database, session):
         "uid": session.get("customerUid"),
         "name": details.get("name") or account.get("displayName") or "Guest customer",
         "phoneNumber": details.get("phoneNumber") or "",
+        **({"whatsappNumber": session.get("whatsappNumber") or ""} if session.get("channel") == "whatsapp" else {}),
         "secondaryPhoneNumber": details.get("secondaryPhoneNumber") or "",
         "email": details.get("email") or account.get("email") or "",
         "address": address,
@@ -102,9 +137,10 @@ def _customer_details(database, session):
 
 
 def list_chat_sessions(database, business_id, limit=10, before=None):
+    # Keep the paginated conversation query scoped to this business.
     query = (
         database.collection("publicChatSessions")
-        .where("businessId", "==", business_id)
+        .where(filter=FieldFilter("businessId", "==", business_id))
         .order_by("updatedAt", direction="DESCENDING")
     )
     if before:
@@ -117,6 +153,11 @@ def list_chat_sessions(database, business_id, limit=10, before=None):
     sessions = []
     for snapshot in snapshots:
         session = serialize_snapshot(snapshot)
+        # Keep the Firestore page cursor even when some rows are hidden from the inbox.
+        if session.get("hiddenFromSellerInbox"):
+            continue
+        # Seed private read ownership before the inbox subscribes to this page of chats.
+        realtime_access_service.sync_chat_access(snapshot)
         last_message = {}
         if not session.get("lastMessage"):
             # Compatibility for chats created before parent summaries existed.
@@ -136,6 +177,7 @@ def list_chat_sessions(database, business_id, limit=10, before=None):
                 "lastMessageAt": session.get("updatedAt") or last_message.get("createdAt"),
                 "unreadCount": int(session.get("unreadBySeller") or 0),
                 "aiPaused": bool(session.get("aiPaused", False)),
+                "channel": session.get("channel", ""),
                 "needsSellerAttention": bool(
                     session.get("needsSellerAttention", False)
                 ),
@@ -159,6 +201,7 @@ def get_chat_messages(database, business_id, session_id, limit=20, before=None):
             "state": session.get("state", "browsing"),
             "status": session.get("status", "active"),
             "aiPaused": bool(session.get("aiPaused", False)),
+            "channel": session.get("channel", ""),
             "needsSellerAttention": bool(
                 session.get("needsSellerAttention", False)
             ),
@@ -170,15 +213,10 @@ def get_chat_messages(database, business_id, session_id, limit=20, before=None):
 
 
 def delete_chat_session(database, business_id, session_id):
-    """Permanently delete a seller-owned chat and its message subcollection."""
-    reference, _session = _session_reference(database, business_id, session_id)
-    database.recursive_delete(reference)
-    rtdb_ref = get_rtdb_reference(f"chatMessages/{session_id}")
-    if rtdb_ref is not None:
-        try:
-            rtdb_ref.delete()
-        except Exception as err:
-            current_app.logger.warning("Failed to delete RTDB messages for session %s: %s", session_id, err)
+    """Hide a conversation from the seller inbox until the customer writes again."""
+    reference, _session = _session_reference(database, business_id, session_id, include_hidden=True)
+    # Keep the session and both message stores available to the storefront.
+    reference.update({"hiddenFromSellerInbox": True})
     return {"sessionId": session_id, "deleted": True}
 
 
@@ -198,7 +236,14 @@ def send_seller_message(database, business_id, session_id, seller_uid, payload):
     # customer's language it is close to a no-op, and if they typed English in
     # a hurry the customer still reads their own language.
     language = session.get("language", "en")
-    customer_message = translate_chat_message(message, language)
+    if session.get("channel") == "whatsapp":
+        from app.services.whatsapp_service import send_whatsapp_seller_message
+
+        # Only record a WhatsApp reply as sent after Meta accepts the seller's exact text.
+        send_whatsapp_seller_message(database, business_id, session, message)
+        customer_message = message
+    else:
+        customer_message = translate_chat_message(message, language)
     was_translated = customer_message != message
 
     now_iso = datetime.now(timezone.utc).isoformat()
