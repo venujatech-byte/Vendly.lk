@@ -12,10 +12,10 @@ export function createBusiness({ ownerName, businessName }) {
 }
 
 // Update the contact details that customers see on the public storefront.
-export function updatePublicContact(businessId, { phone, email, storefrontFaq, bankDetails, storeLocation }) {
+export function updatePublicContact(businessId, { phone, email, storefrontFaq, storefrontPolicyAnswers, bankDetails, storeLocation }) {
   return apiRequest(`/businesses/${businessId}/public-contact`, {
     method: "PATCH",
-    body: { phone, email, storefrontFaq, bankDetails, storeLocation },
+    body: { phone, email, storefrontFaq, storefrontPolicyAnswers, bankDetails, storeLocation },
   });
 }
 // Read connection status and write credentials through the authenticated owner endpoint.

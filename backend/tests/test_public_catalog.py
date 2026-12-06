@@ -1,3 +1,7 @@
+import pytest
+
+from app.core.errors import ApiError
+from app.services.business_service import update_public_contact
 from app.services.public_catalog_service import public_product
 from app.services.public_chat_service import (
     find_category_request,
@@ -11,6 +15,27 @@ from app.services.public_chat_service import (
     summarize_chat_cart,
     token_hash,
 )
+from firestore_memory import MemoryFirestore
+
+
+def test_policy_answers_save_clear_and_keep_legacy_notes():
+    database = MemoryFirestore().client
+    reference = database.collection("businesses").document("biz")
+    reference.set({"storefrontFaq": "Saved legacy notes"})
+
+    update_public_contact(database, "biz", {
+        "storefrontPolicyAnswers": {"deliveryTime": "  2 working days. ", "returns": " "},
+    })
+    assert reference.get().to_dict()["storefrontPolicyAnswers"] == {"deliveryTime": "2 working days."}
+
+    for invalid in ({"unlistedTopic": "Example"}, {"returns": 7}, {"returns": "x" * 4001}):
+        with pytest.raises(ApiError):
+            update_public_contact(database, "biz", {"storefrontPolicyAnswers": invalid})
+
+    update_public_contact(database, "biz", {"storefrontPolicyAnswers": {}})
+    saved = reference.get().to_dict()
+    assert saved["storefrontPolicyAnswers"] == {}
+    assert saved["storefrontFaq"] == "Saved legacy notes"
 
 
 def test_public_product_hides_cost_and_supplier_fields():

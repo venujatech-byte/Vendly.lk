@@ -78,6 +78,7 @@ from app.services.review_service import (
     list_public_seller_reviews,
     write_order_review,
 )
+from app.services.storefront_policies import STORE_POLICY_QUESTIONS, match_store_policy_question
 from app.services.whatsapp_messages import comparison_grid, conversation_text
 
 
@@ -2438,7 +2439,16 @@ def session_catalog(database, session):
     business_snapshot = (
         database.collection("businesses").document(session["businessId"]).get()
     )
-    return get_public_store(database, business_snapshot.to_dict().get("shortCode"))
+    business = business_snapshot.to_dict()
+    catalog = get_public_store(database, business.get("shortCode"))
+    return {
+        **catalog,
+        "business": {
+            **catalog["business"],
+            "storefrontFaq": business.get("storefrontFaq", ""),
+            "storefrontPolicyAnswers": business.get("storefrontPolicyAnswers", {}),
+        },
+    }
 
 
 def cheapest_courier_quote(database, business_id, district, weight_grams):
@@ -3210,6 +3220,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         }
     catalog = session_catalog(database, session)
     products = catalog["products"]
+    business = catalog["business"]
+    policy_answers = business.get("storefrontPolicyAnswers") or {}
+    policy_notes = business.get("storefrontFaq", "")
+    store_policies = "\n\n".join(
+        f"Q: {question}\nA: {policy_answers[topic]}"
+        for topic, question in STORE_POLICY_QUESTIONS.items() if policy_answers.get(topic)
+    )
+    if policy_notes:
+        store_policies = f"{store_policies}\n\nAdditional policy notes:\n{policy_notes}" if store_policies else policy_notes
     if whatsapp_product_id:
         # Resolve a WhatsApp product tap against this store's current catalogue.
         if not is_whatsapp or current_state != "browsing":
@@ -3754,7 +3773,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             f"{pending} {message}".strip(),
             scope or products,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
         session_snapshot.reference.set({"pendingBudgetQuestion": ""}, merge=True)
@@ -3773,6 +3792,29 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         current_state = "browsing"
 
+
+    # A policy question can come up after a customer has viewed a product or placed an order.
+    if current_state in {"browsing", "completed"} and not whatsapp_button and not order_number_in_message(message):
+        policy_topic = match_store_policy_question(lowered_message)
+        if not policy_topic and (intent_is("policy_question") or intent_is("delivery_quote")):
+            policy_topic = ai_intent.get("policyTopic", "")
+        if not policy_topic and is_delivery_time_question(message):
+            policy_topic = "deliveryTime"
+        use_delivery_quote = policy_topic in {"deliveryTime", "deliveryAreas"} and (
+            current_state == "completed" or re.search(r"\b(?:fee|charge|cost|price|kiyada|gasthuwa|gaasthuwa)\b|ගාස්තු|கட்டணம்", lowered_message)
+        )
+        saved_answer = policy_answers.get(policy_topic)
+        if not saved_answer and policy_topic == "openingHours":
+            saved_answer = (business.get("storeLocation") or {}).get("openingHours")
+        if not use_delivery_quote and (saved_answer or ((policy_topic or intent_is("policy_question")) and store_policies)):
+            policy_text = (
+                f"Q: {STORE_POLICY_QUESTIONS[policy_topic]}\nA: {saved_answer}" if saved_answer else store_policies
+            )
+            answer = generate_catalogue_answer(message, [], language, policy_text, conversation_history)
+            if answer:
+                answer = answer.replace(ANSWERED_MARKER, "").replace(MISSING_FACT_MARKER, "").strip()
+            if answer or saved_answer:
+                return respond(answer or saved_answer, "conversation", is_translated=bool(answer))
 
     # A delivery-price question is answered before the order-status check below,
     # because "delivery" is also a tracking word. Checkout and completed states
@@ -5450,7 +5492,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 message,
                 on_screen,
                 language,
-                catalog["business"].get("storefrontFaq", ""),
+                store_policies,
                 conversation_history,
             )
 
@@ -5732,7 +5774,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     message,
                     confirmed,
                     language,
-                    catalog["business"].get("storefrontFaq", ""),
+                    store_policies,
                     conversation_history,
                 )
                 names = ", ".join(noise_features)
@@ -5784,7 +5826,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             message,
             matches,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
 
@@ -6030,7 +6072,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             message,
             scoped or products,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
 
@@ -6340,7 +6382,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             message,
             budget_scope or products,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
 
@@ -6383,7 +6425,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             message,
             scoped_products or products,
             language,
-            catalog["business"].get("storefrontFaq", ""),
+            store_policies,
             conversation_history,
         )
 

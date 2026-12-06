@@ -75,6 +75,16 @@ const sections = [
   },
 ];
 
+const STORE_POLICY_QUESTIONS = [
+  ["deliveryTime", "How long does delivery take?", "e.g. 2–3 working days in Colombo and 3–5 elsewhere."],
+  ["deliveryAreas", "Where do you deliver?", "e.g. Islandwide. Same-day delivery is available in Colombo."],
+  ["warrantyClaim", "How do I make a warranty claim?", "e.g. WhatsApp us your order number and a photo of the issue."],
+  ["returns", "What is your return and refund policy?", "e.g. Contact us within 7 days to return an unused item."],
+  ["exchanges", "How can I exchange an item?", "e.g. Message us within 14 days to arrange a size exchange."],
+  ["openingHours", "What are your shop opening hours?", "e.g. Monday to Saturday, 9 am to 6 pm. Closed on Sundays."],
+  ["paymentMethods", "What payment methods do you accept?", "e.g. Cash on delivery and bank transfer."],
+];
+
 function formatMoney(amountMinor = 0) {
   if (!amountMinor) return "Free";
   return `LKR ${(amountMinor / 100).toLocaleString("en-LK")}`;
@@ -121,6 +131,7 @@ function SettingsModal({
     phone: "",
     email: "",
     storefrontFaq: "",
+    storefrontPolicyAnswers: {},
   });
 
   const [bankDetails, setBankDetails] = useState({
@@ -155,6 +166,9 @@ function SettingsModal({
 
   const isOwner = membership?.role === "owner";
   const canManageBusiness = ["owner", "admin"].includes(membership?.role);
+  const policyAnswerLength = Object.values(contactDetails.storefrontPolicyAnswers)
+    .reduce((total, answer) => total + [...answer.trim()].length, 0);
+  const hasSavedPolicyNotes = Boolean(business?.storefrontFaq ?? sellerProfile?.publicContact?.storefrontFaq);
 
   useEffect(() => {
     setActiveSection(initialSection);
@@ -229,28 +243,31 @@ function SettingsModal({
     if (!isOpen) return;
     const pub = sellerProfile?.publicContact;
     setContactDetails({
-      phone: pub?.phone || "",
-      email: pub?.email || "",
-      storefrontFaq: pub?.storefrontFaq || "",
+      phone: business?.publicPhone ?? pub?.phone ?? "",
+      email: business?.publicEmail ?? pub?.email ?? "",
+      storefrontFaq: business?.storefrontFaq ?? pub?.storefrontFaq ?? "",
+      storefrontPolicyAnswers: business?.storefrontPolicyAnswers ?? {},
     });
+    const bank = business?.bankDetails ?? pub?.bankDetails;
     setBankDetails({
-      bankName: pub?.bankDetails?.bankName || "",
-      branch: pub?.bankDetails?.branch || "",
-      accountName: pub?.bankDetails?.accountName || "",
-      accountNumber: pub?.bankDetails?.accountNumber || "",
-      instructions: pub?.bankDetails?.instructions || "",
+      bankName: bank?.bankName || "",
+      branch: bank?.branch || "",
+      accountName: bank?.accountName || "",
+      accountNumber: bank?.accountNumber || "",
+      instructions: bank?.instructions || "",
     });
+    const location = business?.storeLocation ?? pub?.storeLocation;
     setStoreLocation({
-      isOnlineOnly: pub?.storeLocation?.isOnlineOnly ?? true,
-      addressLine: pub?.storeLocation?.addressLine || "",
-      city: pub?.storeLocation?.city || "",
-      district: pub?.storeLocation?.district || "",
-      openingHours: pub?.storeLocation?.openingHours || "",
-      mapUrl: pub?.storeLocation?.mapUrl || "",
+      isOnlineOnly: location?.isOnlineOnly ?? true,
+      addressLine: location?.addressLine || "",
+      city: location?.city || "",
+      district: location?.district || "",
+      openingHours: location?.openingHours || "",
+      mapUrl: location?.mapUrl || "",
     });
     setContactError("");
     setContactMessage("");
-  }, [isOpen, sellerProfile]);
+  }, [isOpen, sellerProfile, business]);
 
   const selectedPlan = useMemo(() => {
     return (
@@ -271,6 +288,14 @@ function SettingsModal({
   function updateContactDetail(event) {
     const { name, value } = event.target;
     setContactDetails((current) => ({ ...current, [name]: value }));
+  }
+
+  function updatePolicyAnswer(event) {
+    const { name, value } = event.target;
+    setContactDetails((current) => ({
+      ...current,
+      storefrontPolicyAnswers: { ...current.storefrontPolicyAnswers, [name]: value },
+    }));
   }
 
   function updateBankDetail(event) {
@@ -298,9 +323,13 @@ function SettingsModal({
   async function savePublicContact(event) {
     event.preventDefault();
     if (!business?.id) return;
-    setIsContactSaving(true);
     setContactError("");
     setContactMessage("");
+    if (policyAnswerLength > 4000) {
+      setContactError("Policy answers must total 4,000 characters or fewer.");
+      return;
+    }
+    setIsContactSaving(true);
 
     try {
       await updatePublicContact(business.id, {
@@ -401,7 +430,7 @@ function SettingsModal({
             <div>
               <h3>Storefront contact & policies</h3>
               <p>
-                Displayed on your public store and used by the Business Assistant to answer customer questions automatically.
+                Set the contact details shown on your store and the policies your chatbot can share.
               </p>
             </div>
           </div>
@@ -432,33 +461,49 @@ function SettingsModal({
             </label>
           </div>
 
-          {/* Policies & FAQ textarea */}
-          <label className="settings-modal__faq">
+          <section className="settings-modal__faq" aria-labelledby="store-policy-heading">
             <div className="settings-modal__faq-label-row">
-              <span><MessageCircleQuestion size={14} /> Store policies & FAQ</span>
+              <h4 id="store-policy-heading">Store policies & FAQ</h4>
               <small className="settings-modal__char-counter">
-                {contactDetails.storefrontFaq.length} / 4000
+                {policyAnswerLength.toLocaleString()} / 4,000 characters
               </small>
             </div>
-            <textarea
-              name="storefrontFaq"
-              value={contactDetails.storefrontFaq}
-              onChange={updateContactDetail}
-              rows={7}
-              maxLength={4000}
-              placeholder={`Write how your shop works in your own words. The chatbot answers customer queries strictly from this text.
-
-Returns: Unused items can be returned within 7 days. Customer pays return delivery.
-Exchange: Size exchanges are free within 14 days.
-Payment: Cash on delivery island-wide. Bank transfer also accepted.
-Delivery time: 2-3 working days to Colombo, 3-5 days elsewhere.
-Opening hours: Monday to Saturday, 9am to 6pm.`}
-              disabled={!canManageBusiness || isContactSaving}
-            />
-            <small className="settings-modal__hint-text">
-              The chatbot answers questions strictly using your policies and will not guess unstated rules.
-            </small>
-          </label>
+            <p className="settings-modal__hint-text">
+              All answers are optional. Your chatbot uses the details you save to answer customers.
+            </p>
+            <div className="settings-modal__contact-grid">
+              {STORE_POLICY_QUESTIONS.map(([name, question, placeholder]) => (
+                <label className="settings-modal__field" key={name}>
+                  <span>{question}</span>
+                  <textarea
+                    name={name}
+                    value={contactDetails.storefrontPolicyAnswers[name] ?? ""}
+                    onChange={updatePolicyAnswer}
+                    placeholder={placeholder}
+                    rows={3}
+                    maxLength={4000}
+                    disabled={!canManageBusiness || isContactSaving}
+                  />
+                </label>
+              ))}
+            </div>
+            {hasSavedPolicyNotes && (
+              <details className="settings-modal__faq-notes">
+                <summary>Previously saved policy notes</summary>
+                <label className="settings-modal__field">
+                  <span>Policy notes</span>
+                  <textarea
+                    name="storefrontFaq"
+                    value={contactDetails.storefrontFaq}
+                    onChange={updateContactDetail}
+                    rows={4}
+                    maxLength={4000}
+                    disabled={!canManageBusiness || isContactSaving}
+                  />
+                </label>
+              </details>
+            )}
+          </section>
 
           {/* Shop Location Subcard */}
           <div className="settings-modal__subcard">

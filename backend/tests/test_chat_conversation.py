@@ -1784,6 +1784,47 @@ def test_storefront_availability_uses_the_named_feature(
     assert "oyala" not in reply["message"].casefold()
 
 
+@pytest.mark.parametrize(("topic", "question", "intent"), [
+    ("deliveryTime", "How many days does delivery take?", None),
+    ("deliveryAreas", "Where do you deliver?", None),
+    ("warrantyClaim", "Warranty claim karanne kohomada?", None),
+    ("returns", "திருப்பிக் கொடுப்பது எப்படி?", None),
+    ("exchanges", "මේක මාරු කරගන්න පුළුවන්ද?", None),
+    ("openingHours", "Are you open on Sundays?", "policy_question"),
+    ("paymentMethods", "Do you accept bank transfer?", None),
+])
+def test_saved_policy_answers_work_with_a_product_selected(chat, monkeypatch, topic, question, intent):
+    answer = "Our saved answer for this question."
+    chat.session["selectedProductId"] = "buds"
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"storefrontPolicyAnswers": {topic: answer}, "storefrontFaq": "Old policy notes."},
+        "products": catalogue(),
+    })
+
+    reply = chat.say(question, intent=intent, policyTopic=topic)
+
+    assert reply["message"] == answer
+    assert reply["action"] == "conversation"
+    assert chat.session["selectedProductId"] == "buds"
+    assert chat.cart == []
+
+
+def test_legacy_policy_notes_still_reach_the_model(chat, monkeypatch):
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"storefrontFaq": "Exchanges are available within 10 days."},
+        "products": catalogue(),
+    })
+
+    def answer_from_policy(question, products, language, policies, history):
+        assert products == []
+        assert policies == "Exchanges are available within 10 days."
+        return "You can exchange it within 10 days. [ANSWERED]"
+
+    monkeypatch.setattr(public_chat_service, "generate_catalogue_answer", answer_from_policy)
+
+    assert chat.say("How can I exchange it?")["message"] == "You can exchange it within 10 days."
+
+
 @pytest.mark.parametrize("correction", [
     "powerbanks neme mata earbuds vala visthara dana ganna ona.",
     "Not powerbanks, but show me earbuds.",
