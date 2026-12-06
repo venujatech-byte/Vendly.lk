@@ -242,6 +242,11 @@ def send_seller_message(database, business_id, session_id, seller_uid, payload):
         # Only record a WhatsApp reply as sent after Meta accepts the seller's exact text.
         send_whatsapp_seller_message(database, business_id, session, message)
         customer_message = message
+    elif session.get("channel") == "messenger":
+        from app.services.messenger_service import send_messenger_seller_message
+
+        send_messenger_seller_message(database, business_id, session, message)
+        customer_message = message
     else:
         customer_message = translate_chat_message(message, language)
     was_translated = customer_message != message

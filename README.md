@@ -132,7 +132,20 @@ Supported provider values are `none`, `gemini`, `groq`, `cerebras` and
 `openai-compatible`. An external failure safely falls back to deterministic
 catalogue answers.
 
-## 5. Verification
+## 5. Facebook Messenger setup
+
+Set `FRONTEND_PUBLIC_URL` and `BACKEND_PUBLIC_URL` to your HTTPS origins. Messenger uses the same `WHATSAPP_CREDENTIAL_KEY` as WhatsApp to encrypt connection credentials. Reuse the existing key on a configured server.
+
+1. In Meta, set up the Messenger use case and connect your Facebook Page. Generate a Page access token with `pages_messaging` permission.
+2. In Vendly, open **Settings → Messenger** as the store owner. Enter your Facebook Page ID, Page access token, Meta App Secret, and a verify token you create.
+3. Copy the callback URL from Vendly. Add it to your Meta Messenger webhook with the same verify token and subscribe the Page to `messages`. Subscribe to `messaging_postbacks` if your Page uses postback buttons. If you subscribe the Page through the Graph API, the token also needs `pages_manage_metadata`.
+4. Send a message to the Page from a Meta app test account. Check the reply in Messenger and open **Customer Messages** in Vendly to test the pause control and manual replies. Serving the public may require Meta App Review and Advanced Access for `pages_messaging`.
+
+Messenger uses the standard 24-hour reply window. Bank transfer instructions and receipts use the private Vendly payment link. Other customer photo uploads go through the storefront chat.
+
+See [Meta’s Pages webhook documentation](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-pages/) and [Messenger Send API documentation](https://developers.facebook.com/docs/messenger-platform/send-messages/).
+
+## 6. Verification
 
 ```powershell
 cd backend

@@ -1,0 +1,122 @@
+import hashlib
+import hmac
+import re
+from datetime import datetime, timedelta, timezone
+
+import httpx
+
+from app.core.errors import ApiError
+from app.services.whatsapp_connection_service import seller_connection_config
+from app.services.whatsapp_service import handle_meta_message_event
+
+
+def handle_messenger_event(database, settings, business_id, event):
+    page_id = settings["PHONE_NUMBER_ID"]
+    sender = (event.get("sender") or {}).get("id")
+    if sender == page_id or (event.get("recipient") or {}).get("id") != page_id:
+        return
+    timestamp = event.get("timestamp")
+    if type(timestamp) is not int or timestamp < 0:
+        return
+    message = event.get("message") or {}
+    postback = event.get("postback") or {}
+    if message.get("is_echo") or not (message or postback):
+        return
+    choice = (message.get("quick_reply") or {}).get("payload") or postback.get("payload")
+    message_id = message.get("mid") or postback.get("mid")
+    if not message_id and postback and isinstance(choice, str):
+        message_id = hashlib.sha256(f"{sender}:{timestamp}:{choice}".encode()).hexdigest()
+    inbound = {"from": sender, "id": message_id, "timestamp": str(timestamp // 1000)}
+    if isinstance(choice, str):
+        inbound.update(type="interactive", interactive={"type": "button_reply", "button_reply": {"id": choice}})
+    elif isinstance(message.get("text"), str):
+        inbound.update(type="text", text={"body": message["text"]})
+    elif message.get("attachments"):
+        # Inbound photos go through the existing private upload flow. Never fetch webhook URLs.
+        inbound["type"] = "image"
+    else:
+        return
+    handle_meta_message_event(database, settings, inbound, business_id)
+
+
+def _post_message(settings, recipient, message):
+    token = settings["ACCESS_TOKEN"]
+    proof = hmac.new(settings["APP_SECRET"].encode(), token.encode(), hashlib.sha256).hexdigest()
+    return httpx.post(
+        f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{settings['PHONE_NUMBER_ID']}/messages",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"appsecret_proof": proof},
+        json={"recipient": {"id": recipient}, "messaging_type": "RESPONSE", "message": message},
+        timeout=8,
+    )
+
+
+def _text_messages(text):
+    return [{"text": text[offset:offset + 2000]} for offset in range(0, len(text), 2000)]
+
+
+def _reply_messages(reply):
+    if isinstance(reply, str):
+        return _text_messages(reply)
+    if "messengerMessages" in reply:
+        return reply["messengerMessages"]
+    interactive = reply.get("interactive") or {}
+    action = interactive.get("action") or {}
+    choices = [button["reply"] for button in action.get("buttons", [])]
+    rows = [row for section in action.get("sections", []) for row in section["rows"]]
+    text = (interactive.get("body") or {}).get("text") or reply.get("fallback", "")
+    if any(row.get("description") for row in rows):
+        items = []
+        for index, row in enumerate(rows, 1):
+            title = f"{index}. {row['title']}"
+            items.append(f"{title} · {row['description']}" if row.get("description") else title)
+            choices.append({"id": row["id"], "title": title})
+        text += "\n\n" + "\n".join(items)
+    else:
+        choices.extend(rows)
+    photos = (interactive.get("header") or {}).get("image") or {}
+    followups = [{"photo": photos["link"]}] if photos.get("link") else []
+    followups.extend(reply.get("followups") or [{"photo": photo} for photo in reply.get("photos", [])])
+    messages = []
+    for item in followups:
+        if item.get("photo"):
+            messages.append({"attachment": {"type": "image", "payload": {"url": item["photo"]}}})
+        elif item.get("text"):
+            messages.extend(_text_messages(item["text"]))
+    if text:
+        messages.extend(_text_messages(text))
+        if choices:
+            messages[-1]["quick_replies"] = [
+                {"content_type": "text", "title": choice["title"][:20], "payload": choice["id"]}
+                for choice in choices[:13]
+            ]
+    return messages
+
+
+def send_messenger_reply(settings, recipient, reply, event_ref):
+    messages = _reply_messages(reply)
+    try:
+        for index, message in enumerate(messages):
+            event_ref.update({"reply": {"messengerMessages": messages[index:]}})
+            response = _post_message(settings, recipient, message)
+            if response.status_code == 400 and "attachment" in message:
+                response = _post_message(settings, recipient, {"text": message["attachment"]["payload"]["url"]})
+            response.raise_for_status()
+    except httpx.HTTPError:
+        raise ApiError("messenger_delivery_failed", "Messenger could not confirm the reply. Check the conversation before retrying.", 503) from None
+
+
+def send_messenger_seller_message(database, business_id, session, message):
+    recipient = session.get("messengerSenderId", "")
+    last_inbound = session.get("messengerLastInboundAt")
+    if not isinstance(recipient, str) or not re.fullmatch(r"[0-9]{6,30}", recipient) or not last_inbound:
+        raise ApiError("messenger_recipient_unavailable", "Ask the customer to message your Page before replying.", 409)
+    if last_inbound <= datetime.now(timezone.utc) - timedelta(hours=24):
+        raise ApiError("messenger_window_closed", "The Messenger reply window has closed. The customer needs to message you again.", 409)
+    settings = seller_connection_config(database, business_id, channel="messenger")
+    if settings["PHONE_NUMBER_ID"] != session.get("messengerPageId"):
+        raise ApiError("messenger_connection_changed", "The connected Page has changed. Ask the customer to message the new Page.", 409)
+    try:
+        _post_message(settings, recipient, {"text": message}).raise_for_status()
+    except httpx.HTTPError:
+        raise ApiError("messenger_delivery_failed", "Messenger could not confirm the reply. Check the conversation before retrying.", 503) from None

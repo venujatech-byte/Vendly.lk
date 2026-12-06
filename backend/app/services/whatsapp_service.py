@@ -53,7 +53,7 @@ def _payment_signer(settings):
     # Scope payment links to the configured channel and purpose. They carry no chat credential.
     return URLSafeTimedSerializer(
         settings.get("SESSION_SECRET") or settings["APP_SECRET"],
-        salt=f"vendly-whatsapp-payment:{settings['PHONE_NUMBER_ID']}:{settings['STORE_CODE']}",
+        salt=f"vendly-{settings.get('CHANNEL', 'whatsapp')}-payment:{settings['PHONE_NUMBER_ID']}:{settings['STORE_CODE']}",
         signer_kwargs={"digest_method": hashlib.sha256},
     )
 
@@ -61,15 +61,16 @@ def _payment_signer(settings):
 def _payment_url(settings, session_id, order_id):
     token = _payment_signer(settings).dumps([session_id, order_id])
     if settings.get("businessId"):
-        token = f"{settings['businessId']}~{token}"
+        prefix = "messenger:" if settings.get("CHANNEL") == "messenger" else ""
+        token = f"{prefix}{settings['businessId']}~{token}"
     return f"{_store_url(settings)}/payment#{token}"
 
 
-def _payment_order(database, reference, order_id, business_id):
+def _payment_order(database, reference, order_id, business_id, channel="whatsapp"):
     session = reference.get().to_dict() or {}
-    if (session.get("channel") != "whatsapp" or session.get("businessId") != business_id
+    if (session.get("channel") != channel or session.get("businessId") != business_id
             or session.get("orderId") != order_id or session.get("state") != "completed"):
-        raise ApiError("payment_link_invalid", "Ask for a new payment link in WhatsApp.", 404)
+        raise ApiError("payment_link_invalid", "Ask for a new payment link in your conversation.", 404)
     business_ref = database.collection("businesses").document(business_id)
     order = business_ref.collection("orders").document(order_id).get().to_dict() or {}
     return session, order, business_ref
@@ -80,10 +81,10 @@ def whatsapp_payment(database, settings, token, upload=None):
     try:
         session_id, order_id = _payment_signer(settings).loads(token, max_age=3600)
     except (BadData, ValueError, TypeError) as error:
-        raise ApiError("payment_link_invalid", "This payment link expired or is invalid. Ask for a new link in WhatsApp.", 404) from error
+        raise ApiError("payment_link_invalid", "This payment link expired or is invalid. Ask for a new link in your conversation.", 404) from error
     store_link = resolve_short_link(database, settings["STORE_CODE"], "store")
     reference = database.collection("publicChatSessions").document(session_id)
-    session, order, business_ref = _payment_order(database, reference, order_id, store_link["businessId"])
+    session, order, business_ref = _payment_order(database, reference, order_id, store_link["businessId"], settings.get("CHANNEL", "whatsapp"))
     if upload is not None:
         submit_chat_payment(database, reference, session, str(upload.get("image") or "").strip(), {
             "orderId": order_id, "submissionId": upload.get("submissionId"), "amount": upload.get("amount"),
@@ -94,7 +95,7 @@ def whatsapp_payment(database, settings, token, upload=None):
         raise ApiError("payment_closed", "This order no longer accepts bank transfer receipts.", 409)
     bank = (business_ref.get().to_dict() or {}).get("bankDetails") or {}
     if not bank.get("accountNumber"):
-        raise ApiError("payment_closed", "Bank details are unavailable. Contact the seller in WhatsApp.", 409)
+        raise ApiError("payment_closed", "Bank details are unavailable. Contact the shop in your conversation.", 409)
 
     return {
         "orderId": order_id, "orderNumber": order["orderNumber"],
@@ -114,7 +115,7 @@ def _claim_event(database, sender_ref, event_ref, lease):
             return "sent", "", None
         sender = sender_ref.get(transaction=transaction).to_dict() or {}
         if sender.get("leaseUntil") and sender["leaseUntil"] > now:
-            raise ApiError("whatsapp_busy", "Please retry this WhatsApp event.", 503)
+            raise ApiError("messaging_busy", "Please retry this messaging event.", 503)
         # An interrupted checkout may already have written an order. Never run that turn twice.
         state = event.get("state", "new")
         transaction.set(sender_ref, {"lease": lease, "leaseUntil": now + timedelta(minutes=3)}, merge=True)
@@ -143,22 +144,26 @@ def _conversation(database, settings, sender_ref, business_id, sender_number, re
     reference = database.collection("publicChatSessions").document(session_id) if session_id else None
     session = reference.get().to_dict() if reference else None
     now = datetime.now(timezone.utc)
-    channel_details = {
+    channel = settings.get("CHANNEL", "whatsapp")
+    last_inbound = f"{channel}LastInboundAt"
+    channel_details = {"channel": channel, **({
+        "messengerSenderId": sender_number,
+        "messengerPageId": settings["PHONE_NUMBER_ID"],
+    } if channel == "messenger" else {
         "whatsappNumber": sender_number,
         "whatsappPhoneNumberId": settings["PHONE_NUMBER_ID"],
         "whatsappSellerConnection": bool(settings.get("SESSION_SECRET")),
-        "whatsappLastInboundAt": received_at,
-    }
-    if session and session.get("businessId") == business_id and session.get("channel") == "whatsapp":
+    }), last_inbound: received_at}
+    if session and session.get("businessId") == business_id and session.get("channel") == channel:
         if session.get("status") in {"active", "completed"}:
             updates = {}
             # The verified sender can continue their own chat after its browser-token lifetime.
             if session.get("expiresAt") and session["expiresAt"] <= now:
                 updates["expiresAt"] = now + timedelta(hours=24)
             # Only a verified inbound message can bind a reply recipient or open the reply window.
-            if not session.get("whatsappLastInboundAt") or received_at > session["whatsappLastInboundAt"]:
+            if not session.get(last_inbound) or received_at > session[last_inbound]:
                 updates.update(channel_details)
-            elif not session.get("whatsappNumber"):
+            elif channel == "whatsapp" and not session.get("whatsappNumber"):
                 updates["whatsappNumber"] = sender_number
             if updates:
                 reference.update(updates)
@@ -166,16 +171,16 @@ def _conversation(database, settings, sender_ref, business_id, sender_number, re
         seed = secrets.token_hex(16)
         token = _digest(settings, f"chat:{sender_ref.id}:{seed}")
     session = create_public_chat_session(database, {"storeCode": settings["STORE_CODE"]},
-                                         whatsapp_token=token, whatsapp_number=sender_number)
+                                         channel_token=token, channel_details=channel_details)
     if session["business"]["id"] != business_id:
         raise ApiError("whatsapp_store_unavailable", "The configured store changed. Please retry.", 503)
-    database.collection("publicChatSessions").document(session["sessionId"]).update(channel_details)
     sender_ref.set({"seed": seed, "sessionId": session["sessionId"]}, merge=True)
     return session["sessionId"], token, {"newWhatsAppChat": True}
 
 
 def _reply(database, settings, sender_ref, business_id, message):
     storefront = _store_url(settings)
+    channel = settings.get("CHANNEL", "whatsapp")
     kind = message.get("type")
     session_id, token, session = _conversation(
         database, settings, sender_ref, business_id, message["from"],
@@ -185,7 +190,7 @@ def _reply(database, settings, sender_ref, business_id, message):
         # A seller taking over should still see customer messages, with no automated response.
         content = message.get("text") or {}
         text = content.get("body") if kind == "text" else ""
-        text = str(text or "Customer sent a WhatsApp attachment or selected a button.")[:2000]
+        text = str(text or "Customer sent an attachment or selected a button.")[:2000]
         reference = database.collection("publicChatSessions").document(session_id)
         save_chat_message(reference, "customer", text, session=session, remember_for_ai=False)
         notify_seller_attention(database, reference, business_id, text, reason="ai-paused")
@@ -205,9 +210,11 @@ def _reply(database, settings, sender_ref, business_id, message):
     elif kind == "image" and not session.get("newWhatsAppChat"):
         if session.get("state") == "completed" and session.get("orderId"):
             _, order, _ = _payment_order(database, database.collection("publicChatSessions").document(session_id),
-                                         session["orderId"], business_id)
+                                         session["orderId"], business_id, channel)
             if can_report_chat_transfer(order):
                 return f"Upload the receipt and enter the amount on Vendly: {_payment_url(settings, session_id, order['id'])}"
+        if channel == "messenger":
+            return f"Please describe what you need here, or use the store chat to upload your photo: {storefront}"
         media = message.get("image") or {}
         return attach_public_chat_image(database, session_id, token, {
             "image": _download_image(settings, media.get("id")),
@@ -253,7 +260,7 @@ def _reply(database, settings, sender_ref, business_id, message):
     ):
         reference = database.collection("publicChatSessions").document(session_id)
         save_chat_message(reference, "customer", body, session=session, remember_for_ai=False)
-        question = pending["question"] if pending_valid else "Customer asked to speak with the seller in WhatsApp."
+        question = pending["question"] if pending_valid else f"Customer asked to speak with the seller in {channel.title()}."
         notified = notify_seller_attention(database, reference, business_id, question, reason="customer-requested")
         reference.update({"whatsappPendingHandoff": None})
         return conversation_text("sent-to-seller" if notified else "already-with-seller", language)
@@ -264,7 +271,7 @@ def _reply(database, settings, sender_ref, business_id, message):
     if body.casefold() == "payment link":
         if session.get("orderId") and session.get("state") == "completed":
             reference = database.collection("publicChatSessions").document(session_id)
-            _, order, _ = _payment_order(database, reference, session["orderId"], business_id)
+            _, order, _ = _payment_order(database, reference, session["orderId"], business_id, channel)
             if can_report_chat_transfer(order):
                 return f"Open your private Vendly payment page: {_payment_url(settings, session_id, session['orderId'])}"
         return "There is no active order in this chat awaiting a bank transfer."
@@ -281,7 +288,7 @@ def _reply(database, settings, sender_ref, business_id, message):
         return f"{text}\n\nPay or upload your receipt on Vendly: {_payment_url(settings, session_id, order['id'])}"
 
     reply = format_reply(response, text, body, storefront, action)
-    if response.get("comparison"):
+    if response.get("comparison") and channel == "whatsapp":
         try:
             image_bytes = render_comparison_image(
                 response.get("products"), response.get("comparisonMarkdown"), response.get("language", "en"),
@@ -455,9 +462,11 @@ def _send_reply(settings, recipient, reply, event_ref):
         raise ApiError("whatsapp_delivery_failed", "WhatsApp reply could not be delivered.", 503) from error
 
 
-def handle_whatsapp_event(database, settings, message, business_id):
+def handle_meta_message_event(database, settings, message, business_id):
     sender, message_id = message.get("from"), message.get("id")
-    if not isinstance(sender, str) or not re.fullmatch(r"[0-9]{6,20}", sender):
+    channel = settings.get("CHANNEL", "whatsapp")
+    sender_limit = 30 if channel == "messenger" else 20
+    if not isinstance(sender, str) or not re.fullmatch(rf"[0-9]{{6,{sender_limit}}}", sender):
         return
     if not isinstance(message_id, str) or not 1 <= len(message_id) <= 256:
         return
@@ -469,8 +478,8 @@ def handle_whatsapp_event(database, settings, message, business_id):
         return
 
     key = _digest(settings, f"sender:{business_id}:{settings['PHONE_NUMBER_ID']}:{sender}")
-    sender_ref = database.collection("whatsappConversations").document(key)
-    event_ref = sender_ref.collection("whatsappEvents").document(hashlib.sha256(message_id.encode()).hexdigest())
+    sender_ref = database.collection(f"{channel}Conversations").document(key)
+    event_ref = sender_ref.collection(f"{channel}Events").document(hashlib.sha256(message_id.encode()).hexdigest())
     lease = secrets.token_hex(16)
     state, reply, session_id = _claim_event(database, sender_ref, event_ref, lease)
     if state == "sent":
@@ -501,7 +510,12 @@ def handle_whatsapp_event(database, settings, message, business_id):
                 if session_id else None
             )
             if not (active_session or {}).get("aiPaused"):
-                _send_reply(settings, sender, reply, event_ref)
+                if channel == "messenger":
+                    from app.services.messenger_service import send_messenger_reply
+
+                    send_messenger_reply(settings, sender, reply, event_ref)
+                else:
+                    _send_reply(settings, sender, reply, event_ref)
         event_ref.update({"state": "sent", "reply": None})
     finally:
         _release_event(database, sender_ref, lease)

@@ -81,6 +81,7 @@ from app.services.review_service import (
 from app.services.storefront_policies import STORE_POLICY_QUESTIONS, match_store_policy_question
 from app.services.whatsapp_messages import comparison_grid, conversation_text
 
+META_CHAT_CHANNELS = {"whatsapp", "messenger"}
 
 # The review flow. Named `collecting-*` on purpose: those states are excluded
 # from intent classification, and here too the message IS the data - a rating,
@@ -2670,7 +2671,7 @@ def _shared_customer_chat(database, business_id, customer_uid, new_reference, ne
 
 
 def create_public_chat_session(database, payload, customer_uid=None, *, share_customer_chat=False,
-                               whatsapp_token=None, whatsapp_number=None):
+                               channel_token=None, channel_details=None):
     store_code = payload.get("storeCode")
     product_code = payload.get("productCode")
 
@@ -2704,7 +2705,7 @@ def create_public_chat_session(database, payload, customer_uid=None, *, share_cu
     )
 
     session_reference = database.collection("publicChatSessions").document()
-    session_token = whatsapp_token or secrets.token_urlsafe(32)
+    session_token = channel_token or secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     new_session = {
         "businessId": business["id"],
@@ -2726,10 +2727,9 @@ def create_public_chat_session(database, payload, customer_uid=None, *, share_cu
         "updatedAt": now,
         "expiresAt": now + timedelta(hours=24),
     }
-    if whatsapp_token:
-        new_session["channel"] = "whatsapp"
-        # The signed webhook supplies this address. Checkout contact fields are separate.
-        new_session["whatsappNumber"] = whatsapp_number
+    if channel_token:
+        # The signed webhook supplies the reply address. Checkout contact fields are separate.
+        new_session.update(channel_details)
     if customer_uid and share_customer_chat:
         session_reference, saved_session = _shared_customer_chat(
             database, business["id"], customer_uid, session_reference, new_session,
@@ -3174,9 +3174,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # Including it twice makes the prompt read as though it was asked twice.
     current_state = session.get("state", "browsing")
     private_reply = current_state in PRIVATE_REPLY_STATES or current_state.startswith("editing-draft-")
-    is_whatsapp = session.get("channel") == "whatsapp"
-    whatsapp_webhook = is_whatsapp and has_request_context() and getattr(g, "whatsapp_pilot", False)
-    shopping_ai_enabled = whatsapp_webhook and current_app.config.get("WHATSAPP_SHOPPING_AI_ENABLED")
+    is_meta_chat = session.get("channel") in META_CHAT_CHANNELS
+    whatsapp_webhook = is_meta_chat and has_request_context() and getattr(g, "whatsapp_pilot", False)
+    shopping_ai_enabled = whatsapp_webhook and (
+        session.get("channel") == "messenger" or current_app.config.get("WHATSAPP_SHOPPING_AI_ENABLED")
+    )
     whatsapp_shopping = False
     if whatsapp_webhook:
         # Restrict provider calls to public shopping and screen common contact/order identifiers.
@@ -3190,7 +3192,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         g.whatsapp_shopping = whatsapp_shopping
         g.whatsapp_ai_deadline = monotonic() + 18 if shopping_ai_enabled else None
     conversation_history = remembered_turns(session)
-    if is_whatsapp:
+    if is_meta_chat:
         # Keep order/contact identifiers out of provider context while preserving safe follow-up turns.
         conversation_history = [
             turn for turn in conversation_history
@@ -3231,7 +3233,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         store_policies = f"{store_policies}\n\nAdditional policy notes:\n{policy_notes}" if store_policies else policy_notes
     if whatsapp_product_id:
         # Resolve a WhatsApp product tap against this store's current catalogue.
-        if not is_whatsapp or current_state != "browsing":
+        if not is_meta_chat or current_state != "browsing":
             raise ApiError("chat_action_expired", "This product choice has expired.", 409)
         whatsapp_product = next((item for item in products if item["id"] == whatsapp_product_id), None)
         if not whatsapp_product:
@@ -3254,7 +3256,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     }
     shopping_budget = SHOPPING_BUDGET.search(catalogue_query)
     whatsapp_preferences = {}
-    if is_whatsapp:
+    if is_meta_chat:
         # Build context from this store's current public products and bounded shopping fields.
         stored = session.get("whatsappPreferences") or {}
         whatsapp_preferences = {
@@ -3288,7 +3290,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # code-mixed message like "මට black bag එකක් order කරන්න ඕන" is understood
     # even though no phrase list contains that combination. The keyword ladder
     # below stays as the fallback for when the provider is unavailable.
-    budget_reply = is_whatsapp and whatsapp_preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
+    budget_reply = is_meta_chat and whatsapp_preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
     ai_intent = {} if private_reply or checkout_reply or whatsapp_button or budget_reply else storefront_intent(
         message,
         products,
@@ -3455,9 +3457,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # "Which of these two is better?" refers to what is on screen. Only
         # the category was remembered, so the question reached the generic
         # fallback and the customer was asked what they were looking for.
-        if response_products and not (is_whatsapp and action == "show-product"):
+        if response_products and not (is_meta_chat and action == "show-product"):
             # WhatsApp's product list exposes at most ten choices.
-            shown_products = response_products[:10] if is_whatsapp else response_products
+            shown_products = response_products[:10] if is_meta_chat else response_products
             changes["lastShownProductIds"] = [
                 item["id"] for item in shown_products if item.get("id")
             ][:MAX_REMEMBERED_PRODUCTS]
@@ -3475,7 +3477,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         if pending_variant_id != "unchanged":
             changes["pendingVariantId"] = pending_variant_id or ""
-        if is_whatsapp:
+        if is_meta_chat:
             if whatsapp_preferences != (session.get("whatsappPreferences") or {}):
                 changes["whatsappPreferences"] = whatsapp_preferences
             if offer_seller:
@@ -3563,7 +3565,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             if not lowered_message[ordinal.end():].strip(" ?.!,"):
                 return product_overview(referenced_product)
 
-        if shown_products and (use_shown_scope or is_whatsapp) and CHEAPEST_SHOWN.fullmatch(shown_query):
+        if shown_products and (use_shown_scope or is_meta_chat) and CHEAPEST_SHOWN.fullmatch(shown_query):
             priced = [item for item in shown_products if item.get("sellingPriceMinor", 0) > 0]
             if priced:
                 cheapest = min(priced, key=lambda item: item["sellingPriceMinor"])
@@ -3574,7 +3576,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     is_translated=True,
                 )
 
-    if is_whatsapp and current_state == "browsing" and not whatsapp_button:
+    if is_meta_chat and current_state == "browsing" and not whatsapp_button:
         if lowered_message.rstrip(".! ") in {"thanks", "thank you", "thx", "sthuthi", "ස්තුතියි", "நன்றி", "nandri"}:
             return respond(conversation_text("thanks", language), "conversation", is_translated=True)
 
@@ -3609,7 +3611,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             whatsapp_preferences.update(budgetCategory=budget_category, needsBudget=True)
             return respond(conversation_text("budget", language), "collect-budget", is_translated=True)
 
-    if is_whatsapp and cart_summary and current_state in {
+    if is_meta_chat and cart_summary and current_state in {
         "browsing", "awaiting-confirmation", *WHATSAPP_CART_EDIT_STATES,
     }:
         # Handle a clear cart correction without interpreting it as a name or address.
@@ -3648,7 +3650,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             return respond(update, "edit-cart", next_state=next_state, is_translated=True)
 
     noise_definition = re.fullmatch(r"what (?:is (?:anc|enc)|does (?:anc|enc) mean)[?!. ]*", lowered_message)
-    if is_whatsapp and current_state == "browsing" and intent_is("general_question") and (
+    if is_meta_chat and current_state == "browsing" and intent_is("general_question") and (
         not noise_features or noise_definition
     ) and not (
         is_delivery_fee_question(message) or is_delivery_time_question(message) or is_location_question(message)
@@ -3853,7 +3855,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         asked_about_time = customer_draft.get("deliveryQuestion") == "time"
 
         if not district:
-            if is_whatsapp:
+            if is_meta_chat:
                 return respond(conversation_text("district", language), "collect-quote-district",
                                next_state="quoting-district", is_translated=True)
             return respond(
@@ -3891,7 +3893,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             **draft_address,
             "district": quote["district"],
         }
-        if is_whatsapp:
+        if is_meta_chat:
             # Use the courier calculation without passing the district to the AI provider.
             estimate = quote["isEstimate"]
             fee = conversation_text("delivery-estimate" if estimate else "delivery-total", language,
@@ -4153,7 +4155,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 next_state="choosing-payment",
             )
 
-        if session.get("channel") == "whatsapp" and chosen != "cod":
+        if is_meta_chat and chosen != "cod":
             business = database.collection("businesses").document(session["businessId"]).get().to_dict() or {}
             if not (business.get("bankDetails") or {}).get("accountNumber"):
                 return respond("This store currently accepts cash on delivery. Reply 'cash on delivery' to continue.",
@@ -4604,11 +4606,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
         bank = (business_document.to_dict() or {}).get("bankDetails") or {}
         # Account details and receipt uploads belong on the private Vendly page.
-        if session.get("channel") == "whatsapp" and bank.get("accountNumber"):
+        if is_meta_chat and bank.get("accountNumber"):
             return respond("Choose bank transfer at checkout. Vendly will then send your private payment link.",
                            "show-bank-details", next_state=current_state)
         details = (
-            "" if session.get("channel") == "whatsapp"
+            "" if is_meta_chat
             else bank_details_message(bank, catalog["business"].get("name", "the seller"))
         )
 
@@ -5017,7 +5019,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             session.get("pendingVariantId", ""),
         )
         wanted_quantity = quantity_from_message(message, ai_intent.get("quantity"))
-        if is_whatsapp and not wanted_quantity:
+        if is_meta_chat and not wanted_quantity:
             count = lowered_message.rstrip(".!? ").removeprefix("make it ").removesuffix(" please")
             wanted_quantity = WHATSAPP_COUNTS.get(count, 0)
 
@@ -5443,12 +5445,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             ]
 
         # Keep a whole comparison readable on a phone, with a tappable list below it.
-        is_whatsapp = session.get("channel") == "whatsapp"
-        to_compare = to_compare[:4 if is_whatsapp else MAX_COMPARE_PRODUCTS]
+        to_compare = to_compare[:4 if is_meta_chat else MAX_COMPARE_PRODUCTS]
 
         if len(to_compare) > 1:
             comparison_markdown = generate_comparison_answer(to_compare, language)
-            table = comparison_table(to_compare, whatsapp=is_whatsapp, markdown=comparison_markdown)
+            table = comparison_table(to_compare, whatsapp=is_meta_chat, markdown=comparison_markdown)
 
             if table:
                 for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
@@ -5460,8 +5461,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     next_state="browsing",
                     response_products=to_compare,
                     is_translated=True,
-                    is_comparison=is_whatsapp,
-                    comparison_markdown=comparison_markdown if is_whatsapp else None,
+                    is_comparison=is_meta_chat,
+                    comparison_markdown=comparison_markdown if is_meta_chat else None,
                 )
 
         if len(to_compare) == 1:
@@ -5501,8 +5502,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             # no answer.
             fell_back = not comparison
             comparison = comparison or comparison_table(
-                on_screen[:4] if session.get("channel") == "whatsapp" else on_screen,
-                whatsapp=session.get("channel") == "whatsapp",
+                on_screen[:4] if is_meta_chat else on_screen,
+                whatsapp=is_meta_chat,
             )
 
             if comparison:
@@ -5789,9 +5790,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 )
             names = ", ".join([*noise_features, *sorted(additional_features)])
             missing = conversation_text("feature-unconfirmed", language, feature=names)
-            if is_whatsapp:
+            if is_meta_chat:
                 missing += f"\n\n{conversation_text('ask-seller', language)}"
-            return respond(missing, "conversation", is_translated=True, offer_seller=is_whatsapp)
+            return respond(missing, "conversation", is_translated=True, offer_seller=is_meta_chat)
 
         if not requested_features:
             return respond(
@@ -6138,8 +6139,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             selected_product_id=None if not session.get("productId") else "unchanged",
         )
 
-    if selected_product and not wants_catalog and not (is_whatsapp and intent_is("policy_question")):
-        if "review" in lowered_message or is_whatsapp and intent_is("reviews"):
+    if selected_product and not wants_catalog and not (is_meta_chat and intent_is("policy_question")):
+        if "review" in lowered_message or is_meta_chat and intent_is("reviews"):
             reviews = list_public_product_reviews(
                 database,
                 session["businessId"],
@@ -6229,7 +6230,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # ends the reply with a status marker instead, in any language.
         answer_is_uncertain = (
             not generated_answer or MISSING_FACT_MARKER in generated_answer
-            or (is_whatsapp or noise_features) and ANSWERED_MARKER not in generated_answer
+            or (is_meta_chat or noise_features) and ANSWERED_MARKER not in generated_answer
         )
 
         if generated_answer:
@@ -6298,7 +6299,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 if months and months > 0:
                     response_message = conversation_text("warranty", reply_language, months=months)
                     answer_is_uncertain = False
-        if is_whatsapp and answer_is_uncertain:
+        if is_meta_chat and answer_is_uncertain:
             response_message += f"\n\n{conversation_text('ask-seller', reply_language)}"
         elif answer_is_uncertain:
             notify_seller_attention(
@@ -6316,7 +6317,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             product=selected_product,
             selected_product_id=selected_product["id"],
             is_translated=True,
-            offer_seller=is_whatsapp and answer_is_uncertain,
+            offer_seller=is_meta_chat and answer_is_uncertain,
         )
 
     # The message named several products equally well. Asking which one is a
@@ -6432,12 +6433,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if catalogue_answer and MISSING_FACT_MARKER in catalogue_answer:
             answer = catalogue_answer.replace(MISSING_FACT_MARKER, "").replace(ANSWERED_MARKER, "").strip()
             reply_language = shopping_reply_language(language, message)
-            if not is_whatsapp:
+            if not is_meta_chat:
                 notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
-            followup = "ask-seller" if is_whatsapp else "check-detail"
+            followup = "ask-seller" if is_meta_chat else "check-detail"
             return respond(
                 f"{answer or conversation_text('unknown', reply_language)}\n\n{conversation_text(followup, reply_language)}",
-                "conversation", is_translated=True, offer_seller=is_whatsapp,
+                "conversation", is_translated=True, offer_seller=is_meta_chat,
             )
         if catalogue_answer and MISSING_FACT_MARKER not in catalogue_answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
@@ -6449,7 +6450,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 "show-catalog",
                 next_state="browsing",
                 response_products=(
-                    named if is_whatsapp or search_terms else named or scoped_products or products
+                    named if is_meta_chat or search_terms else named or scoped_products or products
                 )[:MAX_RESPONSE_PRODUCTS],
                 selected_product_id=(
                     named[0]["id"] if len(named) == 1 else "unchanged"
@@ -6457,7 +6458,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 is_translated=True,
             )
 
-    if not is_simple_greeting and not is_whatsapp:
+    if not is_simple_greeting and not is_meta_chat:
         notify_seller_attention(
             database,
             session_snapshot.reference,
@@ -6496,7 +6497,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             ],
         )
 
-    if is_whatsapp and not is_simple_greeting:
+    if is_meta_chat and not is_simple_greeting:
         return respond(
             f"{conversation_text('unknown', language)}\n\n{conversation_text('ask-seller', language)}",
             "conversation", is_translated=True, offer_seller=True,

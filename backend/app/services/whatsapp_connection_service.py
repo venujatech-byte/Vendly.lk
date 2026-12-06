@@ -14,8 +14,8 @@ from app.core.errors import ApiError
 from app.services.public_catalog_service import resolve_short_link
 
 
-def _connection(database, business_id):
-    return database.collection("whatsappSellerConnections").document(business_id)
+def _connection(database, business_id, channel):
+    return database.collection(f"{channel}SellerConnections").document(business_id)
 
 
 def _cipher():
@@ -23,7 +23,7 @@ def _cipher():
     try:
         return Fernet(current_app.config.get("WHATSAPP_CREDENTIAL_KEY", "").encode())
     except (ValueError, TypeError) as error:
-        raise ApiError("whatsapp_key_unavailable", "WhatsApp credential storage is unavailable.", 503) from error
+        raise ApiError("whatsapp_key_unavailable", "Meta credential storage is unavailable.", 503) from error
 
 
 def _origin(key):
@@ -31,19 +31,19 @@ def _origin(key):
     origin = urlsplit(value)
     if (origin.scheme != "https" or not origin.hostname or origin.username or origin.password
             or origin.path or origin.query or origin.fragment):
-        raise ApiError("whatsapp_domain_unavailable", "WhatsApp requires configured HTTPS frontend and API hosts.", 503)
+        raise ApiError("whatsapp_domain_unavailable", "Meta messaging requires configured HTTPS frontend and API hosts.", 503)
     return value
 
 
-def connection_status(database, business_id):
-    record = _connection(database, business_id).get().to_dict()
+def connection_status(database, business_id, *, channel="whatsapp"):
+    record = _connection(database, business_id, channel).get().to_dict()
     if not record:
         return {"configured": False}
     # Only share the routing ID and callback. Saved secrets are write-only.
     return {
         "configured": True,
-        "phoneNumberId": record["phoneNumberId"],
-        "callbackUrl": f"{_origin('BACKEND_PUBLIC_URL')}/api/v1/webhooks/whatsapp/{business_id}",
+        "pageId" if channel == "messenger" else "phoneNumberId": record["phoneNumberId"],
+        "callbackUrl": f"{_origin('BACKEND_PUBLIC_URL')}/api/v1/webhooks/{channel}/{business_id}",
     }
 
 
@@ -58,16 +58,20 @@ def _decode(cipher, business_id, record):
 
 
 def seller_whatsapp_config(database, business_id):
+    return seller_connection_config(database, business_id, channel="whatsapp")
+
+
+def seller_connection_config(database, business_id, *, channel):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", business_id):
-        raise ApiError("whatsapp_unavailable", "WhatsApp connection is unavailable.", 404)
-    record = _connection(database, business_id).get().to_dict()
+        raise ApiError(f"{channel}_unavailable", "Meta connection is unavailable.", 404)
+    record = _connection(database, business_id, channel).get().to_dict()
     if not record:
-        raise ApiError("whatsapp_unavailable", "WhatsApp connection is unavailable.", 404)
+        raise ApiError(f"{channel}_unavailable", "Meta connection is unavailable.", 404)
     _origin("FRONTEND_PUBLIC_URL")
     settings = _decode(_cipher(), business_id, record)
     link = resolve_short_link(database, settings["STORE_CODE"], "store")
-    if link["businessId"] != business_id:
-        raise ApiError("whatsapp_unavailable", "WhatsApp connection is unavailable.", 404)
+    if link["businessId"] != business_id or settings.get("CHANNEL", "whatsapp") != channel:
+        raise ApiError(f"{channel}_unavailable", "Meta connection is unavailable.", 404)
     return settings
 
 
@@ -75,8 +79,10 @@ def _verify_phone(settings):
     # Check ownership against Meta before reserving a phone number ID.
     proof = hmac.new(settings["APP_SECRET"].encode(), settings["ACCESS_TOKEN"].encode(), hashlib.sha256).hexdigest()
     try:
+        is_messenger = settings.get("CHANNEL") == "messenger"
+        identity = "me" if is_messenger else settings["PHONE_NUMBER_ID"]
         response = httpx.get(
-            f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{settings['PHONE_NUMBER_ID']}",
+            f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{identity}",
             headers={"Authorization": f"Bearer {settings['ACCESS_TOKEN']}"},
             params={"fields": "id", "appsecret_proof": proof},
             timeout=8,
@@ -87,10 +93,11 @@ def _verify_phone(settings):
     except httpx.RequestError:
         raise ApiError("whatsapp_meta_unavailable", "Meta could not be reached. Try again.", 503) from None
     except (httpx.HTTPStatusError, ValueError, AttributeError):
-        raise ApiError("whatsapp_credentials_invalid", "Meta could not verify these credentials for this phone number.", 422) from None
+        label = "Facebook Page" if is_messenger else "phone number"
+        raise ApiError("whatsapp_credentials_invalid", f"Meta could not verify these credentials for this {label}.", 422) from None
 
 
-def save_connection(database, business_id, payload):
+def save_connection(database, business_id, payload, *, channel="whatsapp"):
     _origin("FRONTEND_PUBLIC_URL")
     _origin("BACKEND_PUBLIC_URL")
     cipher = _cipher()
@@ -103,34 +110,41 @@ def save_connection(database, business_id, payload):
 
     settings = {"businessId": business_id, "STORE_CODE": store_code,
                 "GRAPH_VERSION": current_app.config["WHATSAPP_PILOT"].get("GRAPH_VERSION") or "v27.0"}
+    is_messenger = channel == "messenger"
+    if is_messenger:
+        settings["CHANNEL"] = channel
     if not re.fullmatch(r"v[0-9]+\.[0-9]+", settings["GRAPH_VERSION"]):
         raise ApiError("whatsapp_version_unavailable", "The WhatsApp API version is unavailable.", 503)
     for key, field, pattern in (
-        ("PHONE_NUMBER_ID", "phoneNumberId", r"[0-9]{5,30}"),
+        ("PHONE_NUMBER_ID", "pageId" if is_messenger else "phoneNumberId", r"[0-9]{5,30}"),
         ("ACCESS_TOKEN", "accessToken", r"[A-Za-z0-9._~-]{10,4096}"),
         ("APP_SECRET", "appSecret", r"[0-9a-fA-F]{32}"),
         ("VERIFY_TOKEN", "verifyToken", r"[A-Za-z0-9_-]{16,128}"),
     ):
         value = payload.get(field)
         if not isinstance(value, str) or not re.fullmatch(pattern, value.strip()):
+            label = "Page ID, Page access token" if is_messenger else "Phone Number ID, access token"
             raise ApiError("whatsapp_credentials_invalid",
-                           "Enter the Phone Number ID, access token, App Secret, and a verify token of 16–128 letters, numbers, hyphens or underscores.", 422)
+                           f"Enter the {label}, App Secret, and a verify token of 16–128 letters, numbers, hyphens or underscores.", 422)
         settings[key] = value.strip()
 
     phone = settings["PHONE_NUMBER_ID"]
     pilot = current_app.config["WHATSAPP_PILOT"]
-    if pilot.get("PHONE_NUMBER_ID") == phone or pilot.get("APP_SECRET") == settings["APP_SECRET"]:
+    pilot_shares_app = pilot.get("APP_SECRET") == settings["APP_SECRET"]
+    same_pilot_store = is_messenger and pilot.get("STORE_CODE") == store_code
+    if (not is_messenger and pilot.get("PHONE_NUMBER_ID") == phone) or (pilot_shares_app and not same_pilot_store):
         raise ApiError("whatsapp_phone_reserved", "This number or Meta app is already assigned to the server pilot.", 409)
     _verify_phone(settings)
 
-    reference = _connection(database, business_id)
-    numbers = database.collection("whatsappPhoneOwners")
+    reference = _connection(database, business_id, channel)
+    numbers = database.collection("messengerPageOwners" if is_messenger else "whatsappPhoneOwners")
     owner = numbers.document(phone)
     # Each store needs a different webhook signing secret to preserve isolation.
     fingerprint = hmac.new(current_app.config["WHATSAPP_CREDENTIAL_KEY"].encode(),
                            settings["APP_SECRET"].encode(), hashlib.sha256).hexdigest()
-    apps = database.collection("whatsappAppOwners")
+    apps = database.collection(f"{channel}AppOwners")
     app_owner = apps.document(fingerprint)
+    other_app_owner = database.collection(f"{'whatsapp' if is_messenger else 'messenger'}AppOwners").document(fingerprint)
 
     @firestore.transactional
     def save(transaction):
@@ -138,9 +152,12 @@ def save_connection(database, business_id, payload):
         existing = reference.get(transaction=transaction).to_dict() or {}
         reservation = owner.get(transaction=transaction).to_dict()
         app_reservation = app_owner.get(transaction=transaction).to_dict()
+        other_app_reservation = other_app_owner.get(transaction=transaction).to_dict()
         if reservation and reservation.get("businessId") != business_id:
-            raise ApiError("whatsapp_phone_reserved", "This phone number already belongs to another Vendly store.", 409)
-        if app_reservation and app_reservation.get("businessId") != business_id:
+            label = "Facebook Page" if is_messenger else "phone number"
+            code = "messenger_page_reserved" if is_messenger else "whatsapp_phone_reserved"
+            raise ApiError(code, f"This {label} already belongs to another Vendly store.", 409)
+        if any(record and record.get("businessId") != business_id for record in (app_reservation, other_app_reservation)):
             raise ApiError("whatsapp_app_reserved", "This Meta app already belongs to another Vendly store.", 409)
         previous_phone = existing.get("phoneNumberId")
         if previous_phone == phone:
@@ -158,20 +175,20 @@ def save_connection(database, business_id, payload):
         transaction.set(reference, {"phoneNumberId": phone, "appFingerprint": fingerprint, "credentials": encrypted})
 
     save(database.transaction())
-    return connection_status(database, business_id)
+    return connection_status(database, business_id, channel=channel)
 
 
-def remove_connection(database, business_id):
-    reference = _connection(database, business_id)
+def remove_connection(database, business_id, *, channel="whatsapp"):
+    reference = _connection(database, business_id, channel)
 
     @firestore.transactional
     def remove(transaction):
         # Revoke routing and release the phone number in the same write.
         existing = reference.get(transaction=transaction).to_dict()
         if existing:
-            owner = database.collection("whatsappPhoneOwners").document(existing["phoneNumberId"])
+            owner = database.collection("messengerPageOwners" if channel == "messenger" else "whatsappPhoneOwners").document(existing["phoneNumberId"])
             transaction.delete(owner)
-            transaction.delete(database.collection("whatsappAppOwners").document(existing["appFingerprint"]))
+            transaction.delete(database.collection(f"{channel}AppOwners").document(existing["appFingerprint"]))
             transaction.delete(reference)
 
     remove(database.transaction())

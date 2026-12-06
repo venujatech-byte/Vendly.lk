@@ -457,14 +457,16 @@ export default function CustomerMessages({
 
   const selectedSession = sessions.find((session) => session.id === selectedId);
   const customer = conversation?.session?.customer || selectedSession?.customer;
-  const isWhatsApp = (conversation?.session?.channel ?? selectedSession?.channel) === "whatsapp";
+  const channel = conversation?.session?.channel ?? selectedSession?.channel;
+  const isWhatsApp = channel === "whatsapp";
+  const isMessenger = channel === "messenger";
   const whatsappNumber = customer?.whatsappNumber || selectedSession?.customer?.whatsappNumber;
   const isAiPaused = Boolean(
     conversation?.session?.aiPaused ?? selectedSession?.aiPaused,
   );
   const contactPhone = customer?.phoneNumber || (isWhatsApp && whatsappNumber ? `+${whatsappNumber}` : "");
   const callPhone = String(contactPhone).replace(/[^+\d]/g, "");
-  const chatbotLabel = isWhatsApp ? "bot" : "AI";
+  const chatbotLabel = isWhatsApp || isMessenger ? "bot" : "AI";
 
   return (
     <section className={`customer-messages ${selectedId ? "customer-messages--selected" : ""}`}>
@@ -510,7 +512,7 @@ export default function CustomerMessages({
                   </span>
                   <small>{session.channel === "whatsapp"
                     ? (session.customer?.whatsappNumber ? `WhatsApp +${session.customer.whatsappNumber}` : "WhatsApp chat")
-                    : session.customer?.phoneNumber || "Storefront visitor"}</small>
+                    : session.channel === "messenger" ? "Messenger chat" : session.customer?.phoneNumber || "Storefront visitor"}</small>
                   <span className="customer-messages__snippet">{session.lastMessage || "No messages yet"}</span>
                 </span>
                 {session.unreadCount > 0 && (
@@ -559,7 +561,7 @@ export default function CustomerMessages({
                   <strong>{customer.name || "Guest customer"}</strong>
                   <span>{isWhatsApp
                     ? (whatsappNumber ? `+${whatsappNumber}` : "WhatsApp chat")
-                    : customer.phoneNumber || customer.email || "Storefront visitor"}</span>
+                    : customer.phoneNumber || customer.email || (isMessenger ? "Messenger chat" : "Storefront visitor")}</span>
                 </div>
               </div>
 
@@ -570,7 +572,7 @@ export default function CustomerMessages({
                   onClick={handleAiToggle}
                   disabled={isUpdatingAi}
                   aria-pressed={!isAiPaused}
-                  title={`${isAiPaused ? "Resume" : "Pause"} ${isWhatsApp ? "bot replies" : "AI chatbot responses"}`}
+                  title={`${isAiPaused ? "Resume" : "Pause"} ${isWhatsApp || isMessenger ? "bot replies" : "AI chatbot responses"}`}
                 >
                   <span className={`customer-messages__ai-dot ${isAiPaused ? "is-paused" : "is-active"}`} />
                   <Bot size={14} />
@@ -590,7 +592,7 @@ export default function CustomerMessages({
 
                 <span className="customer-messages__channel">
                   <Sparkles size={13} />
-                  <span>{isWhatsApp ? "WhatsApp" : "Chatbot"}</span>
+                  <span>{isWhatsApp ? "WhatsApp" : isMessenger ? "Messenger" : "Chatbot"}</span>
                 </span>
 
                 <button

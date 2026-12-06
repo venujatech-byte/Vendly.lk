@@ -32,7 +32,7 @@ import { SRI_LANKA_DISTRICTS } from "../data/districts";
 import { updatePublicContact } from "../services/businessService";
 import ModalShell from "./ModalShell";
 import StaffSettings from "./StaffSettings";
-import WhatsAppSettings from "./WhatsAppSettings";
+import MetaMessagingSettings from "./MetaMessagingSettings";
 
 import "./SettingsModal.css";
 
@@ -48,6 +48,14 @@ const sections = [
     label: "WhatsApp",
     icon: MessageCircleQuestion,
     description: "Connect your store’s WhatsApp Business number to Vendly.",
+    ownerOnly: true,
+  },
+  {
+    id: "messenger",
+    label: "Messenger",
+    icon: MessageCircleQuestion,
+    description: "Connect your Facebook Page to Vendly’s chatbot and customer inbox.",
+    ownerOnly: true,
   },
   {
     id: "staff",
@@ -1035,7 +1043,7 @@ function SettingsModal({
     >
       <div className="settings-modal">
         <nav className="settings-modal__navigation" aria-label="Settings sections">
-          {sections.filter((section) => section.id !== "whatsapp" || membership?.role === "owner").map((section) => {
+          {sections.filter((section) => !section.ownerOnly || membership?.role === "owner").map((section) => {
             const Icon = section.icon;
             const isActive = activeSection === section.id;
             return (
@@ -1060,8 +1068,8 @@ function SettingsModal({
             </div>
           </header>
           {activeSection === "general" && renderGeneral()}
-          {activeSection === "whatsapp" && membership?.role === "owner" && business?.id && (
-            <WhatsAppSettings key={business.id} businessId={business.id} />
+          {["whatsapp", "messenger"].includes(activeSection) && membership?.role === "owner" && business?.id && (
+            <MetaMessagingSettings key={`${business.id}:${activeSection}`} businessId={business.id} channel={activeSection} />
           )}
           {activeSection === "staff" && <StaffSettings businessId={business?.id} currentRole={membership?.role} />}
           {activeSection === "plan" && renderPlan()}

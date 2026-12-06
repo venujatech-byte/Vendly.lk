@@ -19,6 +19,6 @@ export function updatePublicContact(businessId, { phone, email, storefrontFaq, s
   });
 }
 // Read connection status and write credentials through the authenticated owner endpoint.
-export function requestWhatsAppConnection(businessId, { method = "GET", body, signal } = {}) {
-  return apiRequest(`/businesses/${encodeURIComponent(businessId)}/whatsapp`, { method, body, signal });
+export function requestMetaMessagingConnection(businessId, channel, { method = "GET", body, signal } = {}) {
+  return apiRequest(`/businesses/${encodeURIComponent(businessId)}/${channel}`, { method, body, signal });
 }

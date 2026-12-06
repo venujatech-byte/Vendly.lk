@@ -339,6 +339,103 @@ def test_owner_can_connect_own_store_with_encrypted_secrets(pilot, monkeypatch):
     assert client.put(other_route, headers=other, json=payload).status_code == 200
 
 
+def test_messenger_connects_page_and_reuses_chat_inbox_and_private_payment(pilot, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from app.services import message_service, whatsapp_connection_service as connections
+
+    application, store, sent = pilot
+    application.config.update(BACKEND_PUBLIC_URL="https://api.example.test", AI_PROVIDER="none",
+                              WHATSAPP_CREDENTIAL_KEY=Fernet.generate_key().decode())
+    store.put("businesses/pilot", {"shortCode": "pilot-store", "status": "active",
+                                  "bankDetails": {"accountNumber": "00000001"}})
+    store.put("businesses/pilot/members/owner", {"role": "owner", "status": "active"})
+    store.put("businesses/pilot/members/admin", {"role": "admin", "status": "active"})
+    monkeypatch.setattr("app.core.authorization.get_firestore_client", lambda: store.client)
+    monkeypatch.setattr("app.core.auth.firebase_auth.verify_id_token", lambda token, **_: {"uid": token})
+    monkeypatch.setattr(message_service, "get_rtdb_reference", lambda _: None)
+    credentials = {"pageId": "88664422", "appSecret": "b" * 32,
+                   "verifyToken": "messenger-verify-value", "accessToken": "messenger-access-value"}
+    meta = Mock(return_value=httpx.Response(200, json={"id": credentials["pageId"]},
+                                           request=httpx.Request("GET", "https://example.test")))
+    monkeypatch.setattr(connections.httpx, "get", meta)
+    client = application.test_client()
+    route = "/api/v1/businesses/pilot/messenger"
+    owner = {"Authorization": "Bearer owner"}
+    assert client.get(route, headers={"Authorization": "Bearer admin"}).status_code == 403
+    saved = client.put(route, headers=owner, json=credentials)
+    callback = "/api/v1/webhooks/messenger/pilot"
+    assert saved.json == {"configured": True, "pageId": credentials["pageId"],
+                          "callbackUrl": f"https://api.example.test{callback}"}
+    assert meta.call_args.args[0].endswith("/me")
+    assert credentials["accessToken"] not in json.dumps(store.documents)
+    query = {"hub.mode": "subscribe", "hub.verify_token": credentials["verifyToken"], "hub.challenge": "12345"}
+    assert client.get(callback, query_string=query).data == b"12345"
+
+    def message(mid, text, *, choice=None, page=credentials["pageId"], recipient=None, echo=False, sign=True):
+        event = {"sender": {"id": "987654321"}, "recipient": {"id": recipient or page},
+                 "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+                 "message": {"mid": mid, "text": text, "is_echo": echo}}
+        if choice:
+            event["message"]["quick_reply"] = {"payload": choice}
+        body = json.dumps({"object": "page", "entry": [{"id": page, "messaging": [event]}]}).encode()
+        signature = hmac.new(credentials["appSecret"].encode(), body, hashlib.sha256).hexdigest() if sign else "invalid"
+        return client.post(callback, data=body, content_type="application/json",
+                           headers={"X-Hub-Signature-256": f"sha256={signature}"})
+
+    assert message("invalid", "Hi", sign=False).status_code == 403
+    assert message("wrong-page", "Hi", page="55555555").status_code == 200
+    assert message("wrong-recipient", "Hi", recipient="55555555").status_code == 200
+    assert message("echo", "Hi", echo=True).status_code == 200
+    sent.assert_not_called()
+    assert message("hello", "Hi").status_code == 200
+    outgoing = sent.call_args.kwargs["json"]
+    assert outgoing["recipient"] == {"id": "987654321"}
+    assert outgoing["messaging_type"] == "RESPONSE"
+    english = outgoing["message"]["quick_replies"][0]["payload"]
+    assert message("language", "Ignored client title", choice=english).status_code == 200
+    assert "reply in English" in sent.call_args.kwargs["json"]["message"]["text"]
+
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop", "storefrontPolicyAnswers": {"warrantyClaim": "Send us your order number."}},
+        "products": [{"id": "mug", "name": "Mug", "sellingPriceMinor": 125000, "description": "Ceramic mug", "variants": []}],
+    })
+    assert message("catalogue", "Show products").status_code == 200
+    catalogue_reply = sent.call_args.kwargs["json"]["message"]
+    assert "1. Mug · LKR 1,250.00" in catalogue_reply["text"]
+    mug = catalogue_reply["quick_replies"][0]["payload"]
+    monkeypatch.setattr(public_chat_service, "list_public_product_reviews", lambda *_: [])
+    assert message("select-mug", "Ignored client title", choice=mug).status_code == 200
+    assert "Mug" in sent.call_args.kwargs["json"]["message"]["text"]
+    assert message("faq", "Warranty claim karanne kohomada?").status_code == 200
+    assert sent.call_args.kwargs["json"]["message"]["text"] == "Send us your order number."
+    calls = sent.call_count
+    assert message("faq", "Warranty claim karanne kohomada?").status_code == 200
+    assert sent.call_count == calls
+
+    session_path, = (path for path in store.documents if path.startswith("publicChatSessions/") and path.count("/") == 1)
+    session_id = session_path.rsplit("/", 1)[1]
+    session = store.documents[session_path]
+    assert session["channel"] == "messenger" and "whatsappNumber" not in session
+    store.put(session_path, {**session, "aiPaused": True})
+    assert message("paused", "Can you help?").status_code == 200
+    assert sent.call_count == calls
+    with application.app_context():
+        message_service.send_seller_message(store.client, "pilot", session_id, "owner", {"message": "Happy to help."})
+    assert sent.call_args.kwargs["json"]["message"]["text"] == "Happy to help."
+
+    store.put(session_path, {**session, "state": "completed", "orderId": "order-1"})
+    store.put("businesses/pilot/orders/order-1", {"orderNumber": "VD-000001", "paymentMethod": "paid",
+                                                 "fulfilmentStatus": "confirmed", "totalAmountMinor": 2500,
+                                                 "balanceAmountMinor": 2500})
+    assert message("payment", "payment link").status_code == 200
+    token = sent.call_args.kwargs["json"]["message"]["text"].split("#", 1)[1]
+    assert token.startswith("messenger:pilot~")
+    result = client.get(PAYMENT, headers={"X-Chat-Session-Token": token})
+    assert result.status_code == 200
+    assert result.json["bankDetails"]["accountNumber"] == "00000001"
+
+
 def test_store_product_list_photo_card_and_taps_use_vendly_actions(pilot, monkeypatch):
     application, _, sent = pilot
     client = application.test_client()
