@@ -1,0 +1,87 @@
+"""Four language styles for each of 130 independent seller facts."""
+from pathlib import Path
+
+import pytest
+
+from app.services import public_chat_service as service
+from test_chat_conversation import chat
+
+
+def listing_examples():
+    listings, examples = [], []
+    for line in Path(__file__).with_name("data").joinpath("shopping_facts.txt").read_text().splitlines():
+        if line.startswith("#"):
+            continue
+        if line.startswith("["):
+            name = line[1:-1]
+            product = {"id": name, "name": name, "sellingPriceMinor": 150000, "description": "",
+                       "aiDescription": "", "variants": [{"id": name + "-v", "sellingPriceMinor": 150000,
+                                                         "availableStock": 2}], "availableStock": 2}
+            listings.append(product)
+            index = 0
+            continue
+        topic, fact, english, singlish = line.split("|")
+        field = "description" if index < 3 else "aiDescription"
+        product[field] += fact + "\n"
+        sinhala = [
+            f"{name} එකේ {topic} ගැන විස්තර කියන්න පුළුවන්ද?",
+            f"{name} ගැන අහන්නේ. {topic} කොහොමද?",
+            f"{name} එකට අදාළ {topic} විස්තර ටික එවන්න.",
+            f"{name} එකේ {topic} ගැන මොනවද සඳහන් වෙලා තියෙන්නේ?",
+            f"{name} ගන්න කලින් {topic} ගැන දැනගන්න ඕන.",
+        ][index]
+        tamil = [
+            f"{name} இல் {topic} பற்றிச் சொல்ல முடியுமா?",
+            f"{name} வாங்க நினைக்கிறேன். {topic} எப்படி இருக்கும்?",
+            f"{name} இன் {topic} விவரங்களை அனுப்ப முடியுமா?",
+            f"{name} பற்றிய விளக்கத்தில் {topic} பற்றி என்ன சொல்லியிருக்கிறது?",
+            f"{name} வாங்கும் முன் {topic} பற்றி தெரிந்துகொள்ள வேண்டும்.",
+        ][index]
+        for language, question in (("en", f"{name} - {english}"), ("si", f"{name} eke {singlish}"),
+                                   ("si", sinhala), ("ta", tamil)):
+            examples.append((name, language, question, fact))
+        index += 1
+    return listings, examples
+
+
+LISTINGS, EXAMPLES = listing_examples()
+
+
+def test_question_bank_is_distinct():
+    assert len({question.casefold() for _, _, question, _ in EXAMPLES}) == 520
+
+
+@pytest.mark.parametrize("channel", ["website", "whatsapp", "messenger"])
+@pytest.mark.parametrize(("name", "language", "question", "fact"), EXAMPLES, ids=[str(i) for i in range(len(EXAMPLES))])
+def test_description_question(chat, monkeypatch, name, language, question, fact, channel):
+    if channel != "website":
+        chat.session["channel"] = channel
+    monkeypatch.setattr(service, "session_catalog", lambda *_: {
+        "business": {"name": "Test Shop"}, "products": LISTINGS,
+    })
+    reply = chat.say(question)
+    assert reply["action"] == "product-answer" and reply["product"]["name"] == name, (question, reply["message"])
+    assert fact in reply["message"], (question, reply["message"])
+    assert reply["language"] == language, question
+    assert chat.state == "browsing" and not chat.cart
+
+
+@pytest.mark.parametrize(("question", "answer", "missing"), [
+    ("Key Deck eke light eke paata wenas karanna puluwanda?", "Light eke paata wenas karanna ba.", True),
+    ("Key Deck - Can I change the backlight colour?", "The backlight is white only and cannot be changed.", False),
+])
+def test_incomplete_evidence_does_not_turn_into_a_denial(chat, monkeypatch, question, answer, missing):
+    import json
+    from app.services import ai_service
+
+    monkeypatch.setattr(service, "session_catalog", lambda *_: {
+        "business": {"name": "Test Shop"}, "products": LISTINGS,
+    })
+    monkeypatch.setattr(service, "generate_product_answer", ai_service.generate_product_answer)
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **kw: json.dumps({
+        "answer": answer, "evidence": ["White backlight has three brightness levels."], "missing": missing,
+    }))
+    reply = chat.say(question)
+    assert answer not in reply["message"]
+    assert "White backlight has three brightness levels." in reply["message"]
+    assert "balala kiyannam" in reply["message"] or "I’ll check" in reply["message"]

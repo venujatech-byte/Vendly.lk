@@ -432,3 +432,20 @@ def test_english_only_reply_to_tamil_question_gets_one_checked_translation(monke
         monkeypatch.setattr(ai_service, "translate_chat_message", lambda *a, **kw: translated)
         answer = ai_service.generate_product_answer(question, product, "ta")
         assert answer == (tamil + " [ANSWERED]" if translated == tamil else None)
+
+
+def test_classification_hints_help_interpretation_but_cannot_be_cited(monkeypatch):
+    from flask import Flask, g
+
+    question = "Me light eke paata wenas karanna puluwanda?"
+    product = {**sample_product(), "description": "White backlight has three brightness levels."}
+
+    def model(prompt, **kwargs):
+        assert "RGB backlight colour control" in prompt
+        return json.dumps({"answer": "Yes, RGB.", "evidence": ["RGB backlight colour control"], "missing": False})
+
+    monkeypatch.setattr(ai_service, "request_ai_text", model)
+    with Flask(__name__).test_request_context():
+        g.shopping_search = (question, "RGB backlight colour control")
+        assert ai_service.generate_product_answer(question, product, "si") is None
+        assert "RGB backlight colour control" not in product_prompt("Price?", product)

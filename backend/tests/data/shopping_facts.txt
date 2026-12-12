@@ -1,0 +1,157 @@
+# Each product has five independent facts. Columns are topic, seller text, English question and Romanized Sinhala question.
+[Wave Air]
+multipoint|Multipoint connects to two devices at once.|Can I use multipoint with a phone and a laptop together?|Multipoint eken devices dekak ekapara connect karanna puluwanda?
+microphone|Microphone noise reduction works during calls only.|Does microphone noise reduction work while listening to music?|Microphone noise reduction music ahaddi weda da?
+ear tips|Silicone ear tips come in small, medium and large.|Which ear tips come in the box?|Small ear tips ekath ekka enawada?
+latency|Game mode has a stated latency of 60 ms.|What latency does game mode offer?|Gaming latency eka ms kiyada?
+case|The case adds up to 20 hours of listening.|How much extra listening does the case give me?|Case eken amathara hours kiyak hambenawada?
+[Pulse Max]
+transparency mode|Transparency mode passes outside sound through.|Can I hear traffic using transparency mode?|Transparency mode dammama eliye sadde ahenawada?
+ear detection|Automatic ear detection pauses music when removed.|Does ear detection pause a song when I take one out?|Ear detection eken song eka pause wenawada?
+codec|The codec options are SBC and AAC only.|Does it have an LDAC codec option?|LDAC codec eka support karanawada?
+sweat|IPX4 sweat resistance is for exercise only.|Is the sweat rating meant for workouts?|Gym ekata sweat resistance thiyenawada?
+reset|Hold both touch pads for 10 seconds to reset.|How do I reset both sides?|Reset karanna touch pads kochchara wela allan innada?
+[Trail One]
+GPS|GPS tracking needs a connected phone.|Can I use GPS without carrying my phone?|Phone eka nathuwa GPS weda da?
+strap|Fits a standard 22 mm strap.|What width strap should I buy?|Strap eka mm kiyada?
+notifications|WhatsApp notifications are read only.|Can I reply to WhatsApp notifications from my wrist?|WhatsApp notifications walata reply karanna puluwanda?
+screen|The screen stays on for up to 15 seconds.|How long does the screen stay on after a tap?|Screen eka seconds kiyak on wela thiyenawada?
+sync|Sync your activities with the FitGo app.|Which app do I need to sync my steps?|Steps sync karanna ona app eka mokakda?
+[Orbit Neo]
+eSIM|eSIM activation requires a compatible carrier.|Does eSIM activation depend on the network?|eSIM activate karanna network eka support karanna oneda?
+speaker|Built-in speaker supports hands-free calls.|Can I answer through the speaker?|Speaker eken hands-free katha karanna puluwanda?
+display|The display is a 1.8 inch LCD.|Is the display OLED or LCD?|Display eka LCD da OLED da?
+alarm|The alarm vibrates without a phone connection.|Can the alarm vibrate while disconnected?|Phone eka nathuwath alarm eka vibrate wenawada?
+charging dock|Magnetic charging dock included in the box.|Is a charging dock supplied?|Charging dock ekata wenama gewanna oneda?
+[Volt Go]
+output|One port delivers 20 W maximum output.|What is the highest output on one port?|Single port output eka watts kiyada?
+recharge|A full recharge takes about 6 hours with an 18 W adapter.|How long to recharge with my 18 W adapter?|18W adapter eken recharge wenna kochchara wela yanawada?
+pass through|Pass through charging is not supported.|Can I charge it and my phone with pass through at once?|Pass through charging karanna puluwanda?
+indicator|The indicator has four LED lights.|Does the indicator show an exact percentage?|Indicator eke percentage eka pennanawada?
+weight|Net weight is 210 g.|What is the weight without the packaging?|Packing nathuwa weight eka kiyada?
+[Volt Slim]
+capacity|Rated output capacity is 6200 mAh at 5 V.|What is the rated capacity at 5 V?|5V waladi capacity eka mAh kiyada?
+cable|Built-in cable has a USB-C plug.|Is the built-in cable Lightning or USB-C?|Built in cable eka iPhone Lightning ekakda?
+wireless|Wireless charging is limited to 7.5 W.|What wireless speed will I get?|Wireless charging speed eka kochcharada?
+trickle mode|Trickle mode is intended for low-power accessories.|Can I charge earbuds using trickle mode?|Earbuds walata trickle mode use karanna puluwanda?
+ports|Two ports share 15 W when used together.|What happens to the power if I use both ports?|Ports dekama use kaloth watts kiyada?
+[Swift Plug]
+voltage|Input voltage range is 100 to 240 V.|Which input voltage range does it accept?|Input voltage range eka mokakda?
+plug type|Plug type is UK three pin.|Is this a two or three pin plug type?|Plug type eka three pin da?
+PPS|PPS support is available on the USB-C port only.|Which socket has PPS support?|PPS support karanne mona port ekada?
+adapter|The adapter comes without a cable.|Is there a cable packed with the adapter?|Adapter eka ekka cable ekak enawada?
+power sharing|Power sharing reduces the main port to 45 W.|How does power sharing affect the first socket?|Power sharing dammama main port eke watts adu wenawada?
+[Link Flex]
+length|Cable length is 1.5 metres.|What is the end-to-end length?|Cable eke length eka meters kiyada?
+data transfer|Data transfer speed is up to 480 Mbps.|Is this for charging only or does it allow data transfer?|Data transfer karanna puluwanda?
+video output|Video output is not supported.|Can I use video output with a monitor?|Monitor ekata video output denna puluwanda?
+braiding|The outer braiding is nylon.|What material is used for the braiding?|Braiding eka nylon da?
+connector|Both connector ends are USB-C.|What connector is at the laptop end?|Connector deka ma type C da?
+[View Hub]
+HDMI|HDMI requires DisplayPort Alt Mode on the host.|What does my phone need for HDMI to work?|HDMI weda karanna phone eke monawada thiyenna one?
+refresh rate|Maximum refresh rate at 4K is 30 Hz.|What refresh rate is possible at 4K?|4K refresh rate eka 60Hz da?
+card reader|The card reader accepts SD and microSD.|Does the card reader take a microSD card?|Card reader ekata microSD danna puluwanda?
+Ethernet|Ethernet is limited to 100 Mbps.|Will Ethernet handle gigabit speed?|Ethernet speed eka gigabit da?
+power delivery|Power delivery passes up to 85 W to the laptop.|How much power delivery reaches the computer?|Laptop ekata power delivery watts kiyak enawada?
+[Track Mouse]
+DPI|DPI switches between 800, 1200 and 1600.|Can I change DPI without software?|DPI levels monawada?
+receiver|USB receiver is stored under the cover.|Where is the receiver kept?|Receiver eka koheda thiyenne?
+buttons|Six buttons include two side buttons.|How many buttons are on the side?|Side buttons dekak thiyenawada?
+battery|Uses one AA battery, sold separately.|Is a battery included in the package?|AA battery eka hambenawada?
+handedness|Handedness is right hand only.|Is the handedness suitable for left handed use?|Handedness eka left hand ekatath hari da?
+[Key Deck]
+layout|US layout with 87 keys.|Does the layout include a separate number pad?|Layout eke keys kiyak thiyenawada?
+switches|Brown tactile switches are factory fitted.|Which switches come preinstalled?|Switches brown da red da?
+backlight|White backlight has three brightness levels.|Can I change the backlight colour?|Backlight brightness levels kiyada?
+pairing|Bluetooth pairing stores three devices.|How many devices can I save for pairing?|Bluetooth pairing devices kiyak save wenawada?
+keycaps|PBT keycaps are removable.|Can I pull off the keycaps for cleaning?|Keycaps galawanna puluwanda?
+[Beam Mini]
+brightness|Brightness is rated at 250 ANSI lumens.|What is the ANSI brightness rating?|Brightness eka ANSI lumens kiyada?
+resolution|Native resolution is 720p with 1080p input.|What resolution does it actually project?|Native resolution eka 1080p da?
+throw distance|Recommended throw distance is 1.2 to 3 metres.|What throw distance works in a small room?|Throw distance eka meters kiyada?
+focus|Manual focus uses the side dial.|Does focus adjust automatically?|Focus eka auto da manual da?
+tripod|A standard tripod thread is built in.|Can I mount this on a tripod?|Tripod ekakata fix karanna puluwanda?
+[Sound Cube]
+stereo|Stereo pairing requires two identical units.|Can stereo pairing work with a different model?|Stereo karanna ekama model eke deka oneda?
+AUX|AUX input takes a 3.5 mm jack.|What AUX jack size should I use?|AUX cable eka 3.5mm da?
+radio|FM radio needs a connected cable as an antenna.|Will radio work without the cable?|Cable eka nathuwa radio ahanna puluwanda?
+range|Bluetooth range is up to 10 metres in open space.|What is the range outdoors?|Eliye bluetooth range eka kiyada?
+runtime|Runtime is up to 6 hours at half volume.|What runtime can I expect at half volume?|Half volume dammama runtime eka kiyada?
+[Frame Clear]
+compatibility|Compatibility is limited to the Pixel 8 model.|Does compatibility extend to Pixel 8 Pro?|Pixel 8 Pro ekath compatibility list eke thiyenawada?
+edges|Raised edges protect the screen when face down.|Are the edges raised around the front?|Screen eka wata edges usata thiyenawada?
+magnets|No magnets are fitted inside the case.|Are there magnets built into the case?|Case eke magnets thiyenawada?
+finish|The finish is frosted rather than glossy.|Does the finish look shiny?|Finish eka glossy da?
+cutout|A single cutout surrounds the rear cameras.|Does each camera have its own cutout?|Camera cutout eka thani ekakda?
+[Urban Pack]
+laptop sleeve|Padded laptop sleeve fits up to 15.6 inches.|Can the laptop sleeve hold a 16 inch notebook?|Laptop sleeve ekata inch 16 ekak daanna puluwanda?
+compartments|There are three zipped compartments.|How many compartments can I zip shut?|Zip compartments kiyak thiyenawada?
+rain cover|Detachable rain cover is included.|Does the price include a rain cover?|Rain cover ekath ekka enawada?
+dimensions|External dimensions are 45 by 30 by 18 cm.|What are its outside dimensions?|Bag eke dimensions tika kiyannako?
+padding|Mesh padding covers both shoulder straps.|Is there padding on the shoulder straps?|Straps deke padding thiyenawada?
+[Coast Polo]
+fabric|Fabric is a blend of 60% cotton and 40% polyester.|Is this pure cotton fabric or a blend?|Fabric eka pure cotton da?
+collar|Ribbed collar has two buttons.|How many buttons are on the collar?|Collar eke buttons kiyak thiyenawada?
+chest|Large chest measurement is 42 inches.|What is the chest measurement for large?|Large chest eka inches kiyada?
+wash|Cold wash only, do not tumble dry.|Can I use a hot wash?|Hot wash ekata danna puluwanda?
+shrinkage|Allow for up to 3% shrinkage after washing.|How much shrinkage is expected?|Wash kalama shrinkage eka kochchara da?
+[City Runner]
+sole|The sole is made from natural rubber.|Is the sole foam or rubber?|Sole eka rubber da?
+insole|The insole can be removed.|Can I replace the insole?|Insole eka galawanna puluwanda?
+fit|The fit is narrow at the toes.|Is the fit good for wide feet?|Fit eka wide feet walata hari da?
+laces|A spare pair of laces is supplied.|Do extra laces come with it?|Spare laces hambenawada?
+size chart|Size chart shows EU 42 for a 26.5 cm foot.|Which EU number on the size chart fits 26.5 cm?|26.5cm walata size chart eke mona number ekada?
+[Desk Glow]
+dimmer|Touch dimmer has five steps.|How many levels does the dimmer have?|Dimmer eke steps kiyada?
+timer|Timer turns the lamp off after 30 minutes.|When does the timer switch it off?|Timer eka minutes kiyada?
+colour temperature|Colour temperature adjusts from 3000 K to 6000 K.|What colour temperature can I select?|Colour temperature range eka mokakda?
+power source|Power source is a 5 V USB adapter.|Which power source does the lamp need?|Power source ekata USB adapter ekak hari da?
+neck|Flexible neck bends through 180 degrees.|How far can I bend the neck?|Neck eka bend karanna puluwanda?
+[Fresh Flask]
+insulation|Insulation keeps drinks cold for up to 12 hours.|How long does insulation keep water cold?|Insulation eken paya kiyak cool thiyagannawada?
+lid|The lid must be hand washed.|Can the lid go into a dishwasher?|Lid eka dishwasher ekata danna puluwanda?
+straw|Reusable straw included.|Do I need to buy a straw separately?|Straw ekath ekka denawada?
+volume|Usable volume is 750 mL.|What is the usable volume in millilitres?|Volume eka ml kiyada?
+steel|Inner wall uses grade 304 stainless steel.|What grade of steel touches the drink?|Steel grade eka 304 da?
+[Cook Pot]
+induction|Induction cooking is supported.|Can I use an induction cooker?|Induction cooker ekata hari da?
+coating|Ceramic coating needs non-metal utensils.|Can I use a metal spoon on the coating?|Coating ekata metal spoon eka hondada?
+diameter|Base diameter measures 24 cm.|What diameter is the bottom?|Base diameter eka cm kiyada?
+handle|The handle is detachable.|Is the handle fixed permanently?|Handle eka galawanna puluwanda?
+oven|Oven use is allowed up to 180 C without the lid.|Can I put the lid in the oven too?|Lid eka ekka oven ekata danna puluwanda?
+[Daily Box]
+freezer|Freezer safe down to minus 18 C.|Is this safe in the freezer?|Freezer eke thiyanna puluwanda?
+seal|Silicone seal is removable for cleaning.|Can I remove the seal to clean it?|Seal eka galawala hodanna puluwanda?
+divider|The divider is fixed in place.|Can I adjust the divider?|Divider eka move karanna puluwanda?
+microwave|Microwave only with the lid removed.|Should I remove the lid before using the microwave?|Microwave karaddi lid eka galawanna oneda?
+stacking|Stacking works with other boxes of the same size.|Does stacking work with a smaller box?|Stacking karanna same size oneda?
+[Fold Stand]
+angle|Angle adjusts between 15 and 60 degrees.|How far can I change the angle?|Angle eka degrees kiyak adjust karanna puluwanda?
+load|Maximum load is 5 kg.|What load can the stand take?|Load eka kg kiyak daranna puluwanda?
+height|Height extends up to 28 cm.|What is the maximum height?|Height eka kochchara ussanna puluwanda?
+base|The base uses anti-slip pads.|Will the base slide on a desk?|Base eke anti slip pads thiyenawada?
+folded|When folded it measures 25 by 5 cm.|How large is it when folded?|Folded size eka kochchara da?
+[Room Breeze]
+speed|Three fan speed settings are available.|How many speed settings does it have?|Speed levels kiyak thiyenawada?
+oscillation|Oscillation covers 90 degrees.|Does oscillation cover the whole room?|Oscillation angle eka kiyada?
+noise level|The stated noise level is 32 dB on low.|What is the noise level on the lowest setting?|Low dammama noise level eka kiyada?
+grille|Front grille detaches for cleaning.|Can I take the grille off to clean the blades?|Grille eka galawanna puluwanda?
+remote|Remote control uses two AAA cells.|What cells fit the remote?|Remote ekata AAA keeyak oneda?
+[Print Buddy]
+paper|Uses 57 mm thermal paper.|Which paper width do I need?|Paper roll eka mm kiyada?
+ink|Thermal printing needs no ink.|Do I need ink cartridges?|Ink cartridge danna oneda?
+labels|Self-adhesive labels up to 50 mm wide are supported.|What is the maximum width for labels?|Labels width eka kiyada?
+app|The companion app requires Android 10 or newer.|Which Android version does the app require?|App eka Android 9 walata weda da?
+connection|Connection is via Bluetooth only.|Can I use a USB connection?|Connection eka Bluetooth witharada?
+[Travel Kit]
+contents|Kit contents include three bottles and one funnel.|What are the exact contents of the kit?|Kit eke contents monawada?
+refill|Wide openings allow easy refill.|Can I refill each bottle myself?|Refill karanna puluwanda?
+pouch|Clear zip pouch supplied.|Is there a pouch to carry them in?|Carry karanna pouch ekak enawada?
+labels|Waterproof labels included for all bottles.|Are the labels resistant to water?|Labels waterproof da?
+bottle size|Each bottle size is 90 mL.|What is the individual bottle size?|Thani bottle size eka ml kiyada?
+[Pet Mat]
+cover|The cover unzips for washing.|Does the cover come off for cleaning?|Cover eka unzip karanna puluwanda?
+filling|Filling is recycled polyester fibre.|What is used for the filling?|Filling eka mokakda?
+bottom|Non-slip bottom has rubber dots.|Does the bottom have a grip surface?|Bottom eke rubber dots thiyenawada?
+thickness|The mat thickness is 4 cm.|How thick is the mat at full thickness?|Thickness eka cm kiyada?
+drying|Air drying only, keep away from direct heat.|Is tumble drying allowed?|Drying machine ekata danna puluwanda?

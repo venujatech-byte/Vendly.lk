@@ -1189,8 +1189,8 @@ def store_location_message(location, business_name):
 
 
 SUPERLATIVE_PHRASES = (
-    "best", "which one", "recommend", "suggest", "top ", "good one",
-    "cheapest", "most popular", "worth", "should i",
+    "best", "which one", "recommend", "suggest", "top", "good one",
+    "cheapest", "most popular", "worth", "which should i choose",
     # Common Latin-script Sinhala spellings used for recommendations.
     "hodama", "hoodama", "hondama", "better than", "wada honda", "wada hoda", "vasima", "wasima", "waasima", "හොඳම", "වරේම", "சிறந்த", "எது",
 )
@@ -1229,7 +1229,8 @@ def wants_a_comparison(message):
 
 def wants_a_recommendation(message):
     """"Which is the best one?" wants an answer, not the whole shelf."""
-    return any(phrase in str(message).casefold() for phrase in SUPERLATIVE_PHRASES)
+    text = str(message).casefold()
+    return any(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text) for phrase in SUPERLATIVE_PHRASES)
 
 
 MORE_PRODUCTS_PHRASES = (
@@ -1755,6 +1756,8 @@ FEATURE_SYNONYMS = {
     "call": ("call", "calls", "calling"),
     "calls": ("call", "calls", "calling"),
     "gaming": ("gaming", "game", "low latency"),
+    "light": ("light", "backlight", "lighting"),
+    "backlight": ("backlight", "backlit", "lighting"),
     "fabric": ("fabric", "cotton", "polyester", "linen", "silk", "nylon", "wool", "viscose"),
     "material": ("material", "ceramic", "stoneware", "steel", "glass", "plastic", "silicone", "leather",
                  "aluminium", "aluminum", "polyester", "cotton", "wood"),
@@ -3378,7 +3381,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         shopping_words = set(word_characters(message).casefold().split())
         if shopping_words & {
             "thiyenawada", "tiyenawada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
-            "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna",
+            "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
+            "mokakda", "kiyak", "oneda", "enawada", "hambenawada", "karanawada", "kochchara",
         } or len(shopping_words & {
             "meka", "meke", "mata", "eka", "kohomada", "kiyada", "aduma", "thiyena", "monada",
             "ewanavada", "evanavada", "neme", "visthara",
@@ -3912,7 +3916,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         or is_delivery_fee_question(message)
         or is_delivery_time_question(message)
         or intent_is("delivery_quote")
-    ):
+    ) and not (re.search(r"\bpower delivery\b", lowered_message)
+               and not re.search(r"\b(?:shipping|courier|delivery fee)\b", lowered_message)):
         draft_address = customer_draft.get("address") or {}
         district = named_district or draft_address.get("district", "")
 
@@ -4664,7 +4669,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             next_state=current_state,
         )
 
-    if is_location_question(message) or intent_is("location_question"):
+    # "Receiver eka koheda?" can ask where a part sits inside a named model.
+    if (is_location_question(message) or intent_is("location_question")) and not (
+        exact_product_mentions(message, products)
+        and not re.search(r"\b(?:shop|store|showroom|pickup|pick up|address)\b|කඩේ|සාප්පුව|கடை", lowered_message)
+    ):
         return respond(
             store_location_message(
                 catalog["business"].get("storeLocation"),
@@ -6360,7 +6369,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 runtime = product_description_lines(selected_product, BATTERY_RUNTIME)
                 runtime = [line for line in runtime if re.search(r"\d+(?:\.\d+)?\s*(?:h(?:rs?)?\b|hours?\b)", line, re.I)]
                 capacity = product_description_lines(selected_product, BATTERY_CAPACITY)
-                facts = list(dict.fromkeys([*runtime, *capacity]))
+                battery_details = product_description_lines(selected_product, re.compile(r"\bbatter(?:y|ies)\b", re.I))
+                facts = list(dict.fromkeys([*runtime, *capacity, *battery_details]))
                 asks_runtime = bool(re.search(r"\b(?:life|runtime|playback|playtime|hours?|lasts?|how long)\b", lowered_message))
                 answer_is_uncertain = bool(generated_answer) or not (runtime if asks_runtime else facts)
             else:

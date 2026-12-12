@@ -32,7 +32,7 @@ The storefront flags the unanswered question for the shop. Messenger and WhatsAp
 
 ## Verification and remaining limits
 
-**1,329 backend tests passed** in 81.77 seconds. The final live check used the configured AI providers with synthetic data and exercised intent classification and focused answer generation separately from webhook delivery.
+**The first 1,329 backend tests passed** in 81.77 seconds. The final live check used the configured AI providers with synthetic data and exercised intent classification and focused answer generation separately from webhook delivery.
 
 | Synthetic question | Final live result |
 | --- | --- |
@@ -73,4 +73,22 @@ The ten example requests were also exercised through the chat router with the co
 
 A recommendation uses a named candidate, a reason and supporting text from that candidate. If the model supplies no usable choice, the fallback can pick by listed playback time for earbuds or capacity for power banks. Charging speed requests use wattage. A named priority can change the answer. Missing data, different test conditions and subjective preferences limit such comparisons. The fallback asks for priorities when it cannot establish a winner. A quoted passage and matching numbers still cannot guarantee that every conclusion is correct.
 
-The final backend suite passed all 1,507 tests, including the 178 shopping cases.
+The shopping audit suite passed all 1,507 tests, including the 178 shopping cases.
+
+## Website, WhatsApp and Messenger checks
+
+All three channels use the store catalogue and the same shopping context, budget follow-ups, recommendation and product-answer functions. WhatsApp shopping AI now defaults to enabled. Existing servers with an explicit `WHATSAPP_SHOPPING_AI_ENABLED=false` still opt out. The website can notify the seller directly. The messaging channels ask before forwarding a question. Their message formats, menu sizes and private payment links remain specific to each channel.
+
+Messenger tests cover product galleries, quick replies, signed incoming photo messages from approved Meta hosts and comparison images. Tests simulate rejected uploads for WhatsApp and Messenger after a cash-on-delivery, deposit or full-transfer checkout. The retry sends an itemized PNG without repeating checkout. Receipt records exclude bank and customer contact details. The image confirms the order and does not assert that a transfer cleared. Meta delivery tests used mocked network calls. No live customer messages were sent.
+
+## Extended multilingual checks
+
+The [additional question bank](CHATBOT_LISTING_QUESTIONS.md) covers 520 messages across 26 synthetic products. The cases group 130 facts into four language styles. They check the selected model, the relevant seller text in the reply, the language setting, the browsing state and an unchanged cart. All three channel types exercise the same cases with the provider unavailable, for 1,560 routing checks. The fallback may quote English seller text within a localized response.
+
+The first website run failed 82 cases. Substring matching treated “laptop” as “top”, questions about USB Power Delivery triggered shipping quotes, and questions about the location of a mouse receiver returned the shop address. Other cases missed battery details and Romanized Sinhala language cues. The fixes also let the answer model use translated search terms from this turn as hints. The validator rejects hints presented as listing evidence.
+
+A separate live experiment shuffled five listing sentences and twenty questions per product. The provider was asked to associate each question with one sentence. Of the first 480 usable classifications, 479 selected the intended sentence. Two batches were unavailable. A retry with clarified instructions matched the remaining 40 questions and corrected the backlight question. These numbers measure evidence selection. They do not measure the correctness of 520 independently generated natural-language replies.
+
+A live follow-up on the backlight question initially inferred that changing the colour was impossible from a listing that only stated white lighting with three brightness levels. Two regression cases reject the observed English and Romanized Sinhala denials even when the model marks its answer complete. A final live run in both languages stated that the backlight is white and colour adjustment is unspecified. The code also retrieves “backlight” when a customer types “light”.
+
+Final verification after the channel and interpretation changes passed all 3,436 backend tests in 88.67 seconds.
