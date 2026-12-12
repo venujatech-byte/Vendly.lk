@@ -158,6 +158,14 @@ CONVERSATION_TEXT = {
                      "{product} உங்கள் கூடையிலிருந்து நீக்கப்பட்டது."),
     "cart-empty": ("Your cart is empty. What else would you like?", "Cart එක දැන් හිස්. වෙන මොනවද ඕන?",
                    "இப்போது உங்கள் கூடை காலியாக உள்ளது. வேறு என்ன வேண்டும்?"),
+    "awaiting-confirmation": (
+        "Reply 'confirm order' to place your order or 'change order' to edit it.",
+        "ඇණවුම තහවුරු කරන්න 'confirm order' හෝ වෙනස් කරන්න 'change order' එවන්න.",
+        "உறுதி செய்ய 'confirm order' அல்லது மாற்ற 'change order' அனுப்புங்கள்.",
+    ),
+    "warranty-months": ("{product} has a {months}-month warranty.",
+                        "{product} එකට මාස {months}ක warranty එකක් තියෙනවා.",
+                        "{product}க்கு {months} மாத உத்தரவாதம் உள்ளது."),
     "collecting-name": ("What’s your full name?", "ඔයාගේ සම්පූර්ණ නම මොකක්ද?", "உங்கள் முழுப் பெயர் என்ன?"),
     "collecting-phone": ("What’s your mobile number?", "ඔයාගේ mobile number එක මොකක්ද?",
                          "உங்கள் மொபைல் எண் என்ன?"),
@@ -176,6 +184,16 @@ CONVERSATION_TEXT = {
 
 
 ROMANIZED_SHOP_TEXT = {
+    "warranty-months": "{product} ekata months {months} warranty ekak thiyenawa.",
+    "collecting-name": "Oyage full name eka ewannako.",
+    "collecting-phone": "Mobile number eka ewannako.",
+    "collecting-secondary-phone": "Thawa number ekak thiyenawanam ewanna. Nathnam 'skip' kiyanna.",
+    "collecting-address": "Delivery address eka ewannako.",
+    "collecting-district": "Delivery karanna one mona district ekatada?",
+    "collecting-nearest-city": "Langama town eka mokakda?",
+    "collecting-delivery-note": "Delivery note ekak thiyenawanam ewanna. Nathnam 'skip' kiyanna.",
+    "choosing-payment": "Payment eka karanne kohomada?",
+    "awaiting-confirmation": "Order eka danna 'confirm order' kiyanna. Wenas karanna 'change order' kiyanna.",
     "feature-unavailable": "Danata api laga oya hoyana widihata {feature}model ekak na. Awoth man oyata danwannam.",
     "sim-watch-unavailable": "Danata api laga SIM danna puluwan smartwatch ekak na. Awoth man oyata danwannam.",
     "feature-matches": "Me models wala {feature} thiyenawa.",

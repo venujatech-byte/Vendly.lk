@@ -3834,6 +3834,36 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             ),
         )
 
+    # A checkout interruption can contain contact details. Resolve locally and keep the draft.
+    if cart_summary and current_state in WHATSAPP_CART_EDIT_STATES | {"awaiting-confirmation"} and not whatsapp_button:
+        topic = match_store_policy_question(lowered_message)
+        if not topic and is_delivery_time_question(message):
+            topic = "deliveryTime"
+        warranty = re.search(r"\bwarranty\b|වගකීම|உத்தரவாத", lowered_message)
+        if topic or warranty:
+            checkout_language = shopping_reply_language(language, message)
+            if re.search(r"\b(?:kochchara|kiyada|karanne|ekata|thiyenawada)\b", lowered_message):
+                checkout_language = "si-Latn"
+                language = "si"
+            detail = policy_answers.get(topic)
+            if warranty and not topic:
+                lines = []
+                for line in cart_summary:
+                    item = products_by_ids(products, [line["productId"]])[0]
+                    months = item.get("warrantyPeriodMonths")
+                    if months:
+                        lines.append(conversation_text("warranty-months", checkout_language,
+                                                       product=item["name"], months=months))
+                    else:
+                        evidence = product_description_lines(item, re.compile(r"\bwarranty\b", re.I))
+                        lines.append(f"{item['name']} · {evidence[0] if evidence else conversation_text('unknown', checkout_language)}")
+                detail = "\n".join(lines)
+            if current_state == "awaiting-confirmation":
+                customer_draft["explicitConfirmationRequired"] = True
+            detail = detail or conversation_text("unknown", checkout_language)
+            resume = conversation_text(current_state, checkout_language)
+            return respond(f"{detail}\n\n{resume}", "conversation", is_translated=True)
+
     if current_state == "clarifying-scope":
         pending = session.get("pendingBudgetQuestion", "")
         wants_everything = any(
@@ -5269,11 +5299,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     # Contact collection is deterministic so invalid details never reach orders.
     if current_state == "awaiting-confirmation":
-        confirms_order = (
-            lowered_message in CONFIRMATION_PHRASES
-            or "confirm order" in lowered_message
-            or intent_is("confirm_order")
-        )
+        confirmation = lowered_message.rstrip(" .!")
+        confirms_order = confirmation in CONFIRMATION_PHRASES or confirmation in {"yes, confirm now", "yes, confirm order"}
+        if customer_draft.get("explicitConfirmationRequired"):
+            confirms_order = confirmation in {"confirm order", "submit order", "තහවුරු කරන්න", "உறுதிப்படுத்து"}
         # Whole words only. As a substring, "no" matches "now", so "yes,
         # confirm now" used to be read as a rejection and wiped the draft.
         changes_order = bool(

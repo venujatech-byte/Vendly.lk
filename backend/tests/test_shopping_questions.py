@@ -444,3 +444,18 @@ def test_concept_retrieval_at_catalogue_tail(size):
     products.append({"id": "winner", "name": "Travel", "description": "Active noise cancellation."})
     rows = ai_service._catalogue_rows("Bus eke eliye sadde ahenne nathi earbuds", products)
     assert rows[0]["productId"] == "winner"
+
+
+def test_checkout_questions_keep_private_draft_and_require_explicit_confirmation(chat, shop, monkeypatch):
+    shop[0]["warrantyPeriodMonths"] = 6
+    cart = [{"variantId": "Echo Lite-v", "quantity": 1}]
+    chat.session.update(cart=cart, state="collecting-address", customerDraft={"name": "Test customer"})
+    monkeypatch.setattr(service, "create_public_chat_order", lambda *a, **k: pytest.fail("unconfirmed order"))
+    reply = chat.say("Warranty eka kochchara da?")
+    assert "months 6" in reply["message"] and "address" in reply["message"]
+    assert chat.state == "collecting-address" and chat.session["customerDraft"] == {"name": "Test customer"}
+    chat.session["state"] = "awaiting-confirmation"
+    chat.say("What is your return policy?", intent="confirm_order")
+    for text in ["yes", "don't confirm order", "can I confirm order?"]:
+        chat.say(text, intent="confirm_order")
+        assert chat.state == "awaiting-confirmation" and chat.cart == cart
