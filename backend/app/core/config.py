@@ -37,6 +37,8 @@ class Settings:
     ai_api_base_url: str | None
     # A cheaper model for the mechanical calls that run on every message.
     ai_fast_model: str | None
+    shopping_vision_model: str | None
+    shopping_voice_enabled: bool
     # A second provider, tried only when the first is rate limited. Left unset
     # the chatbot behaves exactly as before.
     ai_fallback_provider: str
@@ -99,6 +101,8 @@ class Settings:
             ai_api_key=os.getenv("AI_API_KEY") or None,
             ai_model=os.getenv("AI_MODEL") or None,
             ai_api_base_url=os.getenv("AI_API_BASE_URL") or None,
+            shopping_vision_model=os.getenv("SHOPPING_VISION_MODEL") or None,
+            shopping_voice_enabled=parse_boolean(os.getenv("SHOPPING_VOICE_ENABLED")),
             ai_fast_model=os.getenv("AI_FAST_MODEL") or None,
             ai_fallback_provider=os.getenv(
                 "AI_FALLBACK_PROVIDER",

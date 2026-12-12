@@ -50,7 +50,7 @@ def pilot(monkeypatch):
 
 def webhook(client, *, message_id=MESSAGE, phone_id=SETTINGS["PHONE_NUMBER_ID"], sender="94710000000",
             text="Hi", signature=None, timestamp=None, path=WEBHOOK, app_secret=SETTINGS["APP_SECRET"],
-            interactive=None, image=None):
+            interactive=None, image=None, audio=None):
     # Match the signed raw payload Meta posts to the webhook.
     message = {"from": sender, "id": message_id, "type": "text", "text": {"body": text},
                "timestamp": timestamp or str(int(datetime.now(timezone.utc).timestamp()))}
@@ -58,6 +58,8 @@ def webhook(client, *, message_id=MESSAGE, phone_id=SETTINGS["PHONE_NUMBER_ID"],
         message.update(type="interactive", interactive=interactive)
     if image:
         message.update(type="image", image=image)
+    if audio:
+        message.update(type="audio", audio=audio)
     data = json.dumps({"object": "whatsapp_business_account", "entry": [{"changes": [
         {"field": "messages", "value": {"metadata": {"phone_number_id": phone_id}, "messages": [message]}},
     ]}]}).encode()
@@ -1114,3 +1116,26 @@ def test_messenger_incoming_photo_only_downloads_from_meta(pilot, monkeypatch):
     stream.assert_called_once_with("GET", "https://scontent.xx.fbcdn.net/image", headers=None, timeout=8, follow_redirects=False)
     photo.assert_called_once()
     assert photo.call_args.args[-1] == {"image": "data:image/png;base64,dGVzdA==", "caption": "Photo"}
+
+
+@pytest.mark.parametrize("channel", ["whatsapp", "messenger"])
+def test_voice_notes_preview_before_any_action(pilot, monkeypatch, channel):
+    application, store, sent = pilot
+    application.config["SHOPPING_VOICE_ENABLED"] = True
+    client = application.test_client()
+    router = Mock()
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", router)
+    monkeypatch.setattr(whatsapp_service, "_download_image", lambda *a, **kw: ("audio/ogg", b"OggS"))
+    monkeypatch.setattr(whatsapp_service, "_read_photo", lambda *a, **kw: ("audio/mp4", b"data"))
+    transcribe = Mock(return_value={"text": "confirm order"})
+    monkeypatch.setattr(whatsapp_service, "transcribe_business_assistant_audio", transcribe)
+    if channel == "messenger":
+        result = messenger_event(client, monkeypatch, "voice", {
+            "attachments": [{"type": "audio", "payload": {"url": "https://scontent.xx.fbcdn.net/a"}}],
+        })
+    else:
+        result = webhook(client, audio={"id": "123"})
+    assert result.status_code == 200
+    transcribe.assert_called_once()
+    assert "Send message" in str(sent.call_args.kwargs["json"])
+    router.assert_not_called()

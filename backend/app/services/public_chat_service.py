@@ -39,6 +39,7 @@ from app.services.ai_service import (
     generate_catalogue_answer,
     generate_comparison_answer,
     generate_product_answer,
+    read_product_label,
     generate_storefront_intent,
     generate_general_answer,
     shopping_reply_language,
@@ -3593,6 +3594,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                if is_comparison else {}),
         }
 
+    if session.get("photoSearchUntil"):
+        session_snapshot.reference.update({"photoSearchUntil": None})
+    if current_state == "browsing" and lowered_message == "photo search" and has_request_context():
+        if current_app.config.get("SHOPPING_VISION_MODEL") and current_app.config.get("AI_API_KEY"):
+            session_snapshot.reference.update({"photoSearchUntil": datetime.now(timezone.utc) + timedelta(minutes=2)})
+            return respond("Send only a product photo within two minutes for AI matching. "
+                           "Keep receipts and personal details out of the photo. Type anything to cancel.", "conversation")
+        return respond("Please type the brand or model to search this shop.", "conversation")
+
     if lowered_message == "stop alerts":
         session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": None})
         return respond(conversation_text("stock-stop", language), "conversation", is_translated=True)
@@ -6816,6 +6826,28 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
 
     if "payment" in payload:
         return submit_chat_payment(database, session_snapshot.reference, session, data_url, payload["payment"])
+
+    # Payment, seller handoff and review attachments never go to the vision provider.
+    until = session.get("photoSearchUntil")
+    if (until and until > datetime.now(timezone.utc) and session.get("state") == "browsing"
+            and not session.get("aiPaused") and not session.get("paymentReceiptDraft")
+            and not payload.get("caption")):
+        from app.services.media_service import shopping_photo
+        session_snapshot.reference.update({"photoSearchUntil": None})
+        label = read_product_label(shopping_photo(data_url))
+        scope = session_catalog(database, session)["products"]
+        matches = (exact_product_mentions(label, scope) or products_named_in(label, scope)) if label else []
+        cards = matches[:5]
+        prompt = "Are any of these the model you meant?" if cards else "Please type the brand and model to narrow it down."
+        language = session.get("language", "en")
+        text = translate_chat_message(prompt, language)
+        if cards:
+            text += "\n" + "\n".join(f"{i}. {item['name']} – {money_text(item['sellingPriceMinor'])}"
+                                      for i, item in enumerate(cards, 1))
+        save_chat_message(session_snapshot.reference, "assistant", text, {"products": cards},
+                          session_updates={"lastShownProductIds": [item["id"] for item in cards]})
+        return {"message": text, "products": cards, "state": "browsing", "action": "show-category",
+                "language": language, "photoSearch": True}
 
     try:
         caption = optional_text(payload.get("caption"), 300)

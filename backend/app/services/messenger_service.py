@@ -45,7 +45,12 @@ def handle_messenger_event(database, settings, business_id, event):
     elif isinstance(message.get("attachments"), list) and message["attachments"]:
         photos = [item.get("payload") for item in message["attachments"]
                   if isinstance(item, dict) and item.get("type") == "image" and isinstance(item.get("payload"), dict)]
-        if photos:
+        audio = next((item["payload"] for item in message["attachments"]
+                      if isinstance(item, dict) and item.get("type") == "audio"
+                      and isinstance(item.get("payload"), dict)), None)
+        if audio:
+            inbound.update(type="audio", audio={"url": audio.get("url")})
+        elif photos:
             inbound.update(type="image", image={"url": photos[0].get("url"), "caption": message.get("text", "")})
         elif isinstance(message.get("text"), str):
             inbound.update(type="text", text={"body": message["text"]})

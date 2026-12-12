@@ -93,7 +93,7 @@ def public_chat_image(session_id):
         request.headers.get("X-Chat-Session-Token", ""),
         get_json_object(),
     )
-    return jsonify(response), 201
+    return jsonify(customer_catalogue(response)), 201
 
 
 @public_blueprint.get("/chat/sessions/<session_id>/messages")

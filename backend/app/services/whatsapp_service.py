@@ -15,6 +15,7 @@ from app.core.errors import ApiError
 from app.services.ai_service import shopping_reply_language
 from app.services.chat_event_service import notify_seller_attention
 from app.services.media_service import MAX_IMAGE_BYTES
+from app.services.speech_service import ALLOWED_AUDIO_TYPES, transcribe_business_assistant_audio
 from app.services.order_service import can_report_chat_transfer
 from app.services.public_catalog_service import resolve_short_link
 from app.services.public_chat_service import (
@@ -23,7 +24,7 @@ from app.services.public_chat_service import (
 )
 from app.services.whatsapp_connection_service import seller_whatsapp_config
 from app.services.whatsapp_messages import (
-    GREETINGS, LANGUAGES, conversation_text, format_reply, language_prompt,
+    GREETINGS, LANGUAGES, _buttons, conversation_text, format_reply, language_prompt,
     order_receipts, render_comparison_image, render_order_receipt, selected_action,
 )
 
@@ -176,7 +177,7 @@ def _conversation(database, settings, sender_ref, business_id, sender_number, re
     if session["business"]["id"] != business_id:
         raise ApiError("whatsapp_store_unavailable", "The configured store changed. Please retry.", 503)
     sender_ref.set({"seed": seed, "sessionId": session["sessionId"]}, merge=True)
-    return session["sessionId"], token, {"newWhatsAppChat": True}
+    return session["sessionId"], token, {"newWhatsAppChat": True, "state": "browsing"}
 
 
 def _reply(database, settings, sender_ref, business_id, message):
@@ -205,9 +206,32 @@ def _reply(database, settings, sender_ref, business_id, message):
         if not action:
             return {"fallback": "That choice has expired. Use your latest options or type what you would like.",
                     "preserveMenu": True}
-        raw_body = action["text"]
+        if action.get("voicePreview"):
+            if session.get("state") != "browsing":
+                return "Please type your question after checkout."
+            raw_body = action["text"]
+            action = {}
+        else:
+            raw_body = action["text"]
     elif kind == "text":
         raw_body = (message.get("text") or {}).get("body")
+    elif kind == "audio":
+        if not current_app.config.get("SHOPPING_VOICE_ENABLED") or session.get("state") != "browsing":
+            return "Please type your product question."
+        media = message.get("audio") or {}
+        try:
+            mime, data = (_read_photo(media.get("url"), messenger=True, audio=True)
+                          if channel == "messenger" else _download_image(settings, media.get("id"), audio=True))
+            transcript = transcribe_business_assistant_audio(
+                data, filename="question." + mime.split("/")[-1], content_type=mime,
+            )["text"].strip()
+        except (ApiError, ValueError, TypeError, httpx.HTTPError):
+            return "I couldn’t transcribe that voice note. Please type your product question."
+        if not transcript or len(transcript) > 500:
+            return "Please send a shorter product question."
+        return _buttons(f"I heard “{transcript}”. Send this message?", [
+            ("Send message", {"text": transcript, "voicePreview": True}),
+        ], fallback="Please type your product question.")
     elif kind == "image":
         if session.get("state") == "completed" and session.get("orderId"):
             _, order, _ = _payment_order(database, database.collection("publicChatSessions").document(session_id),
@@ -222,10 +246,13 @@ def _reply(database, settings, sender_ref, business_id, message):
                 return f"I couldn’t open that photo. Please upload it in the store chat: {storefront}"
         else:
             image = _download_image(settings, media.get("id"))
-        return attach_public_chat_image(database, session_id, token, {
+        attached = attach_public_chat_image(database, session_id, token, {
             "image": image,
             "caption": str(media.get("caption") or "")[:300],
-        })["message"]
+        })
+        if attached.get("photoSearch"):
+            return format_reply(attached, attached["message"], "photo search", storefront)
+        return attached["message"]
     else:
         return language_prompt() if session.get("newWhatsAppChat") else (
             "Please send a text message or photo. For bank details or receipt uploads, reply 'payment link'."
@@ -326,7 +353,7 @@ def _reply(database, settings, sender_ref, business_id, message):
     return reply
 
 
-def _download_image(settings, media_id):
+def _download_image(settings, media_id, *, audio=False):
     # Bind the lookup to this seller's number and send the bearer token only to Meta.
     if not isinstance(media_id, str) or not re.fullmatch(r"[0-9]{1,30}", media_id):
         raise ApiError("whatsapp_image_invalid", "This WhatsApp image could not be opened.", 422)
@@ -338,12 +365,12 @@ def _download_image(settings, media_id):
         )
         lookup.raise_for_status()
         url = lookup.json()["url"]
-        return _read_photo(url, headers=headers)
+        return _read_photo(url, headers=headers, audio=audio)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
         raise ApiError("whatsapp_image_invalid", "This WhatsApp image could not be opened.", 422) from error
 
 
-def _read_photo(url, *, headers=None, messenger=False):
+def _read_photo(url, *, headers=None, messenger=False, audio=False):
     # Messenger supplies signed CDN links. Never forward a Page token or follow a redirect.
     if not isinstance(url, str) or len(url) > 8192:
         raise ValueError("Invalid media URL")
@@ -356,13 +383,15 @@ def _read_photo(url, *, headers=None, messenger=False):
     with httpx.stream("GET", url, headers=headers, timeout=8, follow_redirects=False) as response:
         response.raise_for_status()
         mime = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-        if mime not in {"image/jpeg", "image/png", "image/webp"}:
+        if mime not in (ALLOWED_AUDIO_TYPES if audio else {"image/jpeg", "image/png", "image/webp"}):
             raise ValueError("Unsupported media type")
         data = bytearray()
         for chunk in response.iter_bytes(chunk_size=65536):
             data.extend(chunk)
             if len(data) > MAX_IMAGE_BYTES:
                 raise ValueError("Image too large")
+    if audio:
+        return mime, bytes(data)
     return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 

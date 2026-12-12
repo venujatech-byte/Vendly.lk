@@ -482,3 +482,22 @@ def test_explicit_one_shot_stock_watch_and_unsubscribe(chat, shop, monkeypatch):
     monkeypatch.setattr(service, "claim_availability_alert", claim)
     assert "Now available: Orbit Ultra" in chat.say("thanks")["message"]
     assert "Now available" not in chat.say("thanks")["message"]
+
+
+def test_photo_search_only_returns_public_matches_after_explicit_request(chat, shop, monkeypatch):
+    from flask import Flask
+    from PIL import Image
+    import base64
+    import io
+
+    app = Flask(__name__)
+    app.config.update(SHOPPING_VISION_MODEL="test", AI_API_KEY="test")
+    monkeypatch.setattr(service, "read_product_label", lambda image: "Echo Pro")
+    image = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(image, format="PNG")
+    payload = {"image": "data:image/png;base64," + base64.b64encode(image.getvalue()).decode()}
+    with app.test_request_context():
+        assert "photo" in chat.say("photo search")["message"]
+        reply = service.attach_public_chat_image(None, "session-1", "token", payload)
+    assert [p["id"] for p in reply["products"]] == ["Echo Pro"]
+    assert not chat.cart and not chat.session["photoSearchUntil"]

@@ -1023,10 +1023,10 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
           role: "customer", text: response.caption || "",
           imageUrl: response.imageUrl, privateAttachment: response.privateAttachment,
         };
-        const assistantMsg = { role: "assistant", text: response.message };
+        const assistantMsg = { role: "assistant", text: response.message, products: response.products };
 
         let updated = [...list];
-        if (!updated.some((m) => m.role === "customer" && sameChatImage(m, customerImg))) {
+        if (!response.photoSearch && !updated.some((m) => m.role === "customer" && sameChatImage(m, customerImg))) {
           updated.push(customerImg);
         }
         if (response.message && !updated.some((m) => m.role === "assistant" && m.text === response.message)) {
@@ -1265,7 +1265,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
       setVoiceTranscript(transcript.trim());
       if (finalTranscript.trim()) {
         setMessageText(finalTranscript.trim());
-        requestChatMessage(finalTranscript.trim());
+        // A transcript is a draft. The shopper reviews it before sending.
       }
     };
 

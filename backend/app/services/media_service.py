@@ -222,6 +222,27 @@ def _chat_cloudinary_config():
     }
 
 
+def shopping_photo(data_url):
+    """Decode and re-encode a bounded thumbnail without EXIF or private upload metadata."""
+    from io import BytesIO
+    from PIL import Image
+
+    try:
+        match = REVIEW_DATA_URL.fullmatch(data_url) if len(data_url) <= MAX_IMAGE_BYTES * 2 else None
+        raw = base64.b64decode(match.group(2), validate=True) if match else b""
+        if not raw or len(raw) > MAX_IMAGE_BYTES:
+            raise ValueError
+        with Image.open(BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as image:
+            if image.width * image.height > 16_000_000:
+                raise ValueError
+            image.thumbnail((1024, 1024))
+            out = BytesIO()
+            image.convert("RGB").save(out, "JPEG", quality=85)
+        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+    except (ValueError, OSError, Image.DecompressionBombError) as error:
+        raise ApiError("invalid_product_photo", "Send a smaller JPEG, PNG or WebP product photo.", 422) from error
+
+
 def upload_chat_data_url(data_url, business_id, session_id, *, review_photo):
     # Keep photos intended for review publication in their existing public folder.
     return upload_review_data_url(
