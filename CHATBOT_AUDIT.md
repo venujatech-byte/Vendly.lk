@@ -49,3 +49,28 @@ Run the backend suite from the repository root with `cd backend && .venv/bin/pyt
 - Evidence matching checks text and numbers. It cannot prove that every paraphrase preserves the right unit, negation or condition. Catalogue recommendations and comparison tables have separate generation paths.
 - During an outage, matching depends on wording. A second question separated by a question mark can trigger follow-up. Several requests packed into a single clause can still be missed.
 - Messenger tests use signed synthetic events and mocked outbound calls. Live Page subscription, permissions and delivery remain unverified. Before rollout, follow the [Messenger setup](README.md), send a product question from a test account, confirm a missing detail reaches the inbox once, then pause automation and send a manual reply.
+
+## Follow-up shopping audit
+
+The [question bank](CHATBOT_QUESTIONS.md) contains 163 distinct customer messages. [178 regression cases](backend/tests/test_shopping_questions.py) exercise filters, comparisons, recommendations, evidence validation, missing information and provider outages. They use synthetic listings and simulated provider responses where needed. They do not represent 178 live model calls.
+
+During the initial test run, 43 of 73 cases failed. The matcher counted “SIM not supported” as a positive and mistook the end of “nano” for “no”. A budget could become an ordinary feature word, and a comparison of two named models could include a third model. Those cases now pass. The filter also distinguishes a notification from the ability to place a call or play a video.
+
+The ten example requests were also exercised through the chat router with the configured AI providers, synthetic listings and a simulated database. Providers sometimes returned rate limits. The results below include rule-based fallbacks.
+
+| Customer request | Observed result |
+| --- | --- |
+| Best earbud | Echo Pro, citing ANC, playback and other listing details |
+| Best power bank | Pocket Max, citing its 20,000 mAh capacity |
+| Earbuds with ANC | Echo Pro only, excluding the ENC-only and ANC-negative models |
+| Power banks below Rs 2,000 | Pocket Go at Rs 1,990, excluding Pocket Plus at exactly Rs 2,000 |
+| Smart watches with SIM | Orbit Ultra with a Nano SIM slot |
+| Smart watch eken call ganna puluwanda | Orbit Fit, with the paired phone requirement |
+| Smart watch eken YouTube yanna puluwanda | Orbit Ultra with YouTube video playback |
+| Mevatin hodama eka mokakda | Echo Pro from the displayed pair, preserving the ANC-off playback condition |
+| Better earbud than this | Echo Pro as an alternative to the selected Echo Lite |
+| Compare Echo Pro and Echo Lite | Only those two models, with prices, Bluetooth versions, ANC, ENC and conditional playback times |
+
+A recommendation uses a named candidate, a reason and supporting text from that candidate. If the model supplies no usable choice, the fallback can pick by listed playback time for earbuds or capacity for power banks. Charging speed requests use wattage. A named priority can change the answer. Missing data, different test conditions and subjective preferences limit such comparisons. The fallback asks for priorities when it cannot establish a winner. A quoted passage and matching numbers still cannot guarantee that every conclusion is correct.
+
+The final backend suite passed all 1,507 tests, including the 178 shopping cases.

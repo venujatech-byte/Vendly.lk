@@ -1,0 +1,317 @@
+"""Sri Lankan customer questions through the storefront router, with a synthetic shop."""
+import json
+
+import pytest
+
+from app.services import ai_service, public_chat_service as service
+from test_chat_conversation import chat
+
+
+@pytest.fixture
+def shop(chat, monkeypatch):
+    def item(code, category, price, description, notes=""):
+        return {"id": code, "name": code, "categoryName": category, "description": description,
+                "aiDescription": notes, "sellingPriceMinor": price * 100, "availableStock": 3,
+                "variants": [{"id": code + "-v", "sellingPriceMinor": price * 100, "availableStock": 3}]}
+
+    items = [
+        item("Echo Lite", "Earbuds", 1800, "ENC for calls. No ANC. Playback up to 4 hours. Bluetooth 5.0."),
+        item("Echo Pro", "Earbuds", 4500, "Active noise cancellation (ANC). Playback up to 8 hours with ANC off. "
+             "IPX5 splash resistance. Dual device pairing. Bluetooth 5.3. USB-C charging.",
+             "Low latency gaming mode. AAC codec. Wireless charging is not supported."),
+        item("Echo Mini", "Earbuds", 2400, "Playback up to 6 hours. ANC not supported. Touch controls."),
+        item("Pocket Go", "PowerBanks", 1990, "5000mAh. USB-A output. LED indicators."),
+        item("Pocket Plus", "PowerBanks", 2000, "10000 mAh. 18W fast charging. Dual USB ports."),
+        item("Pocket Max", "PowerBanks", 3900, "20,000 mAh. 22.5W fast charging. USB-C PD. Built-in cable."),
+        item("Orbit Basic", "Smart watch", 2500, "Call notifications only. SIM not supported. YouTube: No."),
+        item("Orbit Fit", "Smart watch", 3400, "Bluetooth calling requires a paired phone. No SIM slot. "
+             "Heart rate sensor. Sleep tracking. YouTube notifications only."),
+        item("Orbit Ultra", "Smart watch", 8500, "Nano SIM slot. AMOLED display. GPS tracking.",
+             "YouTube video playback supported. Wi-Fi. 4G LTE."),
+    ]
+    monkeypatch.setattr(service, "session_catalog", lambda *_: {"business": {"name": "Shop"}, "products": items})
+    return items
+
+
+@pytest.mark.parametrize(("expected", "question"), [
+    (expected.split("/"), question) for expected, questions in {
+        "Echo Pro": [
+            "what are the earbuds with anc", "ANC thiyena earbuds monawada?", "Show ANC earbuds",
+            "Do you have earbuds with active noise cancellation?", "ANC තියෙන earbuds මොනවද?",
+            "ANC earbuds இருக்கா?", "ANC earbuds below Rs 5000", "earbuds with gaming mode",
+            "Any earbuds with AAC?", "Show me earbuds with low latency", "earbuds with dual device pairing",
+            "Bluetooth 5.3 earbuds", "earbuds with IPX5", "Do you have USB-C earbuds?",
+        ],
+        "Echo Lite": ["Which earbuds have ENC?", "ENC thiyena earbuds ewanna", "earbuds below 2000"],
+        "Echo Mini": ["earbuds with touch controls", "Show me touch control earbuds"],
+        "Pocket Go": [
+            "send me powerbanks below Rs 2000", "powerbanks under LKR 2,000", "power banks below Rs. 2000",
+            "Rs 2000 ta adu powerbanks ewanna", "2000ට අඩු powerbanks", "2000க்கு கீழ் powerbanks",
+            "powerbanks under 2k", "power banks below 2,000 please", "powerbanks with LED indicators",
+            "Powerbanks with USB-A output", "5000mah powerbanks",
+        ],
+        "Pocket Go/Pocket Plus": [
+            "powerbanks up to Rs 2000", "power banks within 2000", "Powerbanks max 2,000",
+            "powerbanks budget is 2000", "powerbanks Rs 2000 or less",
+        ],
+        "Pocket Max": [
+            "show me 20000mah power banks", "powerbanks with 20,000 mAh", "22.5W powerbanks",
+            "power banks with built in cable", "USB-C PD powerbanks", "20k mAh powerbanks",
+        ],
+        "Pocket Plus": [
+            "power banks with 10000mah", "18W powerbanks", "powerbanks with dual USB",
+            "fast charging powerbanks below 3000", "powerbanks with 10,000 mAh up to Rs 2000",
+        ],
+        "Orbit Ultra": [
+            "do you have smart watches with sim support", "smart watch eken youtube yanna puluwanda",
+            "smart watches with SIM", "sim danna puluwan smart watch thiyenawada?",
+            "SIM තියෙන smart watch එවන්න", "SIM smart watch இருக்கா?", "Any watches with YouTube?",
+            "smart watches with GPS", "AMOLED smart watches", "smart watches with Wi-Fi",
+            "4G smart watch", "watch with nano SIM", "watches with LTE",
+        ],
+        "Orbit Fit": [
+            "smart watch eken call ganna puluwanda", "smart watches with Bluetooth calling",
+            "Can I make calls on a smart watch?", "calling smart watches", "smart watches with sleep tracking",
+            "smart watch with heart rate sensor", "Bluetooth calling smart watches under Rs 4000",
+        ],
+    }.items() for question in questions
+])
+def test_shopping_filter(chat, shop, expected, question):
+    reply = chat.say(question)
+    assert [p["id"] for p in reply["products"]] == expected, (question, reply["message"])
+    assert chat.cart == [] and chat.state == "browsing"
+
+
+@pytest.mark.parametrize("question", [
+    "Compare Echo Lite and Echo Pro", "Echo Lite vs Echo Pro", "Echo Pro versus Echo Lite",
+    "Difference between Echo Lite and Echo Pro", "Echo Lite Echo Pro වෙනස මොකක්ද?",
+    "Echo Lite Echo Pro ஒப்பிடு", "Echo Lite saha Echo Pro sasandanna",
+])
+def test_compare_only_requested_models(chat, shop, question):
+    reply = chat.say(question)
+    assert {p["id"] for p in reply["products"]} == {"Echo Pro", "Echo Lite"}
+    assert "5.3" in reply["message"] and "5.0" in reply["message"]
+    assert "ANC off" in reply["message"] and not chat.cart
+
+
+@pytest.mark.parametrize(("category", "winner", "question"), [
+    (category, winner, question) for category, winner, examples in [
+        ("Earbuds", "Echo Pro", [
+            "what is the best earbud", "Which earbuds would you recommend for gaming?",
+            "best earbuds with ANC under Rs 5000", "Recommend an earbud with longer playback",
+            "hodama earbuds mokakda?", "Earbuds walin hondama eka mokakda?",
+            "හොඳම earbuds එක මොකක්ද?", "சிறந்த earbuds எது?",
+        ]),
+        ("PowerBanks", "Pocket Max", [
+            "what is the best powerbank", "best power bank for travel", "Recommend powerbanks for a long trip",
+            "Which power bank is best for fast charging?", "Powerbank ekak recommend karanna",
+            "හොඳම power bank එක මොකක්ද?", "சிறந்த powerbank எது?",
+        ]),
+        ("Smart watch", "Orbit Ultra", [
+            "Recommend a watch with SIM support", "Best smart watch for YouTube?",
+            "which smart watch is best for GPS?", "best smart watch under 9000",
+        ]),
+        ("shown", "Echo Pro", [
+            "mevatin hodama eka mokakda", "mewalin hondama eka mokakda?", "Which of these is best?",
+            "මේවලින් හොඳම එක මොකක්ද?", "இவற்றில் சிறந்தது எது?", "Recommend one of the above products",
+        ]),
+        ("upgrade", "Echo Pro", [
+            "can you recommend any earbud better than this", "something better than Echo Lite?",
+            "recommend an upgrade from Echo Lite", "mekata wada honda earbud ekak thiyenawada?",
+        ]),
+    ] for question in examples
+])
+def test_recommendation_uses_scoped_evidence(chat, shop, monkeypatch, category, winner, question):
+    chat.session.update(selectedProductId="Echo Lite", lastShownProductIds=["Echo Lite", "Echo Pro"])
+    monkeypatch.setattr(service, "generate_catalogue_answer", ai_service.generate_catalogue_answer)
+    evidence = {"Echo Pro": "Playback up to 8 hours with ANC off.", "Pocket Max": "20,000 mAh.",
+                "Orbit Ultra": "Nano SIM slot."}[winner]
+    if "gaming" in question:
+        evidence = "Low latency gaming mode."
+    if "fast charging" in question:
+        evidence = "22.5W fast charging."
+    if "YouTube" in question:
+        evidence = "YouTube video playback supported."
+    if "GPS" in question:
+        evidence = "GPS tracking."
+
+    def model(prompt, **kwargs):
+        rows = json.loads(prompt.split("CANDIDATES: ")[1].splitlines()[0])
+        if category == "shown":
+            assert [p["name"] for p in rows] == ["Echo Lite", "Echo Pro"]
+        elif category == "upgrade":
+            assert json.loads(prompt.split("BASELINE: ")[1].splitlines()[0])["name"] == "Echo Lite"
+            assert {p["name"] for p in rows} == {"Echo Mini", "Echo Pro"}
+        else:
+            assert {p["category"] for p in rows} == {category}
+        if "ANC" in question or "SIM" in question:
+            assert [p["name"] for p in rows] == [winner]
+        answer = evidence
+        if "හොඳම" in question:
+            answer = "මගේ තේරීම මේක. " + evidence
+        if "சிறந்த" in question:
+            answer = "என் தேர்வு இதுதான். " + evidence
+        return json.dumps({"answer": answer, "name": winner, "evidence": [evidence], "missing": False})
+
+    monkeypatch.setattr(ai_service, "request_ai_text", model)
+    reply = chat.say(question)
+    assert [p["id"] for p in reply["products"]] == [winner], (question, reply["message"])
+    assert chat.session["selectedProductId"] == winner
+    assert evidence in reply["message"] and "LKR" in reply["message"] and not chat.cart
+
+
+@pytest.mark.parametrize(("name", "question", "fact"), [
+    ("Echo Lite", "Does Echo Lite have ANC?", "No ANC"),
+    ("Echo Lite", "Echo Lite ENC thiyenawada?", "ENC for calls"),
+    ("Echo Pro", "Echo Pro playback eka kochchara da?", "8 hours with ANC off"),
+    ("Echo Pro", "What codec does Echo Pro support?", "AAC codec"),
+    ("Echo Pro", "Echo Pro gaming mode thiyenawada?", "Low latency gaming mode"),
+    ("Echo Pro", "Can I use wireless charging on Echo Pro?", "Wireless charging is not supported"),
+    ("Echo Pro", "What Bluetooth version does Echo Pro have?", "Bluetooth 5.3"),
+    ("Echo Pro", "Echo Pro charging port eka mokakda?", "USB-C charging"),
+    ("Echo Pro", "What splash resistance does Echo Pro have?", "IPX5 splash resistance"),
+    ("Echo Pro", "Echo Pro dual device pairing පුළුවන්ද?", "Dual device pairing"),
+    ("Echo Pro", "Echo Pro AAC இருக்கா?", "AAC codec"),
+    ("Echo Mini", "Echo Mini touch controls thiyenawada?", "Touch controls"),
+    ("Pocket Go", "Does Pocket Go have LED indicators?", "LED indicators"),
+    ("Pocket Go", "Pocket Go USB-A output තියෙනවද?", "USB-A output"),
+    ("Pocket Plus", "Pocket Plus fast charging wattage?", "18W fast charging"),
+    ("Pocket Plus", "How many USB ports on Pocket Plus?", "Dual USB ports"),
+    ("Pocket Max", "Pocket Max capacity eka kiyada?", "20,000 mAh"),
+    ("Pocket Max", "Pocket Max cable included?", "Built-in cable"),
+    ("Pocket Max", "Does Pocket Max support PD?", "USB-C PD"),
+    ("Pocket Max", "Pocket Max fast charging இருக்கா?", "22.5W fast charging"),
+    ("Orbit Basic", "Can I watch YouTube on Orbit Basic?", "YouTube: No"),
+    ("Orbit Basic", "Does Orbit Basic take a SIM?", "SIM not supported"),
+    ("Orbit Fit", "Does Orbit Fit have a SIM slot?", "No SIM slot"),
+    ("Orbit Fit", "Orbit Fit eken call ganna puluwanda?", "Bluetooth calling requires a paired phone"),
+    ("Orbit Fit", "Can Orbit Fit track sleep?", "Sleep tracking"),
+    ("Orbit Fit", "Orbit Fit heart rate බලන්න පුළුවන්ද?", "Heart rate sensor"),
+    ("Orbit Ultra", "Which SIM size fits Orbit Ultra?", "Nano SIM slot"),
+    ("Orbit Ultra", "Orbit Ultra eken YouTube yanna puluwanda?", "YouTube video playback supported"),
+    ("Orbit Ultra", "Orbit Ultra display type?", "AMOLED display"),
+    ("Orbit Ultra", "Does Orbit Ultra have GPS?", "GPS tracking"),
+    ("Orbit Ultra", "Orbit Ultra Wi-Fi இருக்கா?", "Wi-Fi"),
+    ("Orbit Ultra", "Orbit Ultra 4G ද?", "4G LTE"),
+])
+def test_listing_detail_without_provider(chat, shop, name, question, fact):
+    reply = chat.say(question)
+    assert fact in reply["message"], (question, reply["message"])
+    assert reply["product"]["id"] == name and not chat.cart
+
+
+@pytest.mark.parametrize(("question", "expected", "reason"), [
+    ("what is the best earbud", "Echo Pro", "8 hours with ANC off"),
+    ("what is the best powerbank", "Pocket Max", "20,000 mAh"),
+    ("mevatin hodama eka mokakda", "Echo Pro", "8 hours with ANC off"),
+    ("can you recommend any earbud better than this", "Echo Pro", "8 hours with ANC off"),
+    ("Best earbuds below Rs 4,500", "Echo Mini", "6 hours"),
+    ("Cheapest power bank please", "Pocket Go", "1,990"),
+    ("Which powerbank has the best charging speed?", "Pocket Max", "22.5W"),
+    ("Best power bank up to 2k", "Pocket Plus", "10000 mAh"),
+])
+def test_measurable_recommendation_during_outage(chat, shop, question, expected, reason):
+    chat.session.update(selectedProductId="Echo Lite", lastShownProductIds=["Echo Mini", "Echo Pro"])
+    reply = chat.say(question)
+    assert [p["id"] for p in reply["products"]] == [expected]
+    assert reason in reply["message"] and not chat.cart
+
+
+@pytest.mark.parametrize("question", [
+    "Any ANC earbuds under Rs 4500?", "Send powerbanks below Rs 1500",
+    "smart watches below Rs 2000", "Show me earbuds under 1800",
+])
+def test_no_models_outside_budget(chat, shop, question):
+    reply = chat.say(question)
+    assert not reply["products"] and not chat.cart
+
+
+@pytest.mark.parametrize("question", [
+    "smart watch eken call ganna puluwanda", "Do you have smart watches with SIM support?",
+    "smart watch eken youtube yanna puluwanda",
+])
+def test_classifier_hints_cannot_add_unverified_watch_features(chat, shop, monkeypatch, question):
+    monkeypatch.setattr(service, "generate_catalogue_answer", lambda *a, **kw: "Orbit Basic [ANSWERED]")
+    reply = chat.say(question, intent="product_question", categoryQuery="Smart watch", searchTerms="watch features")
+    assert "Orbit Basic" not in [p["id"] for p in reply["products"]]
+    if "call" in question:
+        assert "paired phone" in reply["message"]
+
+
+def test_dont_invent_upgrade_when_reference_is_already_highest(chat, shop):
+    chat.session["selectedProductId"] = "Echo Pro"
+    reply = chat.say("any better than this for playback?")
+    assert "What matters" in reply["message"] and chat.session["selectedProductId"] == "Echo Pro"
+
+
+@pytest.mark.parametrize(("name", "evidence", "reason"), [
+    ("Mystery Pro", "ANC", "Best ever"),
+    ("Echo Lite", "Playback up to 8 hours", "Lasts 8 hours"),
+    ("Echo Pro", "Playback up to 8 hours with ANC off.", "Lasts 18 hours"),
+    ("Echo Pro", "Playback up to 8 hours with ANC off.", "Up to 8 hours"),
+])
+def test_reject_unsupported_recommendation(shop, monkeypatch, name, evidence, reason):
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **kw: json.dumps({
+        "answer": reason, "name": name, "evidence": [evidence], "missing": False,
+    }))
+    assert ai_service.generate_catalogue_answer("Best earbuds?", shop[:3], recommend=True) is None
+
+
+@pytest.mark.parametrize(("question", "fact"), [
+    ("What is the fabric of Coast Tee?", "100% cotton"),
+    ("Coast Tee eka slim fit da?", "Relaxed fit"),
+    ("Coast Tee hand wash karanna puluwanda?", "Hand wash only"),
+    ("Coast Tee එක machine wash කරන්න පුළුවන්ද?", "Do not machine wash"),
+    ("Coast Tee fabric thickness?", "180 GSM fabric"),
+    ("Coast Tee colour fade wenawada?", "Colour may fade in direct sunlight"),
+    ("Coast Tee size M chest measurement?", "M chest measures 38 inches"),
+    ("Coast Tee cotton இருக்கா?", "100% cotton"),
+    ("Does Metro Bag fit a laptop?", "Laptop pocket fits up to 14 inches"),
+    ("Metro Bag eke zip thiyenawada?", "Two zip pockets"),
+    ("Metro Bag shoulder strap adjustable da?", "Adjustable shoulder strap"),
+    ("What comes in the box with Metro Bag?", "Box includes a rain cover"),
+    ("Metro Bag lining material?", "Polyester lining"),
+    ("Metro Bag එකේ capacity එක?", "Capacity 18 litres"),
+    ("Metro Bag bottle holder இருக்கா?", "Side bottle holder"),
+    ("Can I put Lake Cup in the dishwasher?", "Dishwasher safe"),
+    ("Lake Cup microwave safe da?", "Do not microwave"),
+    ("Lake Cup ekata ml kiyak allanawada?", "350 mL"),
+    ("Lake Cup lid eka included da?", "Lid sold separately"),
+    ("Lake Cup material eka mokakda?", "Stoneware ceramic"),
+    ("Lake Cup එකේ height එක කීයද?", "Height 9 cm"),
+])
+def test_other_seller_details(chat, shop, monkeypatch, question, fact):
+    products = [
+        {**shop[0], "id": "tee", "name": "Coast Tee", "categoryName": "Clothing",
+         "description": "100% cotton. Relaxed fit. Hand wash only. Do not machine wash. 180 GSM fabric.",
+         "aiDescription": "Colour may fade in direct sunlight. M chest measures 38 inches."},
+        {**shop[0], "id": "bag", "name": "Metro Bag", "categoryName": "Bags",
+         "description": "Laptop pocket fits up to 14 inches. Two zip pockets. Adjustable shoulder strap.",
+         "aiDescription": "Box includes a rain cover. Polyester lining. Capacity 18 litres. Side bottle holder."},
+        {**shop[0], "id": "cup", "name": "Lake Cup", "categoryName": "Mugs",
+         "description": "Dishwasher safe. Do not microwave. 350 mL.",
+         "aiDescription": "Lid sold separately. Stoneware ceramic. Height 9 cm."},
+    ]
+    monkeypatch.setattr(service, "session_catalog", lambda *_: {"business": {"name": "Shop"}, "products": products})
+    reply = chat.say(question)
+    assert fact in reply["message"] and not chat.cart
+
+
+def test_comparison_rejects_swapped_model_ratings(shop):
+    table = service.comparison_table(shop[:2], markdown=(
+        "| Spec | Echo Lite | Echo Pro |\n| Bluetooth | 5.3 | 5.0 |"
+    ))
+    assert "| Bluetooth | 5.3 | 5.0 |" not in table
+    assert "Bluetooth 5.0 | Bluetooth 5.3" in table
+
+
+def test_a_notification_is_not_youtube_playback(chat, shop):
+    shop[:] = [p for p in shop if p["name"] != "Orbit Ultra"]
+    reply = chat.say("smart watch eken youtube yanna puluwanda")
+    assert not reply["products"] and "kiyanna ba" in reply["message"]
+
+
+def test_wireless_earbuds_with_a_charging_cable_do_not_imply_wireless_charging():
+    wired = {"description": "Wireless earbuds. USB charging."}
+    wireless = {"description": "Wireless charging supported."}
+    assert service.products_with_features([wired, wireless], ["wireless", "charging"]) == [wireless]
