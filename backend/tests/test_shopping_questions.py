@@ -459,3 +459,26 @@ def test_checkout_questions_keep_private_draft_and_require_explicit_confirmation
     for text in ["yes", "don't confirm order", "can I confirm order?"]:
         chat.say(text, intent="confirm_order")
         assert chat.state == "awaiting-confirmation" and chat.cart == cart
+
+
+def test_explicit_one_shot_stock_watch_and_unsubscribe(chat, shop, monkeypatch):
+    ultra = shop.pop()
+    message = "do you have smart watches with sim support"
+    assert "notify me" in chat.say(message)["message"]
+    assert not chat.session.get("availabilityWatch")
+    chat.say("notify me")
+    assert chat.session["availabilityWatch"]["terms"] == ["sim"]
+    assert not service.availability_match(chat.session["availabilityWatch"], [dict(ultra, availableStock=0)])
+    chat.say("stop alerts")
+    assert not chat.session["availabilityWatch"]
+    chat.say(message)
+    chat.say("notify me")
+    shop.append(ultra)
+
+    def claim(db, ref, watch):
+        ref.update({"availabilityWatch": None})
+        return True
+
+    monkeypatch.setattr(service, "claim_availability_alert", claim)
+    assert "Now available: Orbit Ultra" in chat.say("thanks")["message"]
+    assert "Now available" not in chat.say("thanks")["message"]

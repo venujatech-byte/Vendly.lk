@@ -172,6 +172,7 @@ def list_chat_sessions(database, business_id, limit=10, before=None):
                 "state": session.get("state", "browsing"),
                 "status": session.get("status", "active"),
                 "orderId": session.get("orderId"),
+                "listingGap": session.get("listingGap"),
                 "lastMessage": session.get("lastMessage") or last_message.get("message", ""),
                 "lastMessageRole": session.get("lastMessageRole") or last_message.get("role", ""),
                 "lastMessageAt": session.get("updatedAt") or last_message.get("createdAt"),

@@ -358,12 +358,20 @@ export default function CustomerMessages({
     }
   }, [conversation?.messages]);
 
+  const listingGaps = useMemo(() => {
+    const counts = new Map();
+    for (const { listingGap } of sessions) {
+      if (listingGap) counts.set(listingGap, (counts.get(listingGap) ?? 0) + 1);
+    }
+    return [...counts].sort((a, b) => b[1] - a[1]);
+  }, [sessions]);
+
   const visibleSessions = useMemo(() => {
     const value = search.trim().toLowerCase();
     if (!value) return sessions;
     return sessions.filter((session) =>
       [session.customer?.name, session.customer?.phoneNumber,
-        session.customer?.whatsappNumber && `+${session.customer.whatsappNumber}`, session.lastMessage]
+        session.customer?.whatsappNumber && `+${session.customer.whatsappNumber}`, session.lastMessage, session.listingGap]
         .some((field) => String(field || "").toLowerCase().includes(value)),
     );
   }, [search, sessions]);
@@ -493,6 +501,16 @@ export default function CustomerMessages({
         </div>
 
         <div className="customer-messages__conversation-list">
+          {listingGaps.length > 0 && (
+            <details>
+              <summary>Missing features in loaded chats</summary>
+              {listingGaps.map(([gap, count]) => (
+                <button key={gap} type="button" className="customer-messages__conversation" onClick={() => setSearch(gap)}>
+                  {gap} ({count})
+                </button>
+              ))}
+            </details>
+          )}
           {visibleSessions.map((session) => {
             const isActive = session.id === selectedId;
             return (

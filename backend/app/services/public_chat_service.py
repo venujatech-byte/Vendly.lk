@@ -1891,6 +1891,29 @@ def products_with_features(products, terms):
     ]
 
 
+def availability_match(watch, products):
+    scope = category_products(products, watch["category"])
+    ceiling = watch.get("ceilingMinor")
+    for item in products_with_features(scope, watch["terms"]):
+        price = item.get("sellingPriceMinor", 0)
+        if price > 0 and (ceiling is None or price <= ceiling) and item.get("availableStock", 0) > 0:
+            return item
+    return None
+
+
+def claim_availability_alert(database, reference, watch):
+    # A second browser tab or concurrent webhook must not consume the same alert twice.
+    @google_firestore.transactional
+    def claim(transaction):
+        current = reference.get(transaction=transaction).to_dict() or {}
+        if current.get("availabilityWatch") != watch or current.get("aiPaused"):
+            return False
+        transaction.update(reference, {"availabilityWatch": None})
+        return True
+
+    return claim(database.transaction())
+
+
 def measurable_pick(items, question, language, reference=None):
     """Use only comparable, explicit ratings when a general recommendation has no AI answer."""
     options = [*items, reference] if reference else items
@@ -3442,6 +3465,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             localized_message = markers.sub(lambda match: private_values[match.group()], localized_message)
             if "VENDLY_PRIVATE_NEWLINE" in private_values:
                 localized_message = "\n".join(line.strip() for line in localized_message.split("\n"))
+        watch = session.get("availabilityWatch")
+        if (watch and state == current_state == "browsing" and watch["expiresAt"] > datetime.now(timezone.utc)
+                and lowered_message not in {"stop alerts", "notify me"}):
+            match = availability_match(watch, products)
+            if match and claim_availability_alert(database, session_snapshot.reference, watch):
+                alert = conversation_text("stock-found", watch["language"], product=match["name"],
+                                          price=money_text(match["sellingPriceMinor"]))
+                localized_message += f"\n\n{alert}"
         suggestions_list = chat_suggestions(
             action,
             state,
@@ -3561,6 +3592,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             **({"comparison": True, "comparisonMarkdown": comparison_markdown or ""}
                if is_comparison else {}),
         }
+
+    if lowered_message == "stop alerts":
+        session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": None})
+        return respond(conversation_text("stock-stop", language), "conversation", is_translated=True)
+    offer = session.get("availabilityOffer")
+    if lowered_message == "notify me" and current_state == "browsing" and offer:
+        if offer["expiresAt"] > datetime.now(timezone.utc):
+            watch = {**offer, "expiresAt": datetime.now(timezone.utc) + timedelta(days=30)}
+            session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": watch})
+            return respond(conversation_text("stock-saved", offer["language"]), "conversation", is_translated=True)
+    if offer:
+        session_snapshot.reference.update({"availabilityOffer": None})
 
     def catalogue_reply(question, scope, *args, card_scope=None, **kwargs):
         result = generate_catalogue_answer(question, scope, *args, **kwargs)
@@ -5598,6 +5641,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # Only repeat recognized specs, never raw search tokens.
         features = ", ".join(name for name in NOISE_FEATURES if name.lower() in terms)
         text = conversation_text(key, reply_language, feature=f"{features} " if features else "")
+        filters = sorted(set(terms))
+        if category in catalogue_categories(products) and filters and set(filters) <= set(FEATURE_PATTERNS):
+            offer = {"category": category, "terms": filters, "language": reply_language,
+                     "ceilingMinor": budget_ceiling(shopping_budget) if shopping_budget else None,
+                     "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20)}
+            session_snapshot.reference.update({"availabilityOffer": offer,
+                                               "listingGap": f"{category} · {', '.join(filters)}"})
+            text += "\n" + conversation_text("stock-invite", reply_language)
         notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
         return respond(text, "conversation", is_translated=True)
 
