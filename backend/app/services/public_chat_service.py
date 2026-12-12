@@ -3242,6 +3242,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     whatsapp_shopping = False
     if has_request_context():
         g.shopping_context = None
+        g.shopping_vectors = None
     if whatsapp_webhook:
         # Restrict provider calls to public shopping and screen common contact/order identifiers.
         whatsapp_shopping = (
@@ -3371,6 +3372,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if has_request_context():
         # Retrieval hints are read-only and scoped to the current message.
         g.shopping_search = (message, search_terms)
+        if (current_state == "browsing" and (not is_meta_chat or whatsapp_shopping) and search_terms
+                and session["businessId"] == current_app.config.get("SHOPPING_VECTOR_SHOP")):
+            g.shopping_vectors = database.collection("businesses").document(session["businessId"]).collection("shoppingVectors")
     # The seller finds out here. This is the only place that knows both that a
     # provider call was just attempted and which business it was for.
     sync_ai_failure_notification(database, session["businessId"], ai_status())

@@ -640,7 +640,20 @@ def _catalogue_rows(question, products, *, recommend=False):
             direct = len(name) > 2 and name in question.casefold()
             return direct, len(confirmed_concepts(product, concepts)), len(terms & evidence_words(source))
 
-        products = sorted(products, key=relevance, reverse=True)[:24]
+        products = sorted(products, key=relevance, reverse=True)
+        collection = getattr(g, "shopping_vectors", None) if has_request_context() else None
+        if collection is not None and len(products) > 24:
+            from app.services.shopping_vectors import vector_ranks
+            semantic = vector_ranks(collection, products, shopping_search_terms(question))
+            if semantic:
+                # Reciprocal rank fusion keeps explicit names and confirmed features ahead of fuzzy matches.
+                def fused(pair):
+                    rank, product = pair
+                    direct, support, _ = relevance(product)
+                    other = semantic.get(product["id"])
+                    return direct, support, 1 / (60 + rank) + (1 / (60 + other) if other else 0)
+                products = [p for _, p in sorted(enumerate(products, 1), key=fused, reverse=True)]
+        products = products[:24]
     limit = min(4000, max(400, 9600 // max(1, len(products)))) if recommend else 400
     return [dict(catalogue_entry(product, terms, limit), productId=product.get("id")) for product in products]
 

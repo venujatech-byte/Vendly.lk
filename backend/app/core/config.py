@@ -37,6 +37,10 @@ class Settings:
     ai_api_base_url: str | None
     # A cheaper model for the mechanical calls that run on every message.
     ai_fast_model: str | None
+    shopping_vector_shop: str
+    shopping_embedding_url: str
+    shopping_embedding_model: str
+    shopping_embedding_key: str
     shopping_vision_model: str | None
     shopping_voice_enabled: bool
     # A second provider, tried only when the first is rate limited. Left unset
@@ -101,6 +105,10 @@ class Settings:
             ai_api_key=os.getenv("AI_API_KEY") or None,
             ai_model=os.getenv("AI_MODEL") or None,
             ai_api_base_url=os.getenv("AI_API_BASE_URL") or None,
+            shopping_vector_shop=os.getenv("SHOPPING_VECTOR_SHOP", "").strip(),
+            shopping_embedding_url=os.getenv("SHOPPING_EMBEDDING_URL", "").strip(),
+            shopping_embedding_model=os.getenv("SHOPPING_EMBEDDING_MODEL", "").strip(),
+            shopping_embedding_key=os.getenv("SHOPPING_EMBEDDING_KEY", "").strip(),
             shopping_vision_model=os.getenv("SHOPPING_VISION_MODEL") or None,
             shopping_voice_enabled=parse_boolean(os.getenv("SHOPPING_VOICE_ENABLED")),
             ai_fast_model=os.getenv("AI_FAST_MODEL") or None,
