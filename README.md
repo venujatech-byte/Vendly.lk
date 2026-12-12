@@ -118,6 +118,8 @@ Health check: `http://127.0.0.1:5000/api/v1/health`
 
 ## 4. Optional chatbot AI
 
+See the [chatbot roadmap](CHATBOT_ROADMAP.md) for planned improvements and release checks across the website, WhatsApp and Messenger.
+
 The chatbot works without an AI provider and answers from seller-entered facts.
 To enable a provider, configure `backend/.env`; never put provider keys in the
 frontend.
