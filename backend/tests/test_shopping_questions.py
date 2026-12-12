@@ -501,3 +501,18 @@ def test_photo_search_only_returns_public_matches_after_explicit_request(chat, s
         reply = service.attach_public_chat_image(None, "session-1", "token", payload)
     assert [p["id"] for p in reply["products"]] == ["Echo Pro"]
     assert not chat.cart and not chat.session["photoSearchUntil"]
+
+
+@pytest.mark.parametrize("second_label,stock,expected", [
+    ("Black", 3, [{"variantId": "black", "quantity": 2}]), ("Black", 1, []), ("Blue", 4, []),
+])
+def test_order_displayed_variant_without_substitution(chat, shop, second_label, stock, expected):
+    chat.session.update(lastShownProductIds=["Echo Pro", "Echo Lite"])
+    shop[0]["variants"] = [
+        {"id": "white", "size": "White", "availableStock": 3, "sellingPriceMinor": 180000},
+        {"id": "black", "size": second_label, "availableStock": stock, "sellingPriceMinor": 210000},
+    ]
+    reply = chat.say("deweni eka black dekak denna")
+    assert chat.cart == expected, reply["message"]
+    if expected:
+        assert reply["cartSubtotalMinor"] == 420000

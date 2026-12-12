@@ -3387,7 +3387,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "thiyenawada", "tiyenawada", "thiyenavada", "tiyenavada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
             "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
             "mokakda", "kiyak", "oneda", "enawada", "hambenawada", "karanawada", "kochchara",
-            "wenakan", "venakan", "eliye", "sadde", "dahadiyata", "nathuwa", "thiyena",
+            "deweni", "dewani", "wenakan", "venakan", "eliye", "sadde", "dahadiyata", "nathuwa", "thiyena",
         } or len(shopping_words & {
             "oyala", "laga", "danna", "puluwan", "meka", "meke", "mata", "eka", "kohomada", "kiyada", "aduma", "thiyena", "monada",
             "ewanavada", "evanavada", "neme", "visthara",
@@ -5556,6 +5556,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         any(phrase in lowered_message for phrase in ORDER_INTENT_PHRASES)
         or intent_is("start_order")
     ) and not intent_is("product_question")
+    ordinal_order = None
+    if referenced_product and ordinal:
+        ordinal_order = re.fullmatch(
+            r"(?:(.{1,50}?)\s+)?(" + "|".join(WHATSAPP_COUNTS) +
+            r"|[1-9]\d?)\s+(?:denna|ewanna|please|දෙන්න|එවන්න|கொடுங்கள்)[.! ]*",
+            lowered_message[ordinal.end():].strip(),
+        )
+        if ordinal_order:
+            wants_to_order = True
     wants_alternatives = any(
         phrase in lowered_message for phrase in ALTERNATIVE_PHRASES
     ) or intent_is("similar_products")
@@ -6166,6 +6175,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if selected_product:
             variant = choose_variant(selected_product, ai_intent.get("sizeQuery", ""))
             available_sizes = variant_labels(selected_product)
+            if ordinal_order and ordinal_order[1]:
+                requested = normalized_phrase(ordinal_order[1])
+                if requested != normalized_phrase(selected_product.get("colourName") or ""):
+                    options = [v for v in selected_product.get("variants", [])
+                               if normalized_phrase(v.get("size") or "") == requested]
+                    variant = options[0] if len(options) == 1 else None
+                    if not variant and not available_sizes:
+                        return respond("I can’t confirm that option for this product. Which colour or size do you need?",
+                                       "conversation")
 
             if not variant and available_sizes:
                 # awaiting-variant, not browsing: the reply is a bare word like
@@ -6182,6 +6200,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
             if variant:
                 asked_quantity = ai_intent.get("quantity") or 0
+                if ordinal_order:
+                    asked_quantity = WHATSAPP_COUNTS.get(ordinal_order[2]) or int(ordinal_order[2])
+                else:
+                    asked_quantity = ai_intent.get("quantity") or 0
                 size_label = (
                     f" ({variant["size"]})" if variant.get("size") else ""
                 )
