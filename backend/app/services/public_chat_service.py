@@ -1790,6 +1790,7 @@ FEATURE_SYNONYMS = {
                  "aluminium", "aluminum", "polyester", "cotton", "wood"),
     "noise": ("noise", "anc", "noise cancelling", "noise cancellation"),
     "fast": ("fast", "quick", "rapid"),
+    "fast charging": ("fast charging", "fast charge", "quick charge", "quick charging", "rapid charging", "fast-charging"),
     "charging": ("charging", "charge", "charger"),
     "sim": ("sim", "sim slot", "sim card"),
     "battery": ("battery", "mah"),
@@ -1898,6 +1899,8 @@ def products_with_features(products, terms):
         return []
     if "wireless" in terms and "charging" in terms:
         terms = [term for term in terms if term not in {"wireless", "charging"}] + ["wireless charging"]
+    elif "fast" in terms and "charging" in terms:
+        terms = [term for term in terms if term not in {"fast", "charging"}] + ["fast charging"]
 
     return [
         product
@@ -3442,6 +3445,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         return ai_intent.get("intent") in names
 
     selection_ids = None
+    next_alternative_search = None
 
     def respond(
         response_message,
@@ -3551,6 +3555,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "language": language,
         }
 
+        if next_alternative_search or session.get("alternativeSearch"):
+            changes["alternativeSearch"] = next_alternative_search
         if selected_product_id != "unchanged":
             changes["selectedProductId"] = selected_product_id
         if session.get("sharedConversation") and new_product_link:
@@ -3704,6 +3710,23 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     shown_ids = session.get("lastShownProductIds") or []
     shown_products = products_by_ids(products, shown_ids)
+    # Only the next reply can accept an offer to look beyond the shown list.
+    pending_search = session.get("alternativeSearch")
+    if (current_state == "browsing" and pending_search and not whatsapp_button
+            and pending_search["expiresAt"] > datetime.now(timezone.utc)):
+        answer = lowered_message.rstrip(" .!?")
+        if answer in {"no", "no thanks", "epa", "එපා", "வேண்டாம்"}:
+            return respond(conversation_text("declined", language), "conversation", is_translated=True)
+        if answer in {"ok", "okay", "yes", "yes please", "sure", "hari", "ow", "හරි", "ඔව්", "ஆம்", "சரி"}:
+            ceiling = pending_search["ceilingMinor"]
+            candidates = category_products(products, pending_search["category"])
+            matches = [p for p in products_with_features(candidates, pending_search["terms"])
+                       if p["id"] not in shown_ids and (ceiling is None or 0 < p.get("sellingPriceMinor", 0) <= ceiling)
+                       and (p.get("availableStock", 0) > 0 or any(v.get("availableStock", 0) > 0 for v in p.get("variants", [])))]
+            key = "other-options" if matches else "no-other-options"
+            return respond(conversation_text(key, pending_search["language"]),
+                           "suggest-alternatives" if matches else "conversation",
+                           response_products=matches[:MAX_RESPONSE_PRODUCTS], is_translated=True)
     focus_id = linked_product_id if new_product_link else session.get("detailProductId")
     if not focus_id and len(shown_ids) == 1:
         focus_id = shown_ids[0]
@@ -3734,9 +3757,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     new_target = corrected_category or (
         named_scope and not any(item.get("categoryName") == named_scope for item in shown_products)
     ) or any(item["id"] not in shown_ids for item in named_items)
+    short_charging_query = re.fullmatch(r"fast[- ]charging[?!. ]*", lowered_message)
     use_shown_scope = (
         current_state == "browsing" and not whatsapp_button and not new_target
-        and (points_to_list or ai_intent.get("productScope") == "shown")
+        and (points_to_list or ai_intent.get("productScope") == "shown" or short_charging_query)
     )
     shown_query = " ".join(SHOWN_REFERENCE.sub(" ", catalogue_query).split()).strip(" ,.?!")
     referenced_product = None
@@ -5882,7 +5906,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 if names and text:
                     return respond(text, "show-category", response_products=names[:MAX_RESPONSE_PRODUCTS], is_translated=True)
             key = "shown-unconfirmed" if terms else "budget-missing"
-            text = conversation_text(key, language, amount=money_text(amount) if shopping_budget else "")
+            reply_language = shopping_reply_language(language, message)
+            category = shared_category_name(scope or shown_products)
+            if terms and category:
+                ceiling = preferences["ceilingMinor"] if preferences["budgetCategory"] == category else None
+                next_alternative_search = {
+                    "category": category, "terms": terms, "language": reply_language,
+                    "ceilingMinor": budget_ceiling(shopping_budget) if shopping_budget else ceiling,
+                    "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=10),
+                }
+            elif terms:
+                key = "no-other-options"
+            text = conversation_text(key, reply_language, amount=money_text(amount) if shopping_budget else "")
             return respond(text, "conversation", is_translated=True)
 
     # "Show me more" used to fall through to the generic prompt, or re-list the

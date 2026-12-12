@@ -76,6 +76,11 @@ CONVERSATION_TEXT = {
         "උඩින් පෙන්නපු products වල ඒක තහවුරු කරන්න බැහැ. වෙන options බලමුද?",
         "மேலே காட்டிய பொருட்களில் அதை உறுதிப்படுத்த முடியவில்லை. வேறு தேர்வுகளைப் பார்க்கலாமா?",
     ),
+    "no-other-options": (
+        "I couldn't find another matching item in stock. What other features would work for you?",
+        "ගැළපෙන වෙනත් භාණ්ඩයක් දැනට නැහැ. වෙන මොන features ද බලන්නේ?",
+        "பொருத்தமான வேறு பொருள் இப்போது கையிருப்பில் இல்லை. வேறு என்ன அம்சங்கள் தேவை?",
+    ),
     "shown-item-unavailable": (
         "That item from the list is no longer available. Which other one would you like to see?",
         "List එකේ ඒ item එක දැන් නැහැ. වෙන මොන එකද බලන්න ඕන?",
@@ -213,6 +218,9 @@ ROMANIZED_SHOP_TEXT = {
     "awaiting-confirmation": "Order eka danna 'confirm order' kiyanna. Wenas karanna 'change order' kiyanna.",
     "feature-unavailable": "Danata api laga oya hoyana widihata {feature}model ekak na. Awoth man oyata danwannam.",
     "sim-watch-unavailable": "Danata api laga SIM danna puluwan smartwatch ekak na. Awoth man oyata danwannam.",
+    "shown-unconfirmed": "Me tika baluwama eka hariyatama kiyanna ba. Wena options balamuda?",
+    "other-options": "Me options tikath balanna. Monawada wadipura danaganna one?",
+    "no-other-options": "Danata galapena wena model ekak na. Wena mona features da balanne?",
     "feature-matches": "Me models wala {feature} thiyenawa.",
     "spec-pick": "Man meka recommend karanawa. Listing eke thiyenne {spec}.",
     "pick-priority": "Oyata wadipura one mona wage features da?",

@@ -596,3 +596,42 @@ def test_unknown_water_resistance_does_not_list_other_watches(chat, shop):
     assert reply["action"] == "product-answer"
     assert reply["product"]["id"] == "Orbit Basic"
     assert "sadahan wela na" in reply["message"]
+
+
+def test_ok_after_offer_checks_other_matching_items_within_budget(chat, shop):
+    chat.session.update(lastShownProductIds=["Pocket Go"], lastCategoryShown="PowerBanks",
+                        whatsappPreferences={"budgetCategory": "PowerBanks", "ceilingMinor": 250000})
+    offer = chat.say("which of these have fast charging?", intent="product_question", productScope="shown")
+    assert "other options" in offer["message"]
+    reply = chat.say("ok", intent="product_question")
+    assert [item["id"] for item in reply["products"]] == ["Pocket Plus"]
+    assert not chat.session["alternativeSearch"] and not chat.cart
+
+
+def test_alternative_offer_expires_on_topic_change(chat, shop):
+    chat.session["lastShownProductIds"] = ["Pocket Go"]
+    chat.say("which of these have fast charging?", intent="product_question", productScope="shown")
+    assert chat.session["alternativeSearch"]
+    chat.say("Tell me about Echo Lite")
+    assert not chat.session["alternativeSearch"]
+
+
+def test_partial_question_keeps_known_fact_and_flags_the_gap(chat, shop):
+    chat.say("Tell me about Pocket Max")
+    reply = chat.say("Does it have fast charging? Is it waterproof?", intent="product_question", productScope="shown")
+    assert "22.5W fast charging" in reply["message"]
+    assert reply.get("offerSeller") or "I’ll check" in reply["message"]
+
+
+def test_ip_rating_is_quoted_without_promising_safe_swimming(chat, shop):
+    shop[7]["description"] = "Water rating: IP67."
+    chat.session["lastShownProductIds"] = ["Orbit Fit"]
+    reply = chat.say("meka water resistant da", intent="product_question", productScope="shown")
+    assert "IP67" in reply["message"] and "balala" not in reply["message"]
+    assert "waterproof" not in reply["message"].lower()
+
+
+def test_short_feature_filters_multiple_cards_without_provider(chat, shop):
+    chat.session.update(lastShownProductIds=["Pocket Go", "Pocket Max"], lastCategoryShown="PowerBanks")
+    reply = chat.say("fast charging")
+    assert [item["id"] for item in reply["products"]] == ["Pocket Max"], reply["message"]
