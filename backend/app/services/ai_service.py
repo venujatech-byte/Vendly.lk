@@ -8,6 +8,7 @@ from time import monotonic
 import httpx
 from flask import current_app, g, has_request_context
 
+from app.services.listing_specs import shopping_concepts, confirmed_concepts
 from app.services.storefront_policies import STORE_POLICY_QUESTIONS
 from app.services.text import numeric_values, word_characters
 
@@ -605,13 +606,18 @@ def _checked_answer(result, context, question, language, other_products=None):
 
 def _catalogue_rows(question, products, *, recommend=False):
     terms = shopping_evidence_terms(question)
-    if len(products) > 24:
-        # shortcut: rank a bounded prompt by word overlap; use indexed retrieval if large shops need semantic search.
+    concepts = shopping_concepts(question)
+    terms.update(evidence_words(" ".join(concepts)))
+    if len(products) > 24 or concepts:
+        # Rank only within the shop and scope chosen by the router.
+
         def relevance(product):
             source = " ".join(str(product.get(field) or "") for field in (
                 "name", "categoryName", "brand", "description", "aiDescription",
             ))
-            return len(terms & evidence_words(source))
+            name = str(product.get("name") or "").casefold()
+            direct = len(name) > 2 and name in question.casefold()
+            return direct, len(confirmed_concepts(product, concepts)), len(terms & evidence_words(source))
 
         products = sorted(products, key=relevance, reverse=True)[:24]
     limit = min(4000, max(400, 9600 // max(1, len(products)))) if recommend else 400

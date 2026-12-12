@@ -418,3 +418,29 @@ def test_invalid_selections_cannot_override_feature_filter(chat, shop, monkeypat
     reply = chat.say("Show ANC earbuds")
     assert [p["id"] for p in reply["products"]] == ["Echo Pro"]
     assert "productIds" not in reply["message"] and not chat.cart
+
+
+def test_budget_feature_correction_and_category_reset(chat, shop):
+    chat.say("earbuds below 4500")
+    assert not chat.say("ANC thiyena ewa?")["products"]
+    assert [p["id"] for p in chat.say("5000 wenakan balanna")["products"]] == ["Echo Pro"]
+    assert len(chat.say("show power banks")["products"]) == 3
+    assert not chat.session["whatsappPreferences"]["features"]
+
+
+@pytest.mark.parametrize("question", [
+    "earbuds eliye sadde ahenne nathi", "earbuds to block outside noise",
+    "පිටත ශබ්ද අඩු කරන earbuds", "வெளி சத்தம் குறைக்கும் earbuds",
+])
+def test_indirect_noise_request(chat, shop, question):
+    assert [p["id"] for p in chat.say(question)["products"]] == ["Echo Pro"]
+    assert not chat.cart
+
+
+@pytest.mark.parametrize("size", [10, 100, 1000])
+def test_concept_retrieval_at_catalogue_tail(size):
+    products = [{"id": str(i), "name": "Bus earbuds", "description": "No ANC. ENC for calls."}
+                for i in range(size - 1)]
+    products.append({"id": "winner", "name": "Travel", "description": "Active noise cancellation."})
+    rows = ai_service._catalogue_rows("Bus eke eliye sadde ahenne nathi earbuds", products)
+    assert rows[0]["productId"] == "winner"

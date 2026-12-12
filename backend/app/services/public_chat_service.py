@@ -25,7 +25,7 @@ from app.services.customer_service import (
 )
 from app.services.listing_specs import (
     BATTERY_CAPACITY, BATTERY_RUNTIME, NOISE_FEATURES, WATER_RESISTANCE, WATCH_FEATURES,
-    product_description_lines, product_spec_support, FEATURE_PATTERNS,
+    product_description_lines, product_spec_support, FEATURE_PATTERNS, shopping_concepts,
 )
 from app.services.ai_service import (
     ANSWERED_MARKER,
@@ -1639,7 +1639,7 @@ SHOPPING_BUDGET = re.compile(
     + r"(?![\w,]|\s*(?:mah|watts?|hours?|hrs?)\b)", re.I,
 )
 PRICE_SUFFIX = re.compile(
-    r"(?<!\w)" + PRICE_AMOUNT + r"\s*(?:or less|ta adu(?:wen)?|ට අඩු(?:වෙන්)?|க்கு கீழ்|வரை)(?!\w)", re.I,
+    r"(?<!\w)" + PRICE_AMOUNT + r"\s*(?:or less|wenakan|venakan|ta adu(?:wen)?|ට අඩු(?:වෙන්)?|க்கு கீழ்|வரை)(?!\w)", re.I,
 )
 
 
@@ -1647,16 +1647,21 @@ def budget_amount(match):
     return int(match[1].lower().replace(",", "").replace("k", "000"))
 
 
-def within_budget(items, match):
+def budget_ceiling(match):
     ceiling = budget_amount(match) * 100
     if re.search(r"under|below|less than|ta adu|ට අඩු|க்கு கீழ்|අඩුවෙන්", match[0], re.I):
         ceiling -= 1
+    return ceiling
+
+
+def within_budget(items, match):
+    ceiling = budget_ceiling(match)
     return [item for item in items if 0 < item.get("sellingPriceMinor", 0) <= ceiling
             and (item.get("availableStock", 0) > 0 or item.get("variants"))]
 
 
 WHATSAPP_AMOUNT = re.compile(r"(?:lkr|rs\.?|රු\.?)?\s*([0-9][0-9,]{1,7})", re.I)
-WHATSAPP_PREFERENCES = {"black", "white", "blue", "red", "pink", "green", "anc", "waterproof", "fast charging"}
+WHATSAPP_PREFERENCES = {"black", "white", "blue", "red", "pink", "green", "anc", "waterproof", "fast charging"} | set(FEATURE_PATTERNS)
 WHATSAPP_COUNTS = {"one": 1, "two": 2, "three": 3, "ekak": 1, "dekak": 2, "thunak": 3,
                    "ஒன்று": 1, "இரண்டு": 2, "மூன்று": 3, "එකක්": 1, "දෙකක්": 2, "තුනක්": 3}
 WHATSAPP_CART_CHANGE = re.compile(
@@ -3296,6 +3301,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # Build context from this store's current public products and bounded shopping fields.
     stored = session.get("whatsappPreferences") or {}
     preferences = {
+        "ceilingMinor": stored.get("ceilingMinor") if type(stored.get("ceilingMinor")) is int else None,
         "budget": stored.get("budget") if type(stored.get("budget")) is int else None,
         "features": [item for item in stored.get("features", []) if item in WHATSAPP_PREFERENCES],
         "budgetCategory": stored.get("budgetCategory"),
@@ -3353,6 +3359,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "thiyenawada", "tiyenawada", "thiyenavada", "tiyenavada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
             "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
             "mokakda", "kiyak", "oneda", "enawada", "hambenawada", "karanawada", "kochchara",
+            "wenakan", "venakan", "eliye", "sadde", "dahadiyata", "nathuwa", "thiyena",
         } or len(shopping_words & {
             "oyala", "laga", "danna", "puluwan", "meka", "meke", "mata", "eka", "kohomada", "kiyada", "aduma", "thiyena", "monada",
             "ewanavada", "evanavada", "neme", "visthara",
@@ -3664,7 +3671,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 features = [item for item in features if re.search(rf"\b{item}\b", lowered_message)]
             if features:
                 matches = products_with_features(matches, features)
-            preferences.update(budget=budget, budgetCategory=category, features=features, needsBudget=not matches)
+            preferences.update(budget=budget, ceilingMinor=budget_ceiling(budget_match), budgetCategory=category, features=features, needsBudget=not matches)
             return respond(
                 conversation_text("budget-matches" if matches else "budget-missing", language,
                                   amount=money_text(budget * 100)),
@@ -5565,6 +5572,45 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
         return respond(text, "conversation", is_translated=True)
 
+    concepts = shopping_concepts(catalogue_query)
+    prior_category = stored.get("budgetCategory")
+    if named_scope and named_scope != prior_category:
+        preferences.update(budget=None, ceilingMinor=None, budgetCategory=named_scope, needsBudget=False)
+        if not concepts:
+            preferences["features"] = []
+    # A short refinement reopens the category so an increased budget can find new items.
+    refinement = (not named_scope and not use_shown_scope and prior_category
+                  and prior_category == session.get("lastCategoryShown")
+                  and (shopping_budget or concepts) and not exact_product_mentions(message, products))
+    scope_name = named_scope or (prior_category if refinement else None)
+    implied = [term for term in concepts if term.upper() not in noise_features]
+    if (current_state == "browsing" and scope_name and not referenced_product and not wants_to_order
+            and not wants_a_comparison(message) and not exact_product_mentions(message, products)
+            and (refinement or implied) and not wants_a_recommendation(message)):
+        terms = list(dict.fromkeys([*(preferences["features"] if refinement else []), *concepts]))
+        if shopping_budget:
+            preferences.update(budget=budget_amount(shopping_budget), ceilingMinor=budget_ceiling(shopping_budget))
+        preferences.update(features=terms, budgetCategory=scope_name)
+        matches = category_products(products, scope_name)
+        ceiling = preferences["ceilingMinor"]
+        if ceiling is not None:
+            matches = [item for item in matches if 0 < item.get("sellingPriceMinor", 0) <= ceiling]
+        if terms:
+            matches = products_with_features(matches, terms)
+        matches = [item for item in matches if item.get("availableStock", 0) > 0 or any(
+            v.get("availableStock", 0) > 0 for v in item.get("variants", []))]
+        reply_language = shopping_reply_language(language, message)
+        if not matches and ceiling is None:
+            return unavailable_feature(terms, scope_name)
+        if terms and matches:
+            labels = ", ".join(t.upper() if t.upper() in NOISE_FEATURES else t for t in terms)
+            text = conversation_text("feature-matches", reply_language, feature=labels)
+        else:
+            text = conversation_text("budget-matches" if matches else "budget-missing", reply_language,
+                                     amount=money_text(preferences["budget"] * 100))
+        return respond(text, "show-category" if matches else "conversation",
+                       response_products=matches[:MAX_RESPONSE_PRODUCTS], is_translated=True)
+
     upgrade = re.search(r"\b(?:better than|upgrade from|wada hon?da)\b|වඩා හොඳ|விட சிறந்த", lowered_message)
     if (wants_a_recommendation(message) or ai_recommendation or upgrade) and not referenced_product:
         named = exact_product_mentions(message, products)
@@ -5589,7 +5635,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             scope = [p for p in scope if p.get("variants") or p.get("availableStock", 0) > 0]
             if shopping_budget:
                 scope = within_budget(scope, shopping_budget)
-            required = [name.casefold() for name in noise_features]
+            required = list(concepts)
             required.extend(key for key, pattern in WATCH_FEATURES.items() if pattern.search(message))
             if required:
                 scope = products_with_features(scope, required)
@@ -5855,12 +5901,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if shopping_budget:
             matches = within_budget(matches, shopping_budget)
             feature_message = feature_message.replace(shopping_budget[0], "")
-            preferences.update(budget=budget_amount(shopping_budget), budgetCategory=category_name,
+            preferences.update(budget=budget_amount(shopping_budget), ceilingMinor=budget_ceiling(shopping_budget), budgetCategory=category_name,
                                         needsBudget=not matches)
             if not matches and not noise_features:
                 return respond(conversation_text("budget-missing", language, amount=money_text(
                     budget_amount(shopping_budget) * 100)), "conversation", is_translated=True)
         requested_features = feature_terms(feature_message, category_name)
+        if concepts:
+            preferences.update(features=concepts, budgetCategory=category_name)
 
         if noise_features:
             additional_features = set(requested_features) - {name.casefold() for name in noise_features}

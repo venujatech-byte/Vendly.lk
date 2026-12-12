@@ -75,3 +75,23 @@ def listing_specs(product):
             }
             break
     return facts
+
+# These are retrieval hints. A match still needs affirmative seller evidence.
+SHOPPING_CONCEPTS = {
+    "anc": r"\banc\b|active noise cancel|(?:block|reduce|cut) (?:out )?(?:outside|bus|traffic) noise|(?:eliye|awata|pita) sadd[ae]|පිටත ශබ්ද|வெளி சத்தம்",
+    "enc": r"\benc\b|environmental noise cancel|microphone noise reduction|calls? walata noise",
+    "sweat resistant": r"sweat[- ]?(?:proof|resistan)|daha?diya|දාඩිය|வியர்வை",
+    "low latency": r"low[- ]latency|sound (?:late|delay) (?:wenne|venne)|audio (?:lag|delay) free|ශබ්දය පරක්කු|ஒலி தாமதம்",
+    "standalone calls": r"phone (?:eka )?(?:nathuwa|nethuwa).*call|calls? without (?:a )?phone|ෆෝන් එක නැතුව.*කෝල්|போன் இல்லாமல்.*அழை",
+    "bass boost": r"deep bass|enhanced bass|bass (?:eka )?(?:hond|hoda|supiri)|bassup|bass boost",
+}
+
+
+def shopping_concepts(question):
+    return [key for key, pattern in SHOPPING_CONCEPTS.items() if re.search(pattern, question, re.I)]
+
+
+def confirmed_concepts(product, concepts):
+    return [key for key in concepts if product_spec_support(
+        product_description_lines(product, FEATURE_PATTERNS[key]), FEATURE_PATTERNS[key],
+    ) == {True}]
