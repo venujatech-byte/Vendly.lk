@@ -25,6 +25,7 @@ from app.services.customer_service import (
 )
 from app.services.ai_service import (
     ANSWERED_MARKER,
+    CatalogueSelection,
     money_text,
     MISSING_FACT_MARKER,
     ai_status,
@@ -3601,6 +3602,25 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                if is_comparison else {}),
         }
 
+    def catalogue_reply(question, scope, *args, card_scope=None, **kwargs):
+        result = generate_catalogue_answer(question, scope, *args, **kwargs)
+        candidates = scope if card_scope is None else card_scope
+        limit = 10 if is_meta_chat else MAX_RESPONSE_PRODUCTS
+        if not isinstance(result, CatalogueSelection):
+            return result, cards_for_answer(result, candidates)[:limit] if result else []
+        # Use the public records, never prompt excerpts or AI-authored names and prices.
+        items = products_by_ids(candidates, result.ids)
+        if len(items) != len(result.ids):
+            return None, []
+        items = items[:limit]
+        lines = [f"{index}. {item['name']} – {money_text(item['sellingPriceMinor'])}"
+                 for index, item in enumerate(items, 1)]
+        if result.reason:
+            lines.append(result.reason)
+        else:
+            lines.append(ANSWERED_MARKER)
+        return "\n".join(lines), items
+
     def product_overview(product):
         # Typed product overviews and signed product choices use the same catalogue and approved reviews.
         reviews = list_public_product_reviews(database, session["businessId"], product["id"])
@@ -3865,7 +3885,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             or session.get("lastCategoryShown")
         )
         scope = category_products(products, chosen) if chosen else products
-        answer = generate_catalogue_answer(
+        answer, named = catalogue_reply(
             f"{pending} {message}".strip(),
             scope or products,
             language,
@@ -3877,7 +3897,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 answer = answer.replace(marker, "")
-            named = cards_for_answer(answer, scope or products)
             return respond(
                 answer.strip(),
                 "show-category",
@@ -5625,11 +5644,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 return unavailable_feature(required, category)
             if not scope:
                 return respond("I couldn’t confirm an in-stock option that fits those requirements.", "conversation")
-            recommendation = generate_catalogue_answer(
+            recommendation, picks = catalogue_reply(
                 message, scope, language, "", conversation_history, recommend=True, reference=reference,
             )
             if recommendation and MISSING_FACT_MARKER not in recommendation:
-                picks = exact_product_mentions(recommendation, scope) or products_named_in(recommendation, scope)
                 if len(picks) == 1:
                     return respond(
                         recommendation.replace(ANSWERED_MARKER, "").strip(), "show-category",
@@ -5681,14 +5699,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             strict = {"anc", "enc", "water resistant", "sim", "call", "calls", "calling", "youtube"} & set(terms)
             if strict:
                 scope = products_with_features(scope, strict)
-            answer = (
-                generate_catalogue_answer(message, scope, language, "", conversation_history)
-                if scope and terms else None
+            answer, names = (
+                catalogue_reply(message, scope, language, "", conversation_history)
+                if scope and terms else (None, [])
             )
             if answer:
-                names = cards_for_answer(answer, scope) if (
-                    ANSWERED_MARKER in answer and MISSING_FACT_MARKER not in answer
-                ) else []
+                if ANSWERED_MARKER not in answer or MISSING_FACT_MARKER in answer:
+                    names = []
                 text = answer.replace(ANSWERED_MARKER, "").replace(MISSING_FACT_MARKER, "").strip()
                 if names and text:
                     return respond(text, "show-category", response_products=names[:MAX_RESPONSE_PRODUCTS], is_translated=True)
@@ -5906,20 +5923,20 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     description = item.get("description") or item.get("aiDescription") or ""
                     confirmed.append({**item, "description": "\n".join([*grounded, description])})
             if confirmed:
-                analysis = generate_catalogue_answer(
+                confirmed_ids = {item["id"] for item in confirmed}
+                cards = [item for item in matches if item["id"] in confirmed_ids]
+                analysis, named = catalogue_reply(
                     message,
                     confirmed,
                     language,
                     store_policies,
                     conversation_history,
+                    card_scope=cards,
                 )
                 names = ", ".join(noise_features)
                 heading = conversation_text("feature-matches", language, feature=names)
-                confirmed_ids = {item["id"] for item in confirmed}
-                cards = [item for item in matches if item["id"] in confirmed_ids]
                 if analysis and ANSWERED_MARKER in analysis and MISSING_FACT_MARKER not in analysis:
                     text = analysis.replace(ANSWERED_MARKER, "").strip()
-                    named = cards_for_answer(text, cards)
                     if named:
                         heading, cards = text, named
                 return respond(
@@ -5978,19 +5995,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # The seller may have described the feature
         # in words the matcher does not know, so the model gets a look before
         # the customer is told it does not exist.
-        feature_answer = generate_catalogue_answer(
+        feature_answer, named = catalogue_reply(
             message,
             candidates,
             language,
             store_policies,
             conversation_history,
-        ) if candidates else None
+        ) if candidates else (None, [])
 
         if feature_answer and MISSING_FACT_MARKER not in feature_answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 feature_answer = feature_answer.replace(marker, "")
 
-            named = cards_for_answer(feature_answer, candidates)
 
             if named:
                 return respond(
@@ -6513,7 +6529,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             products,
             named_category or session.get("lastCategoryShown"),
         ) if (named_category or session.get("lastCategoryShown")) else []
-        budget_answer = generate_catalogue_answer(
+        budget_answer, named = catalogue_reply(
             message,
             budget_scope or products,
             language,
@@ -6524,7 +6540,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if budget_answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 budget_answer = budget_answer.replace(marker, "")
-            named = cards_for_answer(budget_answer, budget_scope or products)
             return respond(
                 budget_answer.strip(),
                 "show-category",
@@ -6556,7 +6571,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         if use_shown_scope and shown_products:
             scoped_products = shown_products
-        catalogue_answer = generate_catalogue_answer(
+        catalogue_answer, named = catalogue_reply(
             message,
             scoped_products or products,
             language,
@@ -6578,7 +6593,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 catalogue_answer = catalogue_answer.replace(marker, "")
 
-            named = cards_for_answer(catalogue_answer, scoped_products or products)
             return respond(
                 catalogue_answer.strip(),
                 "show-catalog",

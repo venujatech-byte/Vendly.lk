@@ -386,3 +386,35 @@ def test_anc_cards_follow_numbered_answer_not_catalogue_order(chat, shop, monkey
     assert "Anker Soundcore R60i NC" in reply["message"]
     assert [p["name"] for p in reply["products"]] == [shop[2]["name"], shop[1]["name"]]
     assert chat.session["lastShownProductIds"] == [shop[2]["id"], shop[1]["id"]]
+
+
+def test_id_selection_drives_cards_and_channel_choices(chat, shop, monkeypatch):
+    from app.services.whatsapp_messages import format_reply
+    from app.services.messenger_service import _reply_messages
+
+    for product in shop[:3]:
+        product.update(name="Buds", description="ANC supported.")
+    ids = [shop[2]["id"], shop[0]["id"]]
+    monkeypatch.setattr(service, "generate_catalogue_answer", ai_service.generate_catalogue_answer)
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **k: json.dumps({"productIds": ids}))
+    reply = chat.say("Show ANC earbuds")
+    assert [p["id"] for p in reply["products"]] == chat.session["lastShownProductIds"] == ids
+    assert reply["message"].index("2,400") < reply["message"].index("1,800")
+    assert not chat.cart
+    if chat.session.get("channel") in {"whatsapp", "messenger"}:
+        menu = format_reply(reply, reply["message"], "Show ANC earbuds", "/")
+        keys = [row["id"] for row in menu["interactive"]["action"]["sections"][0]["rows"]]
+        if chat.session["channel"] == "messenger":
+            assert [row["payload"] for row in _reply_messages(menu)[-1]["quick_replies"]] == keys
+        assert [menu["menu"][key]["productId"] for key in keys] == ids
+    shop.reverse()
+    assert chat.say("second one")["product"]["id"] == ids[1]
+
+
+@pytest.mark.parametrize("ids", [["other-shop"], ["Echo Pro", "Echo Pro"], [{}], [], "Echo Pro"])
+def test_invalid_selections_cannot_override_feature_filter(chat, shop, monkeypatch, ids):
+    monkeypatch.setattr(service, "generate_catalogue_answer", ai_service.generate_catalogue_answer)
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **k: json.dumps({"productIds": ids}))
+    reply = chat.say("Show ANC earbuds")
+    assert [p["id"] for p in reply["products"]] == ["Echo Pro"]
+    assert "productIds" not in reply["message"] and not chat.cart
