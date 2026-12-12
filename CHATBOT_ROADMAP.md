@@ -4,16 +4,43 @@ Proposed on 13 December 2026 · Website, WhatsApp and Facebook Messenger
 
 **First release goal** — A shopper can ask for a feature in their own words, compare the results, choose “the second one” and order the exact variant shown. The reply, cards, cart and receipt must agree.
 
-The milestones below are proposed work. Their order reflects dependencies. Dates depend on the team, catalogue size and results of the pilot.
+## Branch implementation and rollout
 
-## Starting point
+The shared implementation is on `feature/chatbot-roadmap`. The milestones below remain release criteria. A production pilot, provider comparison and real-device delivery checks are pending.
 
-Vendly already has a shared shopping router, seller policy answers, product search, recommendations, cart and checkout, order tracking and receipt generation. Keep those paths operational during the rollout.
+| Area | What is ready for evaluation | Boundary |
+|---|---|---|
+| Shopping results | The AI can select ordered product IDs from a shop-scoped candidate list. The backend supplies prices, names, cards and the saved order for “second one”. | Older plain-text replies still use name matching. Structured lists show up to 12 website choices or 10 Meta choices per page. Type “show more” for the next page. |
+| Seller knowledge | Edit Product shows detected facts and source lines. Edit the description or additional details to correct them. | Extraction uses patterns for supported specifications on the current record. No backfill or AI-generated product claims are required. Unrecognized specifications can still be answered from descriptions. |
+| Preferences | The shared router understands selected indirect use cases and carries a feature and price ceiling through short refinements. Settings includes AI tone and length. | Preferences are session-scoped. The presets guide generated replies. Built-in checkout prompts keep their own wording. |
+| Search | Keyword ranking now includes multilingual concepts and confirmed listing evidence. A single-shop vector pilot can combine semantic and lexical ranks. | The vector pilot is off by default. Retrieval still starts from the public catalogue. A new inventory revision invalidates the shared catalogue cache. This adds Firestore reads on cache hits. |
+| Checkout | An ordinal, named variant and quantity can resolve to a specific cart line. Warranty and saved policy questions keep an active draft. Interrupted final confirmations require an explicit order command. | Other interruptions need further testing. Use the current confirmation buttons or “confirm order”. |
+| Availability | Eligible feature searches offer an alert. The seller inbox groups the most recent missing feature per loaded conversation. | One watch per session. This dashboard covers loaded conversations, not a historical report. |
+| Media | Type “photo search” before sending a product photo. Website voice dictation produces an editable draft. Supported Meta voice messages require a confirmation tap. | Photo search reads printed model labels. It does not identify arbitrary objects by appearance. Provider-dependent features require configuration below. |
 
-- [Chat router](backend/app/services/public_chat_service.py) currently resolves some cards from names in generated text. The numbered-list fix in `0a8ccac` reduces mismatches, but similar names and omitted models remain risks.
-- [AI service](backend/app/services/ai_service.py) ranks larger catalogues by word overlap and sends up to 24 candidates for catalogue answers. An indirect request can miss the right item before the model sees it.
-- An unavailable-feature request currently alerts the seller. Follow-up is manual. Until automatic subscriptions exist, avoid promising an automatic message.
-- The [audit](CHATBOT_AUDIT.md) documents [163 shopping questions](CHATBOT_QUESTIONS.md) and [520 multilingual listing questions](CHATBOT_LISTING_QUESTIONS.md). These provide regression cases. They do not establish live answer quality.
+### Local verification
+
+Run from `backend/` with the project's virtual environment. The normal suite uses fresh sessions for the 520 listing questions. The expanded run repeats each question with another product selected, a non-empty cart and an outdated product list.
+
+```sh
+VENDLY_CHAT_MATRIX=1 .venv/bin/python -m pytest -q tests/test_listing_questions.py
+.venv/bin/python -m pytest -q --ignore=tests/test_listing_questions.py
+```
+
+On 13 December 2026 the expanded listing run passed 6,243 tests. The rest of the suite passed 1,952 tests. The two disjoint runs total 8,195 passing tests. The frontend production build and lint passed. Vite warned about chunks larger than 500 kB.
+
+The expanded listing matrix covers 2,080 question/context pairs, giving 6,240 channel checks. These are 520 distinct messages. The tests disable live AI for that matrix. Separate tests simulate provider output, signed inbound Meta events, outbound menus and receipts. Run `npm run build` and `npm run lint` from `frontend/`.
+
+### Optional pilot configuration
+
+Keep credentials in the backend environment. Start with synthetic shop data. Review data handling and retention with the operator of each provider before introducing customer data.
+
+1. **Vector search.** Set `SHOPPING_VECTOR_SHOP` to a single business ID. Set `SHOPPING_EMBEDDING_URL` to a full HTTPS endpoint accepting OpenAI-compatible embeddings requests, plus `SHOPPING_EMBEDDING_MODEL` and, if needed, `SHOPPING_EMBEDDING_KEY`. The indexer submits the shop's active product names, brands, categories and both description fields in batches. The lookup submits short classifier search hints. Keep personal data out of both. Configure a Firestore cosine-compatible vector index for the `shoppingVectors` collection on field `embedding` with the model's dimension (up to 2,048). Keep this collection private to the server.
+2. From `backend/`, preview changes with `.venv/bin/python scripts/index_shopping_vectors.py BUSINESS_ID`. Adding `--apply` calls the provider and writes or deletes vectors. Run again after listing or model changes. The script stores a vector and a hash of the model and listing. Search ignores stale or out-of-scope records. Only candidate sets above 24 with shopping hints use the pilot. Clear the shop setting to revert to local ranking.
+3. **Availability.** Customers reply “notify me” within 20 minutes to opt in for 30 days. “stop alerts” cancels. A watch can trigger on the next browsing turn. To check between visits, preview with `.venv/bin/python scripts/process_shopping_alerts.py BUSINESS_ID`. Scheduling this command with `--send` enables delivery. It writes website chat messages and uses existing Meta senders only within an eligible inbound window. No scheduler is installed by this branch. The pilot scans the active shop catalogue per eligible watch. Measure reads before scaling. A transaction consumes the watch before delivery to prevent duplicate sends. Unconfirmed Meta delivery flags the chat for manual review.
+4. **Media.** Set `SHOPPING_VISION_MODEL` to a compatible vision model on the configured primary AI endpoint. A browsing customer has two minutes after “photo search” to send an uncaptioned product image. Only the resized image is submitted for label reading. The search path saves the response, without storing the original photo in Vendly. Ordinary attachments and payment uploads keep their existing paths. Set `SHOPPING_VOICE_ENABLED=true` and configure `GROQ_API_KEY` to transcribe supported Meta voice notes during browsing. Transcription sends audio to the configured speech endpoint. The preview can be stored in the existing event and menu records. Website dictation depends on browser speech recognition. Leave the media settings unset to disable external media processing in the backend.
+
+The [initial audit](CHATBOT_AUDIT.md), [163 shopping questions](CHATBOT_QUESTIONS.md) and [520 multilingual listing questions](CHATBOT_LISTING_QUESTIONS.md) document the starting point.
 
 ## Milestones
 
@@ -32,11 +59,11 @@ Checkout and seller feedback can proceed independently of the retrieval pilot on
 
 ## First sprint — keep the selected product consistent
 
-- [ ] **QA** — Save fixtures with similar names, missing features, duplicate names, multiple variants and two shops selling the same model. Record expected ordered IDs, answer facts, language, cart changes and follow-up targets.
-- [ ] **Backend** — In `catalogue_entry`, include stable identifiers for eligible products. Ask the model for ordered product IDs and short supported reasons. Reject unknown, duplicate, unpublished or cross-shop IDs. Keep a deterministic fallback for malformed responses and provider outages.
-- [ ] **Backend** — Build names, prices, numbering, images and `lastShownProductIds` from one validated list. Apply channel limits before numbering. Recheck the chosen variant and current price before checkout. Ask again if the offer changed.
-- [ ] **Channel integration** — Verify website cards, WhatsApp choices and Messenger buttons against the same fixture. Keep equivalent choices available through pagination when layouts differ.
-- [ ] **QA** — Extend [shopping tests](backend/tests/test_shopping_questions.py), [card matching tests](backend/tests/test_products_named_in.py) and [messaging tests](backend/tests/test_whatsapp_pilot.py). Replay the examples below before enabling the new path for a pilot shop.
+- [x] **QA** — Save fixtures with similar names, missing features, duplicate names, multiple variants and two shops selling the same model. Record expected ordered IDs, answer facts, language, cart changes and follow-up targets.
+- [x] **Backend** — In `_catalogue_rows`, include stable identifiers for eligible products. Ask the model for ordered product IDs and short supported reasons. Reject unknown, duplicate, unpublished or cross-shop IDs. Keep a deterministic fallback for malformed responses and provider outages.
+- [x] **Backend** — Build names, prices, numbering, images and `lastShownProductIds` from one validated list. Apply channel limits before numbering. Recheck the chosen variant and current price before checkout. Ask again if the offer changed.
+- [x] **Channel integration** — Verify website cards, WhatsApp choices and Messenger buttons against the same fixture. Keep equivalent choices available through pagination when layouts differ.
+- [x] **QA** — Extend [shopping tests](backend/tests/test_shopping_questions.py), [card matching tests](backend/tests/test_products_named_in.py) and [messaging tests](backend/tests/test_whatsapp_pilot.py). Replay the examples below before enabling the new path for a pilot shop.
 
 | Customer input or event | Expected behaviour |
 |---|---|
