@@ -194,6 +194,8 @@ def _reply(database, settings, sender_ref, business_id, message):
         text = content.get("body") if kind == "text" else ""
         text = str(text or "Customer sent an attachment or selected a button.")[:2000]
         reference = database.collection("publicChatSessions").document(session_id)
+        if text.casefold().strip() == "stop alerts":
+            reference.update({"availabilityOffer": None, "availabilityWatch": None})
         save_chat_message(reference, "customer", text, session=session, remember_for_ai=False)
         notify_seller_attention(database, reference, business_id, text, reason="ai-paused")
         return None

@@ -1907,7 +1907,10 @@ def claim_availability_alert(database, reference, watch):
     @google_firestore.transactional
     def claim(transaction):
         current = reference.get(transaction=transaction).to_dict() or {}
-        if current.get("availabilityWatch") != watch or current.get("aiPaused"):
+        if (current.get("availabilityWatch") != watch or current.get("aiPaused")
+                or current.get("state") != "browsing" or current.get("status") != "active"
+                or current.get("businessId") != watch.get("businessId")
+                or watch["expiresAt"] <= datetime.now(timezone.utc)):
             return False
         transaction.update(reference, {"availabilityWatch": None})
         return True
@@ -3272,6 +3275,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     )
 
     if session.get("aiPaused", False):
+        if message.casefold().strip() == "stop alerts":
+            session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": None})
         notify_seller_attention(
             database,
             session_snapshot.reference,
@@ -5672,6 +5677,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         filters = sorted(set(terms))
         if category in catalogue_categories(products) and filters and set(filters) <= set(FEATURE_PATTERNS):
             offer = {"category": category, "terms": filters, "language": reply_language,
+                     "businessId": session["businessId"], "proactive": True,
                      "ceilingMinor": budget_ceiling(shopping_budget) if shopping_budget else None,
                      "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20)}
             session_snapshot.reference.update({"availabilityOffer": offer,

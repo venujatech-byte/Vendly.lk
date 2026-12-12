@@ -101,14 +101,14 @@ CONVERSATION_TEXT = {
         "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",
     ),
     "stock-invite": (
-        "Reply ‘notify me’ for a one-time update when you next chat here.",
-        "මේ chat එකට ආයෙත් ආවම දැනගන්න ‘notify me’ එවන්න.",
-        "இந்த உரையாடலில் அடுத்த முறை தகவல் பெற ‘notify me’ என்று அனுப்புங்கள்.",
+        "Reply ‘notify me’ for one availability alert in this chat within 30 days.",
+        "දින 30ක් ඇතුළත මේ chat එකට එක දැනුම්දීමක් ගන්න ‘notify me’ එවන්න.",
+        "30 நாட்களுக்குள் இங்கு ஒரு முறை தகவல் பெற ‘notify me’ அனுப்புங்கள்.",
     ),
     "stock-saved": (
-        "I’ll check when you return to this chat. Send ‘stop alerts’ to cancel.",
-        "ආයෙත් මෙතැනට ආවම බලන්නම්. නවත්වන්න ‘stop alerts’ එවන්න.",
-        "மீண்டும் இங்கே வரும்போது பார்க்கிறேன். நிறுத்த ‘stop alerts’ அனுப்புங்கள்.",
+        "I’ll check for a match for 30 days. Send ‘stop alerts’ to cancel.",
+        "දවස් 30ක් බලන්නම්. නවත්වන්න ‘stop alerts’ එවන්න.",
+        "30 நாட்களுக்குத் தேடுகிறேன். நிறுத்த ‘stop alerts’ அனுப்புங்கள்.",
     ),
     "stock-stop": ("Alerts are off.", "දැනුම්දීම් නතර කළා.", "அறிவிப்புகள் நிறுத்தப்பட்டன."),
     "stock-found": ("Now available: {product} · {price}", "දැන් තියෙනවා: {product} · {price}",
@@ -197,8 +197,8 @@ CONVERSATION_TEXT = {
 
 
 ROMANIZED_SHOP_TEXT = {
-    "stock-invite": "Me chat ekata aye awama danaganna 'notify me' kiyanna.",
-    "stock-saved": "Aye me chat ekata awama balannam. Nawathanna 'stop alerts' kiyanna.",
+    "stock-invite": "Dawas 30 athulatha me chat ekata eka alert ekak ganna 'notify me' kiyanna.",
+    "stock-saved": "Dawas 30k balannam. Nawathanna 'stop alerts' kiyanna.",
     "stock-stop": "Hari, alerts nawaththuwa.",
     "stock-found": "Dan thiyenawa: {product} · {price}",
     "warranty-months": "{product} ekata months {months} warranty ekak thiyenawa.",
