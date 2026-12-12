@@ -35,7 +35,7 @@ from app.services.ai_service import (
     generate_comparison_answer,
     generate_product_answer,
     generate_storefront_intent,
-    generate_whatsapp_general_answer,
+    generate_general_answer,
     shopping_reply_language,
     translate_chat_message,
 )
@@ -3235,9 +3235,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     is_meta_chat = session.get("channel") in META_CHAT_CHANNELS
     whatsapp_webhook = is_meta_chat and has_request_context() and getattr(g, "whatsapp_pilot", False)
     shopping_ai_enabled = whatsapp_webhook and (
-        session.get("channel") == "messenger" or current_app.config.get("WHATSAPP_SHOPPING_AI_ENABLED")
+        session.get("channel") == "messenger" or current_app.config.get("WHATSAPP_SHOPPING_AI_ENABLED", True)
     )
     whatsapp_shopping = False
+    if has_request_context():
+        g.shopping_context = None
     if whatsapp_webhook:
         # Restrict provider calls to public shopping and screen common contact/order identifiers.
         whatsapp_shopping = (
@@ -3318,42 +3320,42 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         name: pattern for name, pattern in NOISE_FEATURES.items() if pattern.search(catalogue_query)
     }
     shopping_budget = SHOPPING_BUDGET.search(catalogue_query) or PRICE_SUFFIX.search(catalogue_query)
-    whatsapp_preferences = {}
-    if is_meta_chat:
-        # Build context from this store's current public products and bounded shopping fields.
-        stored = session.get("whatsappPreferences") or {}
-        whatsapp_preferences = {
-            "budget": stored.get("budget") if type(stored.get("budget")) is int else None,
-            "features": [item for item in stored.get("features", []) if item in WHATSAPP_PREFERENCES],
-            "budgetCategory": stored.get("budgetCategory"),
-            "needsBudget": bool(stored.get("needsBudget")),
+    # Build context from this store's current public products and bounded shopping fields.
+    stored = session.get("whatsappPreferences") or {}
+    preferences = {
+        "budget": stored.get("budget") if type(stored.get("budget")) is int else None,
+        "features": [item for item in stored.get("features", []) if item in WHATSAPP_PREFERENCES],
+        "budgetCategory": stored.get("budgetCategory"),
+        "needsBudget": bool(stored.get("needsBudget")),
+    }
+    if current_state == "browsing" and not whatsapp_button:
+        if lowered_message in WHATSAPP_PREFERENCES or re.search(
+            r"\b(?:with|prefer|looking for|want|need|must|ona|venum)\b", lowered_message,
+        ):
+            features = [item for item in sorted(WHATSAPP_PREFERENCES)
+                        if re.search(rf"\b{item}\b", lowered_message)]
+            if features:
+                preferences["features"] = features
+    if has_request_context() and (whatsapp_shopping or (
+        not is_meta_chat and current_state in {"browsing", "clarifying-scope"}
+    )):
+        shown_ids = session.get("lastShownProductIds") or []
+        by_id = {item["id"]: item["name"] for item in products}
+        budget_category = preferences["budgetCategory"] or session.get("lastCategoryShown")
+        g.shopping_context = {
+            "selected": by_id.get(session.get("selectedProductId")),
+            "shown": [by_id[key] for key in shown_ids[:10] if key in by_id],
+            "category": budget_category if budget_category in catalogue_categories(products) else None,
+            "budgetLKR": preferences["budget"],
+            "preferences": preferences["features"],
         }
-        if current_state == "browsing" and not whatsapp_button:
-            if lowered_message in WHATSAPP_PREFERENCES or re.search(
-                r"\b(?:with|prefer|looking for|want|need|must|ona|venum)\b", lowered_message,
-            ):
-                features = [item for item in sorted(WHATSAPP_PREFERENCES)
-                            if re.search(rf"\b{item}\b", lowered_message)]
-                if features:
-                    whatsapp_preferences["features"] = features
-        if whatsapp_shopping:
-            shown_ids = session.get("lastShownProductIds") or []
-            by_id = {item["id"]: item["name"] for item in products}
-            budget_category = whatsapp_preferences["budgetCategory"] or session.get("lastCategoryShown")
-            g.whatsapp_shopping_context = {
-                "selected": by_id.get(session.get("selectedProductId")),
-                "shown": [by_id[key] for key in shown_ids[:10] if key in by_id],
-                "category": budget_category if budget_category in catalogue_categories(products) else None,
-                "budgetLKR": whatsapp_preferences["budget"],
-                "preferences": whatsapp_preferences["features"],
-            }
     # An explicit checkout reply should take precedence over an AI guess.
     checkout_reply = current_state == "browsing" and bool(cart_summary) and is_finished_selecting_items(message)
     # One AI call reads the whole sentence for both intent and language, so a
     # code-mixed message like "මට black bag එකක් order කරන්න ඕන" is understood
     # even though no phrase list contains that combination. The keyword ladder
     # below stays as the fallback for when the provider is unavailable.
-    budget_reply = is_meta_chat and whatsapp_preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
+    budget_reply = preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
     ai_intent = {} if private_reply or checkout_reply or whatsapp_button or budget_reply else storefront_intent(
         message,
         products,
@@ -3545,9 +3547,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         if pending_variant_id != "unchanged":
             changes["pendingVariantId"] = pending_variant_id or ""
+        if preferences != stored and (stored or any(preferences.values())):
+            changes["whatsappPreferences"] = preferences
         if is_meta_chat:
-            if whatsapp_preferences != (session.get("whatsappPreferences") or {}):
-                changes["whatsappPreferences"] = whatsapp_preferences
             if offer_seller:
                 changes["whatsappPendingHandoff"] = {
                     "question": message, "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20),
@@ -3633,7 +3635,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             if not lowered_message[ordinal.end():].strip(" ?.!,"):
                 return product_overview(referenced_product)
 
-        if shown_products and (use_shown_scope or is_meta_chat) and CHEAPEST_SHOWN.fullmatch(shown_query):
+        if shown_products and CHEAPEST_SHOWN.fullmatch(shown_query):
             priced = [item for item in shown_products if item.get("sellingPriceMinor", 0) > 0]
             if priced:
                 cheapest = min(priced, key=lambda item: item["sellingPriceMinor"])
@@ -3644,30 +3646,32 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     is_translated=True,
                 )
 
-    if is_meta_chat and current_state == "browsing" and not whatsapp_button:
+    if current_state == "browsing" and not whatsapp_button:
         if lowered_message.rstrip(".! ") in {"thanks", "thank you", "thx", "sthuthi", "ස්තුතියි", "நன்றி", "nandri"}:
             return respond(conversation_text("thanks", language), "conversation", is_translated=True)
 
         # Keep a one-question budget exchange working even when both AI providers are down.
         budget_category = corrected_category or find_category_request(catalogue_query, products, require_cue=False)
         budget_match = shopping_budget or (
-            WHATSAPP_AMOUNT.fullmatch(message) if whatsapp_preferences["needsBudget"] else None
+            WHATSAPP_AMOUNT.fullmatch(message) if preferences["needsBudget"] else None
         )
-        if budget_match and not use_shown_scope and not (budget_category and shopping_budget):
+        if budget_match and not use_shown_scope and (budget_reply or (
+            not budget_category and not session.get("lastCategoryShown")
+        )):
             budget = budget_amount(budget_match)
-            category = budget_category or whatsapp_preferences["budgetCategory"] or session.get("lastCategoryShown")
+            category = budget_category or preferences["budgetCategory"] or session.get("lastCategoryShown")
             scope = category_products(products, category) if category in catalogue_categories(products) else products
             matches = sorted(
                 within_budget(scope, budget_match),
                 key=lambda item: item["sellingPriceMinor"],
             )
-            features = whatsapp_preferences["features"]
-            previous_category = whatsapp_preferences["budgetCategory"] or session.get("lastCategoryShown")
+            features = preferences["features"]
+            previous_category = preferences["budgetCategory"] or session.get("lastCategoryShown")
             if budget_category and budget_category != previous_category:
                 features = [item for item in features if re.search(rf"\b{item}\b", lowered_message)]
             if features:
                 matches = products_with_features(matches, features)
-            whatsapp_preferences.update(budget=budget, budgetCategory=category, features=features, needsBudget=not matches)
+            preferences.update(budget=budget, budgetCategory=category, features=features, needsBudget=not matches)
             return respond(
                 conversation_text("budget-matches" if matches else "budget-missing", language,
                                   amount=money_text(budget * 100)),
@@ -3676,10 +3680,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if budget_category and not shopping_budget and re.search(
             r"\b(?:cheap|affordable|low[- ]cost|budget|aduwata|malivu)\b", lowered_message,
         ):
-            whatsapp_preferences.update(budgetCategory=budget_category, needsBudget=True)
+            preferences.update(budgetCategory=budget_category, needsBudget=True)
             return respond(conversation_text("budget", language), "collect-budget", is_translated=True)
 
-    if is_meta_chat and cart_summary and current_state in {
+    if cart_summary and current_state in {
         "browsing", "awaiting-confirmation", *WHATSAPP_CART_EDIT_STATES,
     }:
         # Handle a clear cart correction without interpreting it as a name or address.
@@ -3718,14 +3722,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             return respond(update, "edit-cart", next_state=next_state, is_translated=True)
 
     noise_definition = re.fullmatch(r"what (?:is (?:anc|enc)|does (?:anc|enc) mean)[?!. ]*", lowered_message)
-    if is_meta_chat and current_state == "browsing" and intent_is("general_question") and (
+    if current_state == "browsing" and intent_is("general_question") and (
         not noise_features or noise_definition
     ) and not (
         is_delivery_fee_question(message) or is_delivery_time_question(message) or is_location_question(message)
         or exact_product_mentions(message, products) or referenced_product or points_to_list
         or named_scope or wants_a_recommendation(message) or wants_a_comparison(message)
     ):
-        answer = generate_whatsapp_general_answer(message, language)
+        answer = generate_general_answer(message, language)
         if answer:
             return respond(answer, "conversation", is_translated=True)
 
@@ -5089,7 +5093,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             session.get("pendingVariantId", ""),
         )
         wanted_quantity = quantity_from_message(message, ai_intent.get("quantity"))
-        if is_meta_chat and not wanted_quantity:
+        if not wanted_quantity:
             count = lowered_message.rstrip(".!? ").removeprefix("make it ").removesuffix(" please")
             wanted_quantity = WHATSAPP_COUNTS.get(count, 0)
 
@@ -5396,6 +5400,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 "cartSubtotalMinor": 0,
                 "customerDraft": customer_draft,
                 "order": order,
+                "shopName": catalog["business"].get("name", ""),
             }
 
         if changes_order:
@@ -5842,9 +5847,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if shopping_budget:
             matches = within_budget(matches, shopping_budget)
             feature_message = feature_message.replace(shopping_budget[0], "")
-            if is_meta_chat:
-                whatsapp_preferences.update(budget=budget_amount(shopping_budget), budgetCategory=category_name,
-                                            needsBudget=not matches)
+            preferences.update(budget=budget_amount(shopping_budget), budgetCategory=category_name,
+                                        needsBudget=not matches)
             if not matches and not noise_features:
                 return respond(conversation_text("budget-missing", language, amount=money_text(
                     budget_amount(shopping_budget) * 100)), "conversation", is_translated=True)
@@ -6511,7 +6515,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             )
 
     if not is_simple_greeting and (
-        whatsapp_shopping
+        (has_request_context() and getattr(g, "shopping_context", None))
         or (wants_catalog and search_terms)
         or intent_is("product_question", "policy_question", "unknown")
     ):
@@ -6551,7 +6555,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 "show-catalog",
                 next_state="browsing",
                 response_products=(
-                    named if is_meta_chat or search_terms else named or scoped_products or products
+                    named if search_terms else named or scoped_products or products
                 )[:MAX_RESPONSE_PRODUCTS],
                 selected_product_id=(
                     named[0]["id"] if len(named) == 1 else "unchanged"

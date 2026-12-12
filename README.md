@@ -141,7 +141,9 @@ Set `FRONTEND_PUBLIC_URL` and `BACKEND_PUBLIC_URL` to your HTTPS origins. Messen
 3. Copy the callback URL from Vendly. Add it to your Meta Messenger webhook with the same verify token and subscribe the Page to `messages`. For a **Get Started** button, set the payload to `GET_STARTED` and also subscribe to `messaging_postbacks`. If you subscribe the Page through the Graph API, the token also needs `pages_manage_metadata`.
 4. Send a message to the Page from a Meta app test account. Check the reply in Messenger and open **Customer Messages** in Vendly to test the pause control and manual replies. Serving the public may require Meta App Review and Advanced Access for `pages_messaging`.
 
-Messenger uses the standard 24-hour reply window. Bank transfer instructions and receipts use the private Vendly payment link. Other customer photo uploads go through the storefront chat.
+Messenger uses the standard 24-hour reply window. WhatsApp and Messenger share the storefront’s shopping logic. Both send product galleries, selectable actions and comparison images. Customer photos use private chat attachments unless the customer is submitting a review. Bank transfer instructions and payment proof uploads use the private Vendly payment link.
+
+After checkout both messaging channels send an itemized PNG order receipt. The receipt uses the confirmed prices, delivery fee and total. Payment verification remains separate. The retry record keeps the remaining messages so a failed image upload can resume without a second checkout.
 
 See [Meta’s Messenger webhook documentation](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-messenger/) and [Messenger Send API documentation](https://developers.facebook.com/docs/messenger-platform/send-messages/).
 

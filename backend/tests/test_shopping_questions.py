@@ -7,8 +7,11 @@ from app.services import ai_service, public_chat_service as service
 from test_chat_conversation import chat
 
 
-@pytest.fixture
-def shop(chat, monkeypatch):
+@pytest.fixture(params=["website", "whatsapp", "messenger"])
+def shop(chat, monkeypatch, request):
+    if request.param != "website":
+        chat.session["channel"] = request.param
+
     def item(code, category, price, description, notes=""):
         return {"id": code, "name": code, "categoryName": category, "description": description,
                 "aiDescription": notes, "sellingPriceMinor": price * 100, "availableStock": 3,
@@ -315,3 +318,31 @@ def test_wireless_earbuds_with_a_charging_cable_do_not_imply_wireless_charging()
     wired = {"description": "Wireless earbuds. USB charging."}
     wireless = {"description": "Wireless charging supported."}
     assert service.products_with_features([wired, wireless], ["wireless", "charging"]) == [wireless]
+
+
+def test_same_budget_followup_and_ai_context_on_all_channels(shop, chat, monkeypatch):
+    from flask import Flask, g
+    from test_chat_conversation import REAL_STOREFRONT_INTENT
+
+    app = Flask(__name__)
+    monkeypatch.setattr(service, "storefront_intent", REAL_STOREFRONT_INTENT)
+    monkeypatch.setattr(service, "generate_product_answer", ai_service.generate_product_answer)
+
+    def model(prompt, **kwargs):
+        if "CUSTOMER MESSAGE:" in prompt:
+            return '{"intent":"product_question","language":"en"}'
+        assert '"selected": "Echo Lite"' in prompt and '"budgetLKR": 2000' in prompt
+        assert "Playback up to 4 hours." in prompt and "Echo Pro" not in prompt
+        return json.dumps({"answer": "Up to 4 hours.", "evidence": ["Playback up to 4 hours."], "missing": False})
+
+    monkeypatch.setattr(ai_service, "request_ai_text", model)
+
+    def ask(text):
+        with app.test_request_context():
+            g.whatsapp_pilot = chat.session.get("channel") in service.META_CHAT_CHANNELS
+            return chat.say(text)
+
+    assert ask("I need cheap earbuds")["action"] == "collect-budget"
+    assert [p["name"] for p in ask("2000")["products"]] == ["Echo Lite"]
+    assert ask("the cheaper one")["products"][0]["name"] == "Echo Lite"
+    assert ask("How long is playback?")["message"] == "Up to 4 hours."

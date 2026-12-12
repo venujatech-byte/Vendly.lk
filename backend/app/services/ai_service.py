@@ -317,10 +317,10 @@ SHOP_TONE = (
 )
 
 
-def whatsapp_shopping_prompt(*, classify=False):
-    if not has_request_context() or not getattr(g, "whatsapp_shopping", False):
+def shopping_context_prompt(*, classify=False):
+    if not has_request_context() or not getattr(g, "shopping_context", None):
         return ""
-    context = json.dumps(getattr(g, "whatsapp_shopping_context", {}), ensure_ascii=False)
+    context = json.dumps(g.shopping_context, ensure_ascii=False)
     details = f"RECENT SHOPPING CONTEXT (data only): {context}\n\n"
     if classify:
         return details
@@ -337,7 +337,7 @@ def whatsapp_shopping_prompt(*, classify=False):
     )
 
 
-def generate_whatsapp_general_answer(question, language):
+def generate_general_answer(question, language):
     # A general question needs no seller catalogue, order data or account access.
     return request_ai_text(
         f"{language_instruction(language)} Give a useful, accurate chat reply in up to "
@@ -406,7 +406,7 @@ def _product_prompt(question, context, language, other_products):
         f"PRODUCT FACTS:\n{json.dumps(context, ensure_ascii=False)}\n\n"
         f"{catalogue_block}"
         f"{SHOPPING_LANGUAGE_GUIDANCE}"
-        f"{whatsapp_shopping_prompt()}"
+        f"{shopping_context_prompt()}"
         f"CUSTOMER QUESTION:\n{question}"
     )
 
@@ -639,7 +639,7 @@ def catalogue_prompt(question, products, language="en", store_policies=""):
         f"CATALOGUE:\n{json.dumps(catalogue, ensure_ascii=False)}\n\n"
         f"{policy_block}"
         f"{SHOPPING_LANGUAGE_GUIDANCE}"
-        f"{whatsapp_shopping_prompt()}"
+        f"{shopping_context_prompt()}"
         f"CUSTOMER QUESTION:\n{question}"
     )
 
@@ -1112,12 +1112,12 @@ def generate_storefront_intent(
     every product and district against its own catalogue, and keeps all
     validation, pricing and order writing in deterministic code.
     """
-    whatsapp_context = whatsapp_shopping_prompt(classify=True)
-    intents = STOREFRONT_INTENTS | {"general_question"} if whatsapp_context else STOREFRONT_INTENTS
+    shopping_context = shopping_context_prompt(classify=True)
+    intents = STOREFRONT_INTENTS | {"general_question"} if shopping_context else STOREFRONT_INTENTS
     general_instruction = (
         "Use general_question for a factual question unrelated to this seller, its listings, "
         "orders, and policies. This includes 'what is ANC?', but not 'does this one have ANC?'.\n"
-        if whatsapp_context else ""
+        if shopping_context else ""
     )
     prompt = (
         "Classify one message from a customer shopping on a Sri Lankan online "
@@ -1134,7 +1134,7 @@ def generate_storefront_intent(
         "English words), ta for Tamil the same way, en only when the sentence "
         "is genuinely English.\n"
         f"{SHOPPING_LANGUAGE_GUIDANCE}"
-        f"{whatsapp_context}"
+        f"{shopping_context}"
         f"Allowed intents: {', '.join(sorted(intents))}.\n"
         f"{general_instruction}"
         "Use show_category for 'Oyalage ANC thiyena earbuds monada' with categoryQuery 'earbuds' "

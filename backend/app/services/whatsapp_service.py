@@ -24,7 +24,7 @@ from app.services.public_chat_service import (
 from app.services.whatsapp_connection_service import seller_whatsapp_config
 from app.services.whatsapp_messages import (
     GREETINGS, LANGUAGES, conversation_text, format_reply, language_prompt,
-    render_comparison_image, selected_action,
+    order_receipts, render_comparison_image, render_order_receipt, selected_action,
 )
 
 
@@ -208,17 +208,22 @@ def _reply(database, settings, sender_ref, business_id, message):
         raw_body = action["text"]
     elif kind == "text":
         raw_body = (message.get("text") or {}).get("body")
-    elif kind == "image" and not session.get("newWhatsAppChat"):
+    elif kind == "image":
         if session.get("state") == "completed" and session.get("orderId"):
             _, order, _ = _payment_order(database, database.collection("publicChatSessions").document(session_id),
                                          session["orderId"], business_id, channel)
             if can_report_chat_transfer(order):
                 return f"Upload the receipt and enter the amount on Vendly: {_payment_url(settings, session_id, order['id'])}"
-        if channel == "messenger":
-            return f"Please describe what you need here, or use the store chat to upload your photo: {storefront}"
         media = message.get("image") or {}
+        if channel == "messenger":
+            try:
+                image = _read_photo(media.get("url"), messenger=True)
+            except (httpx.HTTPError, ValueError, TypeError):
+                return f"I couldn’t open that photo. Please upload it in the store chat: {storefront}"
+        else:
+            image = _download_image(settings, media.get("id"))
         return attach_public_chat_image(database, session_id, token, {
-            "image": _download_image(settings, media.get("id")),
+            "image": image,
             "caption": str(media.get("caption") or "")[:300],
         })["message"]
     else:
@@ -288,14 +293,25 @@ def _reply(database, settings, sender_ref, business_id, message):
     text = response.get("message") or "Ask for a product by name, or reply 'seller' for help."
     order = response.get("order") or {}
     if order.get("paymentRequest"):
-        return f"{text}\n\nPay or upload your receipt on Vendly: {_payment_url(settings, session_id, order['id'])}"
-
-    reply = format_reply(response, text, body, storefront, action)
-    if response.get("comparison") and channel == "whatsapp":
+        reply = f"{text}\n\nPay or upload your receipt on Vendly: {_payment_url(settings, session_id, order['id'])}"
+    else:
+        reply = format_reply(response, text, body, storefront, action)
+    if response.get("action") == "order-confirmed" and order.get("items"):
+        if isinstance(reply, str):
+            reply = {"fallback": reply}
+        reply["followups"] = order_receipts(order, response.get("shopName"))
+    if response.get("comparison"):
         try:
             image_bytes = render_comparison_image(
                 response.get("products"), response.get("comparisonMarkdown"), response.get("language", "en"),
             )
+            if image_bytes and channel == "messenger":
+                if isinstance(reply, str):
+                    reply = {"fallback": reply}
+                # Limit the size of the retry record stored with this event.
+                if len(image_bytes) < 750_000:
+                    reply.setdefault("followups", []).append({"comparisonPng": image_bytes})
+                return reply
             media_id = _upload_whatsapp_image(settings, image_bytes) if image_bytes else None
         except Exception as error:
             current_app.logger.warning("WhatsApp comparison image preparation failed (%s).", type(error).__name__)
@@ -322,22 +338,32 @@ def _download_image(settings, media_id):
         )
         lookup.raise_for_status()
         url = lookup.json()["url"]
-        parts = urlsplit(url)
-        if (parts.scheme, parts.netloc) != ("https", "lookaside.fbsbx.com"):
-            raise ValueError("Unexpected media host")
-        with httpx.stream("GET", url, headers=headers, timeout=5) as response:
-            response.raise_for_status()
-            mime = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-            if mime not in {"image/jpeg", "image/png"}:
-                raise ValueError("Unsupported media type")
-            data = bytearray()
-            for chunk in response.iter_bytes(chunk_size=65536):
-                data.extend(chunk)
-                if len(data) > MAX_IMAGE_BYTES:
-                    raise ValueError("Image too large")
-        return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        return _read_photo(url, headers=headers)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
         raise ApiError("whatsapp_image_invalid", "This WhatsApp image could not be opened.", 422) from error
+
+
+def _read_photo(url, *, headers=None, messenger=False):
+    # Messenger supplies signed CDN links. Never forward a Page token or follow a redirect.
+    if not isinstance(url, str) or len(url) > 8192:
+        raise ValueError("Invalid media URL")
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not (
+        parts.netloc == "lookaside.fbsbx.com" or
+        messenger and re.fullmatch(r"[a-z0-9.-]+\.fbcdn\.net", parts.netloc)
+    ):
+        raise ValueError("Unexpected media host")
+    with httpx.stream("GET", url, headers=headers, timeout=8, follow_redirects=False) as response:
+        response.raise_for_status()
+        mime = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if mime not in {"image/jpeg", "image/png", "image/webp"}:
+            raise ValueError("Unsupported media type")
+        data = bytearray()
+        for chunk in response.iter_bytes(chunk_size=65536):
+            data.extend(chunk)
+            if len(data) > MAX_IMAGE_BYTES:
+                raise ValueError("Image too large")
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def _text_messages(text):
@@ -362,7 +388,7 @@ def _post_message(settings, recipient, payload):
     )
 
 
-def _upload_whatsapp_image(settings, image_bytes):
+def _upload_whatsapp_image(settings, image_bytes, filename="vendly-comparison.png"):
     proof = hmac.new(
         settings["APP_SECRET"].encode(), settings["ACCESS_TOKEN"].encode(), hashlib.sha256,
     ).hexdigest()
@@ -371,7 +397,7 @@ def _upload_whatsapp_image(settings, image_bytes):
         headers={"Authorization": f"Bearer {settings['ACCESS_TOKEN']}"},
         params={"appsecret_proof": proof},
         data={"messaging_product": "whatsapp", "type": "image/png"},
-        files={"file": ("vendly-comparison.png", image_bytes, "image/png")},
+        files={"file": (filename, image_bytes, "image/png")},
         timeout=8,
     )
     response.raise_for_status()
@@ -442,7 +468,10 @@ def _send_reply(settings, recipient, reply, event_ref):
             # Checkpoint before each send so retries skip the accepted card and earlier messages.
             if index or reply.get("interactive"):
                 event_ref.update({"reply": {"followups": messages[index:]}})
-            if "comparisonMediaId" in item:
+            if "receipt" in item:
+                media = _upload_whatsapp_image(settings, render_order_receipt(item["receipt"]), "vendly-order.png")
+                response = _post_message(settings, recipient, {"type": "image", "image": {"id": media}})
+            elif "comparisonMediaId" in item:
                 try:
                     response = _post_message(settings, recipient, {
                         "type": "image", "image": {"id": item["comparisonMediaId"]},
@@ -460,7 +489,7 @@ def _send_reply(settings, recipient, reply, event_ref):
             else:
                 response = _post_message(settings, recipient, _text_payload(item["text"]))
             response.raise_for_status()
-    except httpx.HTTPError as error:
+    except (httpx.HTTPError, ValueError, OSError) as error:
         # Avoid logging provider bodies, customer messages or access tokens.
         raise ApiError("whatsapp_delivery_failed", "WhatsApp reply could not be delivered.", 503) from error
 

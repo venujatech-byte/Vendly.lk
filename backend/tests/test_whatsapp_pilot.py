@@ -43,7 +43,7 @@ def pilot(monkeypatch):
     sent = Mock(return_value=httpx.Response(200, request=httpx.Request("POST", "https://example.test")))
     monkeypatch.setattr(whatsapp_service.httpx, "post", sent)
     application = create_app({
-        "TESTING": True, "WHATSAPP_PILOT": SETTINGS, "FRONTEND_PUBLIC_URL": "https://shop.example.test",
+        "TESTING": True, "AI_PROVIDER": "none", "WHATSAPP_PILOT": SETTINGS, "FRONTEND_PUBLIC_URL": "https://shop.example.test",
     })
     return application, store, sent
 
@@ -1008,3 +1008,109 @@ def test_whatsapp_retrieves_specs_for_an_unlisted_code_mixed_question(pilot, mon
     client = application.test_client()
     assert webhook(client, message_id="monitor", text=question).status_code == 200
     assert sent.call_args.kwargs["json"]["interactive"]["body"]["text"] == reply
+
+
+def messenger_event(client, monkeypatch, mid, payload):
+    settings = {**SETTINGS, "CHANNEL": "messenger", "businessId": "pilot"}
+    monkeypatch.setattr("app.api.whatsapp.seller_connection_config", lambda *a, **k: settings)
+    event = {"sender": {"id": "987654321"}, "recipient": {"id": settings["PHONE_NUMBER_ID"]},
+             "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000), "message": {"mid": mid, **payload}}
+    data = json.dumps({"object": "page", "entry": [{"id": settings["PHONE_NUMBER_ID"], "messaging": [event]}]}).encode()
+    signature = hmac.new(settings["APP_SECRET"].encode(), data, hashlib.sha256).hexdigest()
+    return client.post("/api/v1/webhooks/messenger/pilot", data=data, content_type="application/json",
+                       headers={"X-Hub-Signature-256": f"sha256={signature}"})
+
+
+@pytest.mark.parametrize("channel", ["messenger", "whatsapp"])
+@pytest.mark.parametrize("method", ["cod", "deposit", "paid"])
+def test_receipt_image_retries_without_repeating_checkout(pilot, monkeypatch, channel, method):
+    application, store, sent = pilot
+    client = application.test_client()
+    order = {"id": "1", "orderNumber": "VD-100", "paymentMethod": method, "customerName": "PRIVATE NAME",
+             "bankDetails": {"accountNumber": "PRIVATE NUMBER"}, "subtotalMinor": 250000,
+             "totalAmountMinor": 295000, "deliveryFeeMinor": 45000, "items": [
+                 {"name": "Test Mug", "quantity": 2, "unitPriceMinor": 125000, "lineTotalMinor": 250000},
+             ]}
+    if method != "cod":
+        order["paymentRequest"] = {"message": "PRIVATE NUMBER"}
+    answer = Mock(return_value={"message": "Order VD-100 placed", "order": order, "shopName": "Test Shop",
+                                "action": "order-confirmed", "state": "completed", "suggestions": ["order-status"]})
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    images = []
+
+    def send(url, **kwargs):
+        if "files" in kwargs:
+            filename, png, mime = next(iter(kwargs["files"].values()))
+            assert mime == "image/png" and filename.endswith(".png")
+            assert Image.open(BytesIO(png)).width == 1080
+            images.append(png)
+            if channel == "messenger":
+                assert json.loads(kwargs["data"]["recipient"]) == {"id": "987654321"}
+                assert "filedata" in kwargs["files"]
+            if len(images) == 1:
+                raise httpx.ReadTimeout("interrupted upload")
+        return httpx.Response(200, json={"id": "uploaded"}, request=httpx.Request("POST", url))
+
+    sent.side_effect = send
+
+    def confirm():
+        if channel == "messenger":
+            return messenger_event(client, monkeypatch, "placed", {"text": "confirm order"})
+        return webhook(client, text="confirm order")
+
+    assert confirm().status_code == 503
+    queued, = [doc["reply"] for doc in store.documents.values() if doc.get("state") == "ready"]
+    assert "PRIVATE" not in str(queued) and "VD-100" in str(queued)
+    assert confirm().status_code == 200
+    assert confirm().status_code == 200
+    answer.assert_called_once()
+    assert len(images) == 2 and images[0] == images[1]
+    first = str(sent.call_args_list[0].kwargs["json"])
+    assert "PRIVATE" not in first and "VD-100" in first
+    assert ("/payment#" in first) == (method != "cod")
+    if channel == "whatsapp":
+        assert sent.call_args.kwargs["json"]["image"] == {"id": "uploaded"}
+
+
+def test_messenger_comparison_image_and_product_choices(pilot, monkeypatch):
+    application, _, sent = pilot
+    client = application.test_client()
+    products = [{"id": name, "name": name, "sellingPriceMinor": 250000} for name in ["Blue", "Gold"]]
+    answer = Mock(side_effect=[
+        {"action": "show-category", "state": "browsing", "message": "Compare", "comparison": True,
+         "products": products},
+        {"action": "show-product", "state": "browsing", "message": "Gold", "product": {
+            **products[1], "media": [{"url": "https://example.test/1.jpg"}, {"url": "https://example.test/2.jpg"}],
+        }},
+    ])
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    assert messenger_event(client, monkeypatch, "compare", {"text": "Compare Blue vs Gold"}).status_code == 200
+    choices = sent.call_args_list[0].kwargs["json"]["message"]["quick_replies"]
+    assert [item["title"] for item in choices] == ["1. Blue", "2. Gold"]
+    assert Image.open(BytesIO(sent.call_args.kwargs["files"]["filedata"][1])).format == "PNG"
+    sent.reset_mock()
+    assert messenger_event(client, monkeypatch, "choose", {
+        "quick_reply": {"payload": choices[1]["payload"]}, "text": "ignored",
+    }).status_code == 200
+    assert answer.call_args.kwargs["whatsapp_product_id"] == "Gold"
+    photos = [call.kwargs["json"]["message"]["attachment"]["payload"]["url"] for call in sent.call_args_list[:2]]
+    assert photos == ["https://example.test/1.jpg", "https://example.test/2.jpg"]
+    assert sent.call_args.kwargs["json"]["message"]["quick_replies"]
+
+
+def test_messenger_incoming_photo_only_downloads_from_meta(pilot, monkeypatch):
+    application, _, _ = pilot
+    client = application.test_client()
+    photo = Mock(return_value={"message": "Image received."})
+    monkeypatch.setattr(whatsapp_service, "attach_public_chat_image", photo)
+    stream = Mock(return_value=httpx.Response(200, headers={"Content-Type": "image/png"}, content=b"test",
+                                              request=httpx.Request("GET", "https://example.test")))
+    from contextlib import nullcontext
+    monkeypatch.setattr(httpx, "stream", lambda *a, **kw: nullcontext(stream(*a, **kw)))
+    for mid, url in [("bad", "https://example.test/image"), ("good", "https://scontent.xx.fbcdn.net/image")]:
+        assert messenger_event(client, monkeypatch, mid, {
+            "attachments": [{"type": "image", "payload": {"url": url}}], "text": "Photo",
+        }).status_code == 200
+    stream.assert_called_once_with("GET", "https://scontent.xx.fbcdn.net/image", headers=None, timeout=8, follow_redirects=False)
+    photo.assert_called_once()
+    assert photo.call_args.args[-1] == {"image": "data:image/png;base64,dGVzdA==", "caption": "Photo"}

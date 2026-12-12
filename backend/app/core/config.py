@@ -78,7 +78,7 @@ class Settings:
 
         return cls(
             whatsapp_credential_key=os.getenv("WHATSAPP_CREDENTIAL_KEY", "").strip(),
-            whatsapp_shopping_ai_enabled=parse_boolean(os.getenv("WHATSAPP_SHOPPING_AI_ENABLED")),
+            whatsapp_shopping_ai_enabled=parse_boolean(os.getenv("WHATSAPP_SHOPPING_AI_ENABLED"), default=True),
             # Leave the pilot inactive until all values are supplied in the backend environment.
             whatsapp_pilot={
                 key: os.getenv(f"WHATSAPP_{key}", "").strip()

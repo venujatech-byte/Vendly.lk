@@ -515,6 +515,74 @@ def render_comparison_image(products, markdown="", language="en"):
     return output.getvalue()
 
 
+def order_receipts(order, shop):
+    # Only queue fields printed on the receipt. Checkout also holds bank and contact details.
+    items = [
+        {key: item[key] for key in ("name", "quantity", "unitPriceMinor", "lineTotalMinor")}
+        | {"size": item.get("size", "")}
+        for item in order["items"]
+    ]
+    summary = {key: order.get(key, 0) for key in (
+        "subtotalMinor", "deliveryFeeMinor", "discountTotalMinor", "taxTotalMinor", "totalAmountMinor",
+    )}
+    pages = [items[i:i + 8] for i in range(0, len(items), 8)]
+    return [{"receipt": {**summary, "shop": shop or "Vendly", "orderNumber": order["orderNumber"],
+                         "method": order.get("paymentMethod", "cod"), "items": page,
+                         "page": index, "pages": len(pages)}} for index, page in enumerate(pages, 1)]
+
+
+def render_order_receipt(receipt):
+    width = 1080
+    probe = ImageDraw.Draw(Image.new("RGB", (width, 1)))
+    rows = []
+    for item in receipt["items"]:
+        name = item["name"] + (f" · {item['size']}" if item["size"] else "")
+        lines, font = _comparison_cell_lines(probe, name, 710, 30)
+        rows.append((lines, font, item))
+    height = 650 + sum(84 + 42 * len(lines) for lines, _, _ in rows)
+    image = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(image)
+    ink, muted, blue = "#102e42", "#49657a", "#085a64"
+
+    def label(x, y, text, size=28, color=ink, right=False, font=None):
+        font = font or _comparison_text_font(text, size)
+        if right:
+            x -= draw.textlength(text, font=font)
+        draw.text((x, y), text, font=font, fill=color)
+
+    draw.rectangle((0, 0, width, 200), fill=ink)
+    label(50, 28, "ORDER RECEIPT", 27, "#88e7d5")
+    label(1030, 28, f"{receipt['page']} / {receipt['pages']}", 25, "white", True)
+    label(50, 75, receipt["orderNumber"], 48, "white")
+    label(50, 145, receipt["shop"][:50], 26, "white")
+    label(50, 228, "ITEM   /   QTY × UNIT PRICE", 23, muted)
+    label(1030, 228, "AMOUNT", 23, muted, True)
+    y = 280
+    for lines, font, item in rows:
+        label(1030, y, _money(item["lineTotalMinor"]), 27, ink, True)
+        for line in lines:
+            label(50, y, line, font=font)
+            y += 42
+        label(50, y, f"{item['quantity']} × {_money(item['unitPriceMinor'])}", 25, muted)
+        draw.line((50, y + 56, 1030, y + 56), fill="#d4e1e6", width=2)
+        y += 84
+    for title, key in (("Order subtotal", "subtotalMinor"), ("Discount", "discountTotalMinor"),
+                       ("Delivery", "deliveryFeeMinor"), ("Tax", "taxTotalMinor")):
+        if not receipt[key] and title in {"Tax", "Discount"}:
+            continue
+        label(50, y, title, 26, muted)
+        label(1030, y, ("− " if title == "Discount" else "") + _money(receipt[key]), 26, ink, True)
+        y += 44
+    draw.rounded_rectangle((34, y + 10, 1046, y + 92), radius=14, fill="#e0f6f1")
+    label(50, y + 28, "Order total", 33, blue)
+    label(1030, y + 28, _money(receipt["totalAmountMinor"]), 33, blue, True)
+    method = {"cod": "Cash on delivery", "deposit": "Part bank transfer"}.get(receipt["method"], "Bank transfer")
+    label(50, y + 120, f"{method}   ·   Order confirmation only. Payment is verified separately.", 23, muted)
+    output = io.BytesIO()
+    image.crop((0, 0, width, y + 190)).save(output, format="PNG")
+    return output.getvalue()
+
+
 def _interactive(kind, text, action, menu=None, header=None, fallback=None):
     message = {"type": kind, "body": {"text": text}, "action": action}
     if header:

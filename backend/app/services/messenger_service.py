@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -8,6 +9,7 @@ import httpx
 from app.core.errors import ApiError
 from app.services.whatsapp_connection_service import seller_connection_config
 from app.services.whatsapp_service import handle_meta_message_event
+from app.services.whatsapp_messages import render_order_receipt
 
 
 def handle_messenger_event(database, settings, business_id, event):
@@ -40,11 +42,17 @@ def handle_messenger_event(database, settings, business_id, event):
         inbound.update(type="text", text={"body": "Hi"})
     elif isinstance(choice, str):
         inbound.update(type="interactive", interactive={"type": "button_reply", "button_reply": {"id": choice}})
+    elif isinstance(message.get("attachments"), list) and message["attachments"]:
+        photos = [item.get("payload") for item in message["attachments"]
+                  if isinstance(item, dict) and item.get("type") == "image" and isinstance(item.get("payload"), dict)]
+        if photos:
+            inbound.update(type="image", image={"url": photos[0].get("url"), "caption": message.get("text", "")})
+        elif isinstance(message.get("text"), str):
+            inbound.update(type="text", text={"body": message["text"]})
+        else:
+            inbound["type"] = "unsupported"
     elif isinstance(message.get("text"), str):
         inbound.update(type="text", text={"body": message["text"]})
-    elif message.get("attachments"):
-        # Inbound photos go through the existing private upload flow. Never fetch webhook URLs.
-        inbound["type"] = "image"
     else:
         return
     handle_meta_message_event(database, settings, inbound, business_id)
@@ -53,11 +61,19 @@ def handle_messenger_event(database, settings, business_id, event):
 def _post_message(settings, recipient, message):
     token = settings["ACCESS_TOKEN"]
     proof = hmac.new(settings["APP_SECRET"].encode(), token.encode(), hashlib.sha256).hexdigest()
+    payload = {"json": {"recipient": {"id": recipient}, "messaging_type": "RESPONSE", "message": message}}
+    if "receipt" in message or "comparisonPng" in message:
+        png = render_order_receipt(message["receipt"]) if "receipt" in message else message["comparisonPng"]
+        payload = {
+            "data": {"recipient": json.dumps({"id": recipient}), "messaging_type": "RESPONSE",
+                     "message": json.dumps({"attachment": {"type": "image", "payload": {}}})},
+            "files": {"filedata": ("vendly.png", png, "image/png")},
+        }
     return httpx.post(
         f"https://graph.facebook.com/{settings['GRAPH_VERSION']}/{settings['PHONE_NUMBER_ID']}/messages",
         headers={"Authorization": f"Bearer {token}"},
         params={"appsecret_proof": proof},
-        json={"recipient": {"id": recipient}, "messaging_type": "RESPONSE", "message": message},
+        **payload,
         timeout=8,
     )
 
@@ -109,6 +125,7 @@ def _reply_messages(reply):
                 {"content_type": "text", "title": choice["title"][:20], "payload": choice["id"]}
                 for choice in choices[:13]
             ]
+    messages.extend(item for item in followups if "receipt" in item or "comparisonPng" in item)
     return messages
 
 
@@ -124,7 +141,7 @@ def send_messenger_reply(settings, recipient, reply, event_ref):
                 elif "quick_replies" in message:
                     response = _post_message(settings, recipient, {"text": message["text"]})
             response.raise_for_status()
-    except httpx.HTTPError:
+    except (httpx.HTTPError, OSError, ValueError):
         raise ApiError("messenger_delivery_failed", "Messenger could not confirm the reply. Check the conversation before retrying.", 503) from None
 
 
