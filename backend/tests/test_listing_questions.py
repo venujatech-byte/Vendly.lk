@@ -1,5 +1,6 @@
 """Four language styles for each of 130 independent seller facts."""
 from pathlib import Path
+import os
 
 import pytest
 
@@ -53,7 +54,18 @@ def test_question_bank_is_distinct():
 
 @pytest.mark.parametrize("channel", ["website", "whatsapp", "messenger"])
 @pytest.mark.parametrize(("name", "language", "question", "fact"), EXAMPLES, ids=[str(i) for i in range(len(EXAMPLES))])
-def test_description_question(chat, monkeypatch, name, language, question, fact, channel):
+@pytest.mark.parametrize("context", ["fresh", "other_selection", "cart", "stale_list"]
+                         if os.environ.get("VENDLY_CHAT_MATRIX") == "1" else ["fresh"])
+def test_description_question(chat, monkeypatch, name, language, question, fact, channel, context):
+    other = next(item for item in LISTINGS if item["name"] != name)
+    if context == "other_selection":
+        chat.session["selectedProductId"] = other["id"]
+    elif context == "cart":
+        chat.session["cart"] = [{"variantId": other["variants"][0]["id"], "quantity": 1}]
+    elif context == "stale_list":
+        chat.session["lastShownProductIds"] = ["removed", other["id"]]
+        chat.session["productId"] = "removed"
+    original_cart = [dict(item) for item in chat.cart]
     if channel != "website":
         chat.session["channel"] = channel
     monkeypatch.setattr(service, "session_catalog", lambda *_: {
@@ -63,7 +75,7 @@ def test_description_question(chat, monkeypatch, name, language, question, fact,
     assert reply["action"] == "product-answer" and reply["product"]["name"] == name, (question, reply["message"])
     assert fact in reply["message"], (question, reply["message"])
     assert reply["language"] == language, question
-    assert chat.state == "browsing" and not chat.cart
+    assert chat.state == "browsing" and chat.cart == original_cart
 
 
 @pytest.mark.parametrize(("question", "answer", "missing"), [

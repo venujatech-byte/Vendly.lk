@@ -2505,6 +2505,8 @@ def session_catalog(database, session):
     )
     business = business_snapshot.to_dict()
     catalog = get_public_store(database, business.get("shortCode"))
+    if catalog["business"].get("id") != session["businessId"]:
+        raise ApiError("chat_store_changed", "Please reopen this shop to continue.", 409)
     return {
         **catalog,
         "business": {

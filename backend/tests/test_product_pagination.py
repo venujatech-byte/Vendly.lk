@@ -187,3 +187,21 @@ def test_api_pages_require_the_authenticated_tenant_and_inventory_read_permissio
     response = client.get(f"/api/v1/businesses/{tenant}/products?after=product-0001&permissions=*", headers=headers)
     assert response.status_code == status
     assert "products" not in response.get_json()
+
+
+def test_inventory_revision_refreshes_chat_and_rejects_reassigned_link(monkeypatch):
+    from app.services.public_chat_service import session_catalog
+
+    store = seed(2)
+    monkeypatch.setattr(public_catalog_service, "_STORE_CACHE", {})
+    store.put(BUSINESS, {"status": "active", "shortCode": "shop"})
+    link = {"businessId": "business-a", "status": "active", "type": "store"}
+    store.put("shortLinks/shop", link)
+    assert session_catalog(store.client, link)["products"][0]["name"] == "Product 0001"
+    store.put(BUSINESS + "/products/product-0001", {"status": "active", "name": "Edited", "sellingPriceMinor": 1950})
+    store.put(BUSINESS + "/_cacheVersions/products", {"revision": "changed"})
+    assert session_catalog(store.client, link)["products"][0]["sellingPriceMinor"] == 1950
+    store.put("businesses/business-b", {"status": "active", "shortCode": "shop"})
+    store.put("shortLinks/shop", {**link, "businessId": "business-b"})
+    with pytest.raises(ApiError, match="reopen"):
+        session_catalog(store.client, link)

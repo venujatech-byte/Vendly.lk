@@ -4,6 +4,7 @@ from bisect import bisect_right
 from operator import itemgetter
 
 from app.core.errors import ApiError
+from app.services.cache_revision_service import get_cache_revision
 from app.services.product_service import PRODUCT_PAGE_SIZE, get_product, list_products
 
 _STORE_CACHE = {}
@@ -160,11 +161,13 @@ def public_business(snapshot):
 
 def get_public_store(database, short_code):
     now = time.time()
+    link = resolve_short_link(database, short_code, "store")
+    revision = get_cache_revision(database, link["businessId"], "products")
     cached = _STORE_CACHE.get(short_code)
-    if cached and (now - cached[0]) < _STORE_CACHE_TTL:
+    if (cached and now - cached[0] < _STORE_CACHE_TTL and cached[2] == revision
+            and cached[1]["business"]["id"] == link["businessId"]):
         return cached[1]
 
-    link = resolve_short_link(database, short_code, "store")
     business_snapshot = database.collection("businesses").document(
         link["businessId"],
     ).get()
@@ -179,10 +182,10 @@ def get_public_store(database, short_code):
         "products": [public_product(product) for product in products],
     }
     # Complete catalogues are larger, so release expired entries as stores are loaded.
-    for code, (cached_at, _) in list(_STORE_CACHE.items()):
+    for code, (cached_at, _, _) in list(_STORE_CACHE.items()):
         if now - cached_at >= _STORE_CACHE_TTL:
             _STORE_CACHE.pop(code, None)
-    _STORE_CACHE[short_code] = (time.time(), store_data)
+    _STORE_CACHE[short_code] = (time.time(), store_data, revision)
     return store_data
 
 
