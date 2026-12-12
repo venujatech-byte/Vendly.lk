@@ -1,8 +1,7 @@
-from app.services.ai_service import (
-    ANSWERED_MARKER,
-    MISSING_FACT_MARKER,
-    product_prompt,
-)
+import json
+
+from app.services import ai_service
+from app.services.ai_service import product_prompt
 
 
 def sample_product():
@@ -21,7 +20,7 @@ def test_product_prompt_contains_guardrails_and_seller_facts():
     assert "Never invent features" in prompt
     assert "Is it waterproof?" in prompt
     assert "real seller" in prompt
-    assert "three short sentences" in prompt
+    assert "Keep it brief" in prompt
     assert "no web-search tool is connected" in prompt
 
 
@@ -43,18 +42,35 @@ def test_product_prompt_defaults_to_english():
     assert "Reply only in English" in product_prompt("Size?", sample_product())
 
 
-def test_product_prompt_forces_a_choice_between_both_status_markers():
-    # An English "I don't know" cannot be detected in a Sinhala reply, so the
-    # model reports its own certainty with a marker. Both markers are offered
-    # as a forced choice: asked to append only the "no data" one, the model
-    # added it to answers it had fully answered and paged the seller for
-    # nothing.
+def test_product_prompt_requests_evidence_and_explicit_uncertainty():
     prompt = product_prompt("Does it support SIM?", sample_product(), "si")
 
-    assert MISSING_FACT_MARKER in prompt
-    assert ANSWERED_MARKER in prompt
-    assert "never both and never neither" in prompt
+    assert 'keys "answer", "evidence", and "missing"' in prompt
+    assert "one supporting each claim" in prompt
     assert "our listing does not specify" in prompt
+
+
+def test_product_reply_requires_listing_evidence_and_rejects_invented_numbers(monkeypatch):
+    product = {**sample_product(), "description": "Case finish: matte. " * 147 + "Up to 8 hours with ANC off."}
+    reply = {"answer": "Up to 8 hours with ANC off. Charging time isn’t listed.",
+             "evidence": ["Up to 8 hours with ANC off."], "missing": True}
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *_args, **_kwargs: json.dumps(reply))
+    question = "How long does it last and take to charge?"
+    assert ai_service.generate_product_answer(question, product) == f"{reply['answer']} [NO_DATA]"
+    reply["answer"] = "Up to 12 hours with ANC off."
+    assert ai_service.generate_product_answer(question, product) is None
+    reply["evidence"] = ["Up to 12 hours with ANC off."]
+    assert ai_service.generate_product_answer(question, product) is None
+
+
+def test_malformed_storefront_classifications_cannot_break_the_chat(monkeypatch):
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **k: '{"intent":["product_question"]}')
+    assert ai_service.generate_storefront_intent("How long?", [], [], "browsing") is None
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **k: (
+        '{"intent":"product_question","language":[],"productScope":{},"productQuery":{},"quantity":1e999}'
+    ))
+    result = ai_service.generate_storefront_intent("How long?", [], [], "browsing")
+    assert (result["productQuery"], result["language"], result["productScope"], result["quantity"]) == ("", None, "none", 0)
 
 
 def test_product_prompt_matches_sinhala_writing_style():
@@ -304,7 +320,7 @@ def test_search_terms_retrieve_late_specs_from_both_description_fields():
         for prompt in (catalogue_prompt(question, [product]), product_prompt(question, product)):
             assert "DisplayPort Alt Mode is required." in prompt
             assert "HDMI output supports 4K at 30 Hz." in prompt
-            assert "Compact aluminium enclosure." not in prompt
+        assert "Compact aluminium enclosure." not in catalogue_prompt(question, [product])
 
         # Search terms from a previous or unrelated question cannot affect this one.
         assert "DisplayPort Alt Mode" not in catalogue_prompt("warranty?", [product])
@@ -314,6 +330,17 @@ def test_a_product_with_no_description_says_none():
     from app.services.ai_service import catalogue_entry
 
     assert catalogue_entry({"name": "X"})["description"] is None
+
+
+def test_large_catalogue_prompt_retrieves_relevant_listing_before_truncating():
+    catalogue = [{"name": f"Generic adapter {i}", "description": "Aluminium shell."} for i in range(80)]
+    catalogue.append({"name": "Monitor Hub", "description": "HDMI output requires DisplayPort Alt Mode."})
+
+    prompt = ai_service.catalogue_prompt("Which adapter supports DisplayPort Alt Mode?", catalogue)
+
+    assert "Monitor Hub" in prompt
+    assert "HDMI output requires DisplayPort Alt Mode." in prompt
+    assert prompt.count('"name":') == 24
 
 
 def test_the_catalogue_prompt_forbids_listing_products_that_do_not_match():
@@ -380,3 +407,28 @@ def test_a_comparison_needs_at_least_two_products():
     # A one-column table is not a comparison, and it would still cost a call.
     assert generate_comparison_answer([], "en") is None
     assert generate_comparison_answer([{"name": "Solo"}], "en") is None
+
+
+def test_customer_guess_cannot_supply_a_specification(monkeypatch):
+    product = {**sample_product(), "name": "Buds 2", "description": "Playback up to 8 hours."}
+    reply = {"answer": "Yes, 12 hours.", "evidence": [product["description"]], "missing": False}
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **kw: json.dumps(reply))
+    question = "Do Buds 2 last 12 hours?"
+    assert ai_service.generate_product_answer(question, product) is None
+    reply["answer"] = "Buds 2 last up to 8 hours."
+    assert ai_service.generate_product_answer(question, product) == reply["answer"] + " [ANSWERED]"
+    product["description"] = "Playback up to 18 hours."
+    reply["evidence"] = ["8 hours."]
+    assert ai_service.generate_product_answer(question, product) is None
+
+
+def test_english_only_reply_to_tamil_question_gets_one_checked_translation(monkeypatch):
+    product = {**sample_product(), "description": "Up to 8 hours with ANC off."}
+    reply = {"answer": product["description"], "evidence": [product["description"]], "missing": False}
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **kw: json.dumps(reply))
+    question = "பேட்டரி எவ்வளவு நேரம் நீடிக்கும்?"
+    tamil = "ANC ஆஃப் நிலையில் அதிகபட்சம் 8 மணி நேரம்."
+    for translated in (tamil, tamil.replace("8", "12"), reply["answer"]):
+        monkeypatch.setattr(ai_service, "translate_chat_message", lambda *a, **kw: translated)
+        answer = ai_service.generate_product_answer(question, product, "ta")
+        assert answer == (tamil + " [ANSWERED]" if translated == tamil else None)

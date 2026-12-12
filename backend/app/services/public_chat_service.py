@@ -2,7 +2,6 @@ import hashlib
 import hmac
 import re
 import secrets
-import unicodedata
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 
@@ -72,14 +71,14 @@ from app.services.public_catalog_service import (
     get_public_store,
     public_product,
 )
-from app.services.text import optional_text, required_text
+from app.services.text import optional_text, required_text, word_characters
 from app.services.review_service import (
     list_public_product_reviews,
     list_public_seller_reviews,
     write_order_review,
 )
 from app.services.storefront_policies import STORE_POLICY_QUESTIONS, match_store_policy_question
-from app.services.whatsapp_messages import comparison_grid, conversation_text
+from app.services.whatsapp_messages import comparison_feature_rows, comparison_grid, conversation_text
 
 META_CHAT_CHANNELS = {"whatsapp", "messenger"}
 
@@ -582,21 +581,6 @@ def customer_order_edit_message(business, order_number):
     )
 
 
-def word_characters(value):
-    """Keep letters, combining marks and digits; turn everything else to space.
-
-    Neither `[a-z0-9]` nor `\\w` can tokenise Sinhala or Tamil. The ASCII class
-    erases those scripts completely, and `\\w` silently drops the combining
-    vowel signs their words are built from, so "නැහැ" would arrive as two
-    unrelated fragments. Matching on the Unicode category keeps every script
-    whole.
-    """
-    return "".join(
-        character if unicodedata.category(character)[0] in {"L", "M", "N"} else " "
-        for character in str(value).casefold()
-    )
-
-
 def message_tokens(value):
     return {
         token
@@ -658,6 +642,9 @@ def conversation_language(message, current_language, detected_language=None, *, 
     # in it to detect, and the model will guess - "Gampaha" was read as Sinhala
     # and switched an English conversation over. Too little signal to act on.
     if len(word_characters(message).split()) < MINIMUM_WORDS_TO_SWITCH_LANGUAGE:
+        if allow_ai and re.search(r"[?？]|\b(?:please|kiyada|thiyenawada|tiyenawada|puluwanda|eppadi|irukka)\b", message, re.I):
+            if detected_language in {"en", "si", "ta"}:
+                return detected_language
         return language
 
     # The intent classifier already read this message and reported its
@@ -1205,7 +1192,7 @@ SUPERLATIVE_PHRASES = (
     "best", "which one", "recommend", "suggest", "top ", "good one",
     "cheapest", "most popular", "worth", "should i",
     # Common Latin-script Sinhala spellings used for recommendations.
-    "hoodama", "hondama", "vasima", "wasima", "waasima", "හොඳම", "වරේම", "சிறந்த", "எது",
+    "hodama", "hoodama", "hondama", "better than", "wada honda", "wada hoda", "vasima", "wasima", "waasima", "හොඳම", "වරේම", "சிறந்த", "எது",
 )
 
 
@@ -1308,7 +1295,7 @@ def products_the_customer_named(message, products):
     two products and only one survives a strict reading.
     """
     text = " ".join(word_characters(str(message or "")).split())
-    matched = products_named_in(message, products)
+    matched = exact_product_mentions(message, products) or products_named_in(message, products)
     identified = {product.get("id") for product in matched}
 
     return matched + [
@@ -1569,12 +1556,18 @@ def message_is_only_a_product_name(message, product):
     if not product:
         return False
 
+    if product.get("shortCode") and normalized_phrase(message) == normalized_phrase(product["shortCode"]):
+        return True
+
     words = message_tokens(message)
 
     if not words:
         return False
 
-    return words <= message_tokens(product.get("name", ""))
+    name = product.get("name", "")
+    if "?" in message and set(word_characters(message).split()) - set(word_characters(name).split()):
+        return False
+    return words <= message_tokens(name)
 
 
 def seller_contact_message(business):
@@ -1618,10 +1611,28 @@ PRICE_CONSTRAINT_PATTERN = re.compile(
 )
 
 # Read a budget from an explicit upper limit or the answer to the budget prompt.
+PRICE_AMOUNT = r"(?:lkr|rs\.?|රු\.?)?\s*(\d{1,3}(?:,\d{3})+|\d{1,7}k|\d{2,8})"
 SHOPPING_BUDGET = re.compile(
-    r"\b(?:under|below|up to|within|max(?:imum)?|budget(?: is)?|අඩුවෙන්|வரை)\s*"
-    r"(?:lkr|rs\.?|රු\.?)?\s*([0-9][0-9,]{1,7})(?![\w,])", re.I,
+    r"\b(?:under|below|less than|up to|within|max(?:imum)?|budget(?: is)?|අඩුවෙන්|வரை)\s*" + PRICE_AMOUNT
+    + r"(?![\w,]|\s*(?:mah|watts?|hours?|hrs?)\b)", re.I,
 )
+PRICE_SUFFIX = re.compile(
+    r"(?<!\w)" + PRICE_AMOUNT + r"\s*(?:or less|ta adu(?:wen)?|ට අඩු(?:වෙන්)?|க்கு கீழ்|வரை)(?!\w)", re.I,
+)
+
+
+def budget_amount(match):
+    return int(match[1].lower().replace(",", "").replace("k", "000"))
+
+
+def within_budget(items, match):
+    ceiling = budget_amount(match) * 100
+    if re.search(r"under|below|less than|ta adu|ට අඩු|க்கு கீழ்|අඩුවෙන්", match[0], re.I):
+        ceiling -= 1
+    return [item for item in items if 0 < item.get("sellingPriceMinor", 0) <= ceiling
+            and (item.get("availableStock", 0) > 0 or item.get("variants"))]
+
+
 WHATSAPP_AMOUNT = re.compile(r"(?:lkr|rs\.?|රු\.?)?\s*([0-9][0-9,]{1,7})", re.I)
 WHATSAPP_PREFERENCES = {"black", "white", "blue", "red", "pink", "green", "anc", "waterproof", "fast charging"}
 WHATSAPP_COUNTS = {"one": 1, "two": 2, "three": 3, "ekak": 1, "dekak": 2, "thunak": 3,
@@ -1647,7 +1658,7 @@ REFERS_TO_SHOWN_PHRASES = (
     "these", "those", "both", "among them", "of them", "any of these", "of these", "of those",
     "among these", "among those",
     "from the above", "above products", "products above", "above items", "items above",
-    "mevagen", "mewagen", "mavagen", "mevagenuth", "mewagenuth", "mvagenuth",
+    "mevatin", "mewatin", "mewalin", "mevalin", "මේවලින්", "mevagen", "mewagen", "mavagen", "mevagenuth", "mewagenuth", "mvagenuth",
     "me wagen", "me vagen", "මේවාගෙන්", "මේවගෙන්", "meken", "මේවා", "මේකෙන්", "දෙකම", "இவை", "இரண்டும்",
     "uda", "උඩ",
     # Sinhala points at a list by counting it: "me hatharen" is "out of these
@@ -1670,10 +1681,12 @@ SHOWN_REFERENCE = re.compile(
 SHOWN_ORDINALS = {
     "first": 0, "second": 1, "third": 2, "fourth": 3,
     "palaweni": 0, "deweni": 1, "dewani": 1, "thunweni": 2,
+    "පළවෙනි": 0, "දෙවෙනි": 1, "දෙවන": 1, "තුන්වෙනි": 2, "හතරවෙනි": 3,
+    "முதலாவது": 0, "இரண்டாவது": 1, "மூன்றாவது": 2, "நான்காவது": 3,
 }
 SHOWN_ORDINAL = re.compile(
-    r"^(?:(?:show me|is|does|has)\s+)?(?:the\s+)?("
-    + "|".join(SHOWN_ORDINALS) + r")\b(?:\s+(?:one|item|product|eka)\b)?",
+    r"^(?:(?:show me|is|does|has|and|what about|how about)\s+)?(?:the\s+)?("
+    + "|".join(SHOWN_ORDINALS) + r")(?=\s|[?.,!]|$)(?:\s+(?:one|item|product|eka|එක|பொருள்)(?=\s|[?.,!]|$))?",
     re.I,
 )
 CHEAPEST_SHOWN = re.compile(
@@ -1715,7 +1728,7 @@ FEATURE_STOP_WORDS = {
     # Sinhala and Tamil carry the request in words the customer types in Latin
     # letters. Left in, "sim danna puluwan" filtered on "danna" and "puluwan"
     # as though they were features, so nothing could ever match.
-    "ekak", "ona", "oni", "one", "mata", "mage", "api", "oyage",
+    "ekak", "ona", "oni", "one", "mata", "mage", "api", "oyage", "eken", "yanna", "make",
     "thiyenawada", "thiyenawa", "thiyenne", "tiyenawada", "nadda", "natha",
     "nathi", "naha", "danna", "denna", "puluwan", "puluwanda", "ewa", "eka",
     "ewanna", "evanna", "ewanavada", "evanavada", "ewanawada", "evanawada",
@@ -1737,15 +1750,17 @@ FEATURE_STOP_WORDS = {
 FEATURE_SYNONYMS = {
     "waterproof": ("waterproof", "water resistant", "water-resistant", "ip67", "ip68", "ipx7", "ipx8", "splash"),
     "water": ("waterproof", "water resistant", "water-resistant", "ip67", "ip68", "ipx", "splash"),
-    "resistant": ("resistant", "resistance", "proof"),
-    "bluetooth": ("bluetooth", "wireless"),
-    "wireless": ("wireless", "bluetooth"),
+    "resistant": ("resistant", "resistance", "waterproof"),
     "calling": ("calling", "call", "bluetooth calling", "phone call"),
+    "call": ("call", "calls", "calling"),
+    "calls": ("call", "calls", "calling"),
     "gaming": ("gaming", "game", "low latency"),
+    "fabric": ("fabric", "cotton", "polyester", "linen", "silk", "nylon", "wool", "viscose"),
+    "material": ("material", "ceramic", "stoneware", "steel", "glass", "plastic", "silicone", "leather",
+                 "aluminium", "aluminum", "polyester", "cotton", "wood"),
     "noise": ("noise", "anc", "noise cancelling", "noise cancellation"),
     "fast": ("fast", "quick", "rapid"),
     "charging": ("charging", "charge", "charger"),
-    "amoled": ("amoled", "oled"),
     "sim": ("sim", "sim slot", "sim card"),
     "battery": ("battery", "mah"),
     "warranty": ("warranty", "guarantee"),
@@ -1777,12 +1792,12 @@ def product_spec_support(lines, pattern):
     # Read each clause on its own. "No ANC, ENC for calls" describes two features.
     support = set()
     for line in lines:
-        for clause in re.split(r"[,;.!?]", line):
+        for clause in re.split(r"[,;!?]|\.(?!\d)", line):
             clause_support = set()
             for match in pattern.finditer(clause):
                 prefix = clause[:match.start()]
                 suffix = clause[match.end():]
-                denied = re.search(r"\b(?:no|non|without|lacks?|not)\b[^:]{0,20}$", prefix, re.I) or re.match(
+                denied = re.search(r"\b(?:no|non|without|lacks?|not|doesn['’]t|cannot|can['’]t)\b[^:]{0,20}$", prefix, re.I) or re.match(
                     r"\s*[:=–(-]?\s*(?:is\s+)?(?:no\b|false\b|(?:not|isn['’]t) "
                     r"(?:supported|available|included)|unsupported|unavailable|n/a)",
                     suffix, re.I,
@@ -1791,6 +1806,12 @@ def product_spec_support(lines, pattern):
             if clause_support:
                 support.add(False not in clause_support)
     return support
+
+
+def normalized_specs(text):
+    text = re.sub(r"(?<=\d),(?=\d{3}\b|\d{3}mah)", "", text, flags=re.I)
+    text = re.sub(r"(\d+)k\s*mah\b", r"\g<1>000mah", text, flags=re.I)
+    return re.sub(r"(\d+)\s+(mah|w|wh|gb|hz)\b", r"\1\2", text, flags=re.I)
 
 
 def feature_terms(message, category_name):
@@ -1823,51 +1844,42 @@ def feature_terms(message, category_name):
             or category_collapsed in word
         )
 
+    # Keep decimal specs such as Bluetooth 5.3 together across punctuation cleanup.
+    parts = re.split(r"(\b\d+(?:\.\d+)+[a-z]*\b)", normalized_specs(message).casefold())
     return [
         word
-        for word in word_characters(str(message or "")).casefold().split()
+        for index, part in enumerate(parts)
+        for word in ([part] if index % 2 else word_characters(part).split())
         if word not in FEATURE_STOP_WORDS
         and len(word) > 1
         and not belongs_to_category(word)
     ]
 
 
-# A description that says "No SIM slot" contains the word "sim". Reading that
-# as support is the worst kind of wrong answer - the customer buys the wrong
-# product on the strength of it.
-FEATURE_NEGATIONS = (
-    "no ", "not ", "non ", "without ", "lacks ", "does not ", "doesn't ",
-    "unsupported", "unavailable",
-)
-
-
-def mention_is_negated(haystack, position):
-    """True when the text just before a mention denies it."""
-    window = haystack[max(0, position - 24):position]
-    return any(negation in window for negation in FEATURE_NEGATIONS)
+WATCH_FEATURES = {
+    "sim": re.compile(r"\b(?:nano[- ]?|micro[- ]?)?sim(?: card)?(?: slot)?\b", re.I),
+    "calling": re.compile(r"\b(?:bluetooth (?:phone )?calls?|calling|(?:make|take|answer|receive)(?: phone)? calls?)\b", re.I),
+    "youtube": re.compile(r"\byoutube(?! (?:alerts?|notifications?|remote|controls?))\b", re.I),
+}
 
 
 def product_mentions_feature(product, term):
-    """True when this product's own text describes the feature asked for."""
-    spec_pattern = WATER_RESISTANCE if term == "water resistant" else NOISE_FEATURES.get(term.upper())
-    if spec_pattern:
-        lines = product_description_lines(product, spec_pattern)
-        return product_spec_support(lines, spec_pattern) == {True}
+    """Match complete terms and keep negation within the same clause."""
+    if term in {"call", "calls"}:
+        term = "calling"
+    pattern = WATER_RESISTANCE if term == "water resistant" else (
+        NOISE_FEATURES.get(term.upper()) or WATCH_FEATURES.get(term)
+    )
+    if pattern:
+        return product_spec_support(product_description_lines(product, pattern), pattern) == {True}
 
-    haystack = " ".join(
-        str(product.get(field, "") or "")
-        for field in ("name", "description", "aiDescription", "productSize", "brand")
-    ).casefold()
-
-    for candidate in FEATURE_SYNONYMS.get(term, (term,)):
-        position = haystack.find(candidate)
-
-        while position != -1:
-            if not mention_is_negated(haystack, position):
-                return True
-
-            position = haystack.find(candidate, position + 1)
-
+    candidates = FEATURE_SYNONYMS.get(term, (term,))
+    pattern = re.compile(r"\b(?:" + "|".join(re.escape(c) for c in candidates) + r")s?\b", re.I)
+    for field in ("description", "aiDescription", "productSize", "brand", "colourName", "name"):
+        source = normalized_specs(str(product.get(field) or ""))
+        lines = [line for line in re.split(r"\n+|(?<=[.!?])\s+", source) if pattern.search(line)]
+        if lines:
+            return product_spec_support(lines, pattern) == {True}
     return False
 
 
@@ -1891,12 +1903,51 @@ def products_with_features(products, terms):
     """
     if not terms:
         return []
+    if "wireless" in terms and "charging" in terms:
+        terms = [term for term in terms if term not in {"wireless", "charging"}] + ["wireless charging"]
 
     return [
         product
         for product in products
         if all(product_mentions_feature(product, term) for term in terms)
     ]
+
+
+def measurable_pick(items, question, language, reference=None):
+    """Use only comparable, explicit ratings when a general recommendation has no AI answer."""
+    options = [*items, reference] if reference else items
+    category = normalized_phrase(shared_category_name(options))
+    if not category:
+        return None
+    if re.search(r"\b(?:cheapest|lowest price|aduma)\b|අඩුම", question, re.I):
+        priced = [item for item in items if item.get("sellingPriceMinor", 0) > 0]
+        if priced and not reference:
+            pick = min(priced, key=lambda item: item["sellingPriceMinor"])
+            return pick, conversation_text("shown-cheapest", language, product=pick["name"],
+                                           amount=money_text(pick["sellingPriceMinor"]))
+        return None
+    if re.search(r"\b(?:gaming|calls?|mic|music|bass|sound|waterproof|wireless|warranty|lightweight)\b", question, re.I):
+        return None
+    if "earbud" in category:
+        label = "Battery life"
+    elif "powerbank" in category:
+        label = "Charging power" if re.search(r"\b(?:fast|watts?|speed)\b", question, re.I) else "Battery capacity"
+    else:
+        return None
+    rows = {key: values for key, *values in comparison_feature_rows(options)}
+    values = rows.get(label, [])
+    # Multiple ratings (e.g. case vs earbud) cannot be ranked as one number.
+    ratings = [re.findall(r"\d+(?:\.\d+)?", value.replace(",", "")) for value in values]
+    if not any(ratings) or (reference and len(ratings[-1]) != 1):
+        return None
+    scores = [float(numbers[0]) if len(numbers) == 1 else 0 for numbers in ratings]
+    high = max(scores)
+    index = scores.index(high)
+    if not high or scores.count(high) != 1 or index >= len(items):
+        return None
+    item = items[index]
+    reason = conversation_text("spec-pick", language, spec=values[index])
+    return item, f"{item['name']} · {money_text(item['sellingPriceMinor'])}\n{reason}"
 
 
 def comparison_table(products, *, whatsapp=False, markdown=""):
@@ -1922,31 +1973,38 @@ def comparison_table(products, *, whatsapp=False, markdown=""):
     return "\n".join(lines)
 
 
+def exact_product_mentions(message, products):
+    # Match whole model names, keeping "Buds Pro" over "Buds" at the same mention.
+    name_matches = {}
+    normalized = f" {' '.join(word_characters(message).split())} "
+    for product in products:
+        for value in (product.get("name"), product.get("shortCode")):
+            name = " ".join(word_characters(value or "").split())
+            if not name:
+                continue
+            for match in re.finditer(rf"(?= {re.escape(name)} )", normalized):
+                start = match.start()
+                name_matches.setdefault((start, start + len(name) + 1), []).append(product)
+    exact = {}
+    for (start, end), matches in name_matches.items():
+        if not any(left <= start and end <= right and (left, right) != (start, end)
+                   for left, right in name_matches):
+            exact.update((product["id"], product) for product in matches)
+    return list(exact.values())
+
+
 def find_matching_products(message, products):
-    """Every catalogue item that matches the customer's wording equally well.
-
-    More than one result means the message is genuinely ambiguous, and the
-    caller should ask which product was meant instead of giving up.
-    """
+    """Every catalogue item that matches the customer's wording equally well."""
     clean_message = str(message).strip().casefold()
-    numbered_choice = re.fullmatch(
-        r"(?:product|item)?\s*#?\s*(\d+)",
-        clean_message,
-    )
-
+    numbered_choice = re.fullmatch(r"(?:product|item)?\s*#?\s*(\d+)", clean_message)
     if numbered_choice:
         product_index = int(numbered_choice.group(1)) - 1
         if 0 <= product_index < len(products):
             return [products[product_index]]
 
-    for product in products:
-        product_name = product.get("name", "").strip().casefold()
-        short_code = product.get("shortCode", "").strip().casefold()
-
-        if short_code and short_code in clean_message:
-            return [product]
-        if product_name and product_name in clean_message:
-            return [product]
+    exact = exact_product_mentions(clean_message, products)
+    if exact:
+        return exact
 
     customer_tokens = message_tokens(clean_message)
     scored_products = []
@@ -3185,7 +3243,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         whatsapp_shopping = (
             shopping_ai_enabled
             and current_state in {"browsing", "clarifying-scope"}
-            and not is_order_enquiry(message)
+            and not (is_order_enquiry(message) and (session.get("orderId") or re.search(r"\b(?:my order|track|tracking|waybill)\b", message, re.I)))
             and not is_cancel_order_request(message)
             and not re.search(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", message, re.I)
         )
@@ -3222,6 +3280,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         }
     catalog = session_catalog(database, session)
     products = catalog["products"]
+    product_code = payload.get("productCode") if session.get("sharedConversation") else None
+    linked_product_id = next((
+        product["id"] for product in products if product.get("shortCode") == product_code
+    ), None) if product_code else None
+    new_product_link = linked_product_id != session.get("lastProductLinkId")
     business = catalog["business"]
     policy_answers = business.get("storefrontPolicyAnswers") or {}
     policy_notes = business.get("storefrontFaq", "")
@@ -3254,7 +3317,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     noise_features = {
         name: pattern for name, pattern in NOISE_FEATURES.items() if pattern.search(catalogue_query)
     }
-    shopping_budget = SHOPPING_BUDGET.search(catalogue_query)
+    shopping_budget = SHOPPING_BUDGET.search(catalogue_query) or PRICE_SUFFIX.search(catalogue_query)
     whatsapp_preferences = {}
     if is_meta_chat:
         # Build context from this store's current public products and bounded shopping fields.
@@ -3313,7 +3376,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         shopping_words = set(word_characters(message).casefold().split())
         if shopping_words & {
             "thiyenawada", "tiyenawada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
-            "mavagen", "mewagen", "mevagen",
+            "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna",
         } or len(shopping_words & {
             "meka", "meke", "mata", "eka", "kohomada", "kiyada", "aduma", "thiyena", "monada",
             "ewanavada", "evanavada", "neme", "visthara",
@@ -3323,7 +3386,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "idhu", "ithu", "idoda", "enakku", "eppadi", "irukka", "evvalavu", "venum", "ungalidam",
         }) >= 2:
             detected_language = "ta"
-        elif not detected_language and re.match(r"(?:can|do|does|what|how|show|is|which)\b", lowered_message) and len(shopping_words) >= 3:
+        elif not detected_language and (
+            re.match(r"(?:can|do|does|what|how|show|is|which)\b", lowered_message) and len(shopping_words) >= 3
+            or re.fullmatch(r"(?:price|stock|warranty|size) please[?!. ]*", lowered_message)
+        ):
             detected_language = "en"
     # Two-word feature questions such as "ENC thiyenawada" have a clear language signal.
     short_romanized = len(shopping_words) >= 2 and bool(shopping_words & {"thiyenawada", "tiyenawada", "puluwanda"})
@@ -3439,6 +3505,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         if selected_product_id != "unchanged":
             changes["selectedProductId"] = selected_product_id
+        if session.get("sharedConversation") and new_product_link:
+            changes["lastProductLinkId"] = linked_product_id
 
         # "What is the best one?" names nothing. Without this the catalogue
         # answer saw every product and replied about a router while the
@@ -3585,12 +3653,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         budget_match = shopping_budget or (
             WHATSAPP_AMOUNT.fullmatch(message) if whatsapp_preferences["needsBudget"] else None
         )
-        if budget_match and not use_shown_scope and not (noise_features and budget_category and shopping_budget):
-            budget = int(budget_match[1].replace(",", ""))
+        if budget_match and not use_shown_scope and not (budget_category and shopping_budget):
+            budget = budget_amount(budget_match)
             category = budget_category or whatsapp_preferences["budgetCategory"] or session.get("lastCategoryShown")
             scope = category_products(products, category) if category in catalogue_categories(products) else products
             matches = sorted(
-                (item for item in scope if item.get("variants") and 0 < item.get("sellingPriceMinor", 0) <= budget * 100),
+                within_budget(scope, budget_match),
                 key=lambda item: item["sellingPriceMinor"],
             )
             features = whatsapp_preferences["features"]
@@ -3654,6 +3722,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         not noise_features or noise_definition
     ) and not (
         is_delivery_fee_question(message) or is_delivery_time_question(message) or is_location_question(message)
+        or exact_product_mentions(message, products) or referenced_product or points_to_list
+        or named_scope or wants_a_recommendation(message) or wants_a_comparison(message)
     ):
         answer = generate_whatsapp_general_answer(message, language)
         if answer:
@@ -5390,7 +5460,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     wants_to_order = not (wants_details or (not new_target and (price_objection or dissatisfied))) and (
         any(phrase in lowered_message for phrase in ORDER_INTENT_PHRASES)
         or intent_is("start_order")
-    )
+    ) and not intent_is("product_question")
     wants_alternatives = any(
         phrase in lowered_message for phrase in ALTERNATIVE_PHRASES
     ) or intent_is("similar_products")
@@ -5401,15 +5471,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # above the recommendation branch because "compare" and "which is best"
     # want different answers: one lays the differences out, the other picks a
     # winner. Sharing a branch meant a comparison request got a verdict.
-    if wants_a_comparison(message):
+    if wants_a_comparison(message) or intent_is("compare_products"):
         # Most specific scope first. Naming the products outright has to beat
         # a category word, because the category word is usually inside one of
         # those names - "GM2 Pro Earbuds vs Runner Shoes" was being read as
         # "the Earbuds category" and compared one product with itself.
-        # `find_matching_products` returns the first exact name match and
-        # stops - it exists to resolve one product. A comparison names two, so
-        # it uses the matcher built for finding every product named in a piece
-        # of text.
+        # Comparison also recognizes partial model names identifying separate products.
         matched_by_name = products_the_customer_named(message, products)
         if whatsapp_product_id:
             to_compare = [whatsapp_product, *category_products(
@@ -5433,7 +5500,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # A listing renders MAX_RESPONSE_PRODUCTS cards, so "compare these"
         # could never see more than four however many the shelf holds. Top the
         # on-screen set up from its own category before truncating.
-        if to_compare and not use_shown_scope and len(to_compare) < MAX_COMPARE_PRODUCTS:
+        if to_compare and len(matched_by_name) < 2 and not use_shown_scope and len(to_compare) < MAX_COMPARE_PRODUCTS:
             picked = {item.get("id") for item in to_compare}
             to_compare = to_compare + [
                 item
@@ -5485,41 +5552,60 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 response_products=[] if use_shown_scope else (alternatives or products)[:MAX_RESPONSE_PRODUCTS],
             )
 
-    if use_shown_scope and (wants_a_recommendation(message) or ai_recommendation):
-        on_screen = shown_products
-
-        if len(on_screen) > 1:
-            comparison = generate_catalogue_answer(
-                message,
-                on_screen,
-                language,
-                store_policies,
-                conversation_history,
+    upgrade = re.search(r"\b(?:better than|upgrade from|wada hon?da)\b|වඩා හොඳ|விட சிறந்த", lowered_message)
+    if (wants_a_recommendation(message) or ai_recommendation or upgrade) and not referenced_product:
+        named = exact_product_mentions(message, products)
+        reference = None
+        if upgrade:
+            previous = session.get("selectedProductId") or session.get("productId")
+            reference = named[0] if len(named) == 1 else next((p for p in products if p["id"] == previous), None)
+            if not reference or (named_scope and reference.get("categoryName") != named_scope):
+                return respond("Which model should I look for an upgrade from?", "conversation")
+        category = named_scope or find_category_request(ai_intent.get("categoryQuery") or "", products, False)
+        if reference:
+            scope = category_products(products, reference.get("categoryName"), reference["id"])
+        elif len(named) > 1:
+            scope = named
+        elif use_shown_scope:
+            scope = shown_products
+        elif category:
+            scope = category_products(products, category)
+        else:
+            scope = shown_products or category_products(products, session.get("lastCategoryShown"))
+        if scope or reference:
+            scope = [p for p in scope if p.get("variants") or p.get("availableStock", 0) > 0]
+            if shopping_budget:
+                scope = within_budget(scope, shopping_budget)
+            required = [name.casefold() for name in noise_features]
+            required.extend(key for key, pattern in WATCH_FEATURES.items() if pattern.search(message))
+            if required:
+                scope = products_with_features(scope, required)
+            if not scope:
+                return respond("I couldn’t confirm an in-stock option that fits those requirements.", "conversation")
+            recommendation = generate_catalogue_answer(
+                message, scope, language, "", conversation_history, recommend=True, reference=reference,
             )
-
-            # The provider may be rate limited. A table built from stored
-            # facts is worse than the model's reasoning but far better than
-            # no answer.
-            fell_back = not comparison
-            comparison = comparison or comparison_table(
-                on_screen[:4] if is_meta_chat else on_screen,
-                whatsapp=is_meta_chat,
+            if recommendation and MISSING_FACT_MARKER not in recommendation:
+                picks = exact_product_mentions(recommendation, scope) or products_named_in(recommendation, scope)
+                if len(picks) == 1:
+                    return respond(
+                        recommendation.replace(ANSWERED_MARKER, "").strip(), "show-category",
+                        response_products=picks, selected_product_id=picks[0]["id"], is_translated=True,
+                    )
+            reply_language = shopping_reply_language(language, message)
+            pick = measurable_pick(scope, message, reply_language, reference)
+            if pick:
+                item, reason = pick
+                return respond(reason, "show-category", response_products=[item], selected_product_id=item["id"],
+                               is_translated=True)
+            # Without a supported winner, ask what matters and show the actual trade-offs.
+            options = ([reference] if reference else []) + scope
+            options = options[:4 if is_meta_chat else MAX_COMPARE_PRODUCTS]
+            table = comparison_table(options, whatsapp=is_meta_chat)
+            return respond(
+                conversation_text("pick-priority", reply_language) + (f"\n\n{table}" if table else ""),
+                "show-category", response_products=options, is_translated=True,
             )
-
-            if comparison:
-                for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
-                    comparison = comparison.replace(marker, "")
-                named = [] if fell_back else products_named_in(comparison, on_screen)
-                return respond(
-                    comparison.strip(),
-                    "show-category",
-                    next_state="browsing",
-                    response_products=(named or on_screen)[:MAX_COMPARE_PRODUCTS],
-                    selected_product_id=(
-                        named[0]["id"] if len(named) == 1 else "unchanged"
-                    ),
-                    is_translated=True,
-                )
 
     if (use_shown_scope and shown_ids and not referenced_product and not wants_to_order
             and not wants_more_products(message) and not price_objection and not dissatisfied
@@ -5531,9 +5617,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if len(named_items) == 1:
             scope = [item for item in scope if item["id"] == named_items[0]["id"]]
         if shopping_budget:
-            amount = int(shopping_budget[1].replace(",", "")) * 100
-            scope = [item for item in scope if 0 < item.get("sellingPriceMinor", 0) <= amount]
-            shown_query = SHOPPING_BUDGET.sub("", shown_query)
+            amount = budget_amount(shopping_budget) * 100
+            scope = within_budget(scope, shopping_budget)
+            shown_query = shown_query.replace(shopping_budget[0], "")
 
         # Keep multiword specifications together when checking the seller's evidence.
         terms = feature_terms(shown_query, shared_category_name(scope))
@@ -5549,7 +5635,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
             # Let AI read the scoped descriptions for wording outside the deterministic filters.
             # Exact claims such as ANC and water resistance still require explicit evidence.
-            strict = {"anc", "enc", "water resistant"} & set(terms)
+            strict = {"anc", "enc", "water resistant", "sim", "call", "calls", "calling", "youtube"} & set(terms)
             if strict:
                 scope = products_with_features(scope, strict)
             answer = (
@@ -5633,12 +5719,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     explicitly_selected_product = (
         matching_products[0] if len(matching_products) == 1 else None
     )
-    # Resolve shared-chat product links only against this store's already-loaded catalogue.
-    linked_product_id = next((product["id"] for product in products
-        if session.get("sharedConversation") and payload.get("productCode")
-        and product.get("shortCode") == payload["productCode"]), None)
-    remembered_product_id = linked_product_id or session.get("productId") or session.get(
-        "selectedProductId",
+    # A new page link switches the subject once. Later questions follow the last discussed product.
+    remembered_product_id = (
+        (linked_product_id if new_product_link else None)
+        or session.get("selectedProductId") or session.get("productId")
     )
     remembered_product = next(
         (
@@ -5648,7 +5732,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         ),
         None,
     )
-    selected_product = explicitly_selected_product or remembered_product
+    unknown_product = (
+        intent_is("product_question") and ai_intent.get("productScope") == "product"
+        and ai_intent.get("productQuery") and not matching_products
+    )
+    selected_product = explicitly_selected_product or (remembered_product if not matching_products and not unknown_product else None)
 
     # Correcting a quantity that is already in the order - "make it 2", "thawa
     # 3k neme okkoma 3k" (not 3 more, 3 in total), "remove it". This runs before
@@ -5751,10 +5839,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         for name, pattern in noise_features.items():
             feature_message = pattern.sub(name, feature_message)
         # Keep an explicit price ceiling separate from the requested product specs.
-        if noise_features and shopping_budget:
-            budget = int(shopping_budget[1].replace(",", "")) * 100
-            matches = [item for item in matches if 0 < item.get("sellingPriceMinor", 0) <= budget]
-            feature_message = SHOPPING_BUDGET.sub("", feature_message)
+        if shopping_budget:
+            matches = within_budget(matches, shopping_budget)
+            feature_message = feature_message.replace(shopping_budget[0], "")
+            if is_meta_chat:
+                whatsapp_preferences.update(budget=budget_amount(shopping_budget), budgetCategory=category_name,
+                                            needsBudget=not matches)
+            if not matches and not noise_features:
+                return respond(conversation_text("budget-missing", language, amount=money_text(
+                    budget_amount(shopping_budget) * 100)), "conversation", is_translated=True)
         requested_features = feature_terms(feature_message, category_name)
 
         if noise_features:
@@ -5794,6 +5887,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 missing += f"\n\n{conversation_text('ask-seller', language)}"
             return respond(missing, "conversation", is_translated=True, offer_seller=is_meta_chat)
 
+        if shopping_budget and not requested_features:
+            return respond(conversation_text("budget-matches", shopping_reply_language(language, message),
+                                             amount=money_text(budget_amount(shopping_budget) * 100)),
+                           "show-category", response_products=matches[:MAX_RESPONSE_PRODUCTS], is_translated=True)
         if not requested_features:
             return respond(
                 conversation_text("category-products", language, category=category_name)
@@ -5811,6 +5908,23 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         feature_matches = products_with_features(matches, requested_features)
         feature_text = " ".join(requested_features)
 
+        strict = {"sim", "call", "calls", "calling", "youtube"} & set(requested_features)
+        candidates = products_with_features(matches, strict) if strict else matches
+        if not candidates and strict and named_scope:
+            return respond(conversation_text("feature-unconfirmed", shopping_reply_language(language, message),
+                                             feature=feature_text), "conversation", is_translated=True)
+        if feature_matches and strict:
+            # Show the condition (e.g. paired phone required) alongside the matching watch.
+            lines = []
+            for item in feature_matches[:MAX_RESPONSE_PRODUCTS]:
+                facts = []
+                for key in sorted(strict):
+                    pattern = WATCH_FEATURES.get(key, WATCH_FEATURES["calling"])
+                    facts.extend(product_description_lines(item, pattern))
+                lines.append(f"{item['name']} · {' '.join(dict.fromkeys(facts))[:300]}")
+            intro = conversation_text("seller-specs", shopping_reply_language(language, message))
+            return respond("\n".join([intro, *lines]), "show-category", response_products=feature_matches[:MAX_RESPONSE_PRODUCTS],
+                           is_translated=True)
         # A semantic query can include conditions that keyword matches miss.
         if feature_matches and not search_terms:
             return respond(
@@ -5825,17 +5939,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # the customer is told it does not exist.
         feature_answer = generate_catalogue_answer(
             message,
-            matches,
+            candidates,
             language,
             store_policies,
             conversation_history,
-        )
+        ) if candidates else None
 
         if feature_answer and MISSING_FACT_MARKER not in feature_answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 feature_answer = feature_answer.replace(marker, "")
 
-            named = products_named_in(feature_answer, matches)
+            named = exact_product_mentions(feature_answer, candidates) or products_named_in(feature_answer, candidates)
 
             if named:
                 return respond(
@@ -5847,9 +5961,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 )
 
         # Label near matches as alternatives when the requested feature is unverified.
-        alternatives = feature_matches or matches or products
+        if feature_matches:
+            return respond(f"Here are the {category_name} matching {feature_text}.", "show-category",
+                           response_products=feature_matches[:MAX_RESPONSE_PRODUCTS])
+        alternatives = matches
         return respond(
-            f"I couldn’t verify that feature in the seller’s descriptions for {category_name}. "
+            f"I couldn’t verify that feature in our descriptions for {category_name}. "
             "You can browse the alternatives below or ask me to check another detail.",
             "show-category",
             next_state="browsing",
@@ -5875,6 +5992,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # filter over a group - "is the T800 waterproof" must keep its own answer.
     # A category availability question can match a product's category word alone.
     # Keep it a read-only search unless the customer actually names a model.
+    if shopping_budget and feature_scope and not (ai_recommendation or wants_a_recommendation(message)):
+        return category_response(feature_scope, feature_group, "")
+
     if noise_features and feature_scope:
         model_query = catalogue_query
         for pattern in noise_features.values():
@@ -6066,34 +6186,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             response_products=alternatives,
         )
 
-    if category_request and (wants_a_recommendation(message) or ai_recommendation):
-        # "Best smart watch" wants one picked and justified, not a listing.
-        scoped = category_products(products, category_request)
-        recommendation = generate_catalogue_answer(
-            message,
-            scoped or products,
-            language,
-            store_policies,
-            conversation_history,
-        )
-
-        if recommendation and MISSING_FACT_MARKER not in recommendation:
-            for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
-                recommendation = recommendation.replace(marker, "")
-            named = products_named_in(recommendation, scoped or products)
-            return respond(
-                recommendation.strip(),
-                "show-category",
-                next_state="browsing",
-                response_products=(named or scoped)[:MAX_RESPONSE_PRODUCTS],
-                # "More info" after a recommendation must be about the product
-                # that was recommended, not whatever was selected before it.
-                selected_product_id=(
-                    named[0]["id"] if len(named) == 1 else "unchanged"
-                ),
-                is_translated=True,
-            )
-
     if category_request:
         return category_response(
             category_request,
@@ -6139,8 +6231,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             selected_product_id=None if not session.get("productId") else "unchanged",
         )
 
-    if selected_product and not wants_catalog and not (is_meta_chat and intent_is("policy_question")):
-        if "review" in lowered_message or is_meta_chat and intent_is("reviews"):
+    if unknown_product:
+        return respond("Which product do you mean? Send me the name or a link and I’ll check.", "conversation")
+
+    if selected_product and not wants_catalog and not intent_is("policy_question"):
+        if re.search(r"\breviews?\b", lowered_message) or intent_is("reviews"):
             reviews = list_public_product_reviews(
                 database,
                 session["businessId"],
@@ -6181,10 +6276,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 selected_product_id=selected_product["id"],
             )
 
-        # Naming the product in this message - "lenovo gm2 pro" - is a request
-        # to see it, so it earns the full card. Only a follow-up about a
-        # product already on screen returns a bare answer.
-        is_product_overview_request = bool(explicitly_selected_product) or is_catalog_number_choice(message) or any(
+        is_product_overview_request = message_is_only_a_product_name(message, explicitly_selected_product) or is_catalog_number_choice(message) or any(
             phrase in lowered_message
             for phrase in (
                 "tell me about",
@@ -6221,7 +6313,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             message,
             selected_product,
             language,
-            related_products(products, selected_product, limit=6),
+            None,
             conversation_history,
         )
         reply_language = shopping_reply_language(language, message)
@@ -6249,7 +6341,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             answer_is_uncertain = True
             generated_answer = ""
         keywords = set(feature_terms(message, selected_product.get("name")))
-        battery_question = keywords & {"battery", "capacity", "mah", "playback", "runtime", "playtime"}
+        battery_question = keywords & {"battery", "mah", "playback", "runtime", "playtime"} or (
+            "capacity" in keywords and product_description_lines(selected_product, BATTERY_CAPACITY)
+        )
         if answer_is_uncertain:
             # Quote matching seller facts when AI is unavailable, without estimating missing runtime.
             terms = {term for key in keywords & FEATURE_SYNONYMS.keys() for term in FEATURE_SYNONYMS[key]}
@@ -6273,11 +6367,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     if (passage := description_excerpt(selected_product.get(field), query_terms, 360, relevant_only=True))
                 ))
             if not generated_answer:
+                # Finding one spec cannot settle a second question during a provider outage.
+                multiple_questions = bool(re.search(r"[?？؟]+\s*\w", message))
+                answer_is_uncertain = answer_is_uncertain or multiple_questions
                 label = "seller-specs" if facts else "unknown"
-                response_message = "\n".join([
-                    conversation_text(label, reply_language), *(f"• {fact}" for fact in facts[:4]),
-                ])
-                if facts and answer_is_uncertain:
+                response_message = conversation_text(label, reply_language)
+                if len(facts) == 1:
+                    response_message += f" {facts[0]}"
+                elif facts:
+                    response_message += "\n" + "\n".join(f"• {fact}" for fact in facts[:4])
+                if facts and multiple_questions:
+                    response_message += f"\n\n{conversation_text('partial', reply_language)}"
+                elif facts and answer_is_uncertain and (noise_facts or battery_question):
                     response_message += f"\n\n{conversation_text('unknown', reply_language)}"
             elif battery_question and facts and not re.search(r"\d", generated_answer):
                 facts_text = "\n".join(f"• {fact}" for fact in facts[:4])

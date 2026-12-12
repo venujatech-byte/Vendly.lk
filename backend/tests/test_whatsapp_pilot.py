@@ -372,12 +372,16 @@ def test_messenger_connects_page_and_reuses_chat_inbox_and_private_payment(pilot
     query = {"hub.mode": "subscribe", "hub.verify_token": credentials["verifyToken"], "hub.challenge": "12345"}
     assert client.get(callback, query_string=query).data == b"12345"
 
-    def message(mid, text, *, choice=None, page=credentials["pageId"], recipient=None, echo=False, sign=True):
-        event = {"sender": {"id": "987654321"}, "recipient": {"id": recipient or page},
+    def message(mid, text, *, choice=None, page=credentials["pageId"], recipient=None, echo=False, sign=True,
+                sender="987654321", postback=None):
+        event = {"sender": {"id": sender}, "recipient": {"id": recipient or page},
                  "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
                  "message": {"mid": mid, "text": text, "is_echo": echo}}
         if choice:
             event["message"]["quick_reply"] = {"payload": choice}
+        if postback:
+            del event["message"]
+            event["postback"] = {"mid": mid, "payload": postback}
         body = json.dumps({"object": "page", "entry": [{"id": page, "messaging": [event]}]}).encode()
         signature = hmac.new(credentials["appSecret"].encode(), body, hashlib.sha256).hexdigest() if sign else "invalid"
         return client.post(callback, data=body, content_type="application/json",
@@ -388,7 +392,7 @@ def test_messenger_connects_page_and_reuses_chat_inbox_and_private_payment(pilot
     assert message("wrong-recipient", "Hi", recipient="55555555").status_code == 200
     assert message("echo", "Hi", echo=True).status_code == 200
     sent.assert_not_called()
-    assert message("hello", "Hi").status_code == 200
+    assert message("hello", "", postback="GET_STARTED").status_code == 200
     outgoing = sent.call_args.kwargs["json"]
     assert outgoing["recipient"] == {"id": "987654321"}
     assert outgoing["messaging_type"] == "RESPONSE"
@@ -434,6 +438,51 @@ def test_messenger_connects_page_and_reuses_chat_inbox_and_private_payment(pilot
     result = client.get(PAYMENT, headers={"X-Chat-Session-Token": token})
     assert result.status_code == 200
     assert result.json["bankDetails"]["accountNumber"] == "00000001"
+    assert message("first-question", "Warranty claim karanne kohomada?", sender="123456789").status_code == 200
+    assert sent.call_args.kwargs["json"]["message"]["text"] == "Send us your order number."
+
+    application.config.update(AI_PROVIDER="groq", AI_API_KEY="synthetic")
+    monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
+
+    def model(prompt, **kwargs):
+        if "microwave" in prompt:
+            if "CUSTOMER MESSAGE:" in prompt:
+                return '{"intent":"product_question","language":"si"}'
+            return '{"answer":"","evidence":[],"missing":true}'
+        if "CUSTOMER MESSAGE:" in prompt:
+            return '{"intent":"general_question","language":"en"}'
+        if "PRODUCT FACTS:" not in prompt:
+            return "Mugs are usually made from porcelain."
+        assert "Ceramic mug" in prompt and "WhatsApp" not in prompt
+        return json.dumps({"answer": "Our mug is ceramic.", "evidence": ["Ceramic mug"], "missing": False})
+
+    monkeypatch.setattr(ai_service, "request_ai_text", model)
+    assert message("material", "What material is the Mug made of?", sender="123456780").status_code == 200
+    assert sent.call_args.kwargs["json"]["message"]["text"] == "Our mug is ceramic."
+
+    question = "Meke microwave use karanna puluwanda?"
+    notify = Mock(return_value=True)
+    monkeypatch.setattr(whatsapp_service, "notify_seller_attention", notify)
+    assert message("microwave", question, sender="123456780").status_code == 200
+    assert "E gana balala kiyannada?" in sent.call_args.kwargs["json"]["message"]["text"]
+    notify.assert_not_called()
+    assert message("confirm", "ow", sender="123456780").status_code == 200
+    assert notify.call_args.args[3] == question
+    assert "balala kiyannam" in sent.call_args.kwargs["json"]["message"]["text"]
+
+
+def test_messenger_keeps_answer_text_if_meta_rejects_quick_replies(monkeypatch):
+    from app.services import messenger_service
+
+    request = httpx.Request("POST", "https://example.test")
+    send = Mock(side_effect=[
+        httpx.Response(400, json={"error": {"code": 100}}, request=request),
+        httpx.Response(200, request=request),
+    ])
+    monkeypatch.setattr(messenger_service, "_post_message", send)
+    reply = {"messengerMessages": [{"text": "This fits the Pro model.", "quick_replies": [{"title": "Order"}]}]}
+    messenger_service.send_messenger_reply(SETTINGS, "987654321", reply, Mock())
+    assert send.call_args.args[-1] == {"text": "This fits the Pro model."}
 
 
 def test_store_product_list_photo_card_and_taps_use_vendly_actions(pilot, monkeypatch):
@@ -661,7 +710,7 @@ def test_whatsapp_language_choice_and_romanized_followup_use_storefront_answer(p
         if "CUSTOMER QUESTION:" in prompt:
             assert "Capacity: 300 mL." in prompt
             assert '"selected": "Test Mug"' in prompt
-            return f"මේ කෝප්පයට 300 mL අල්ලනවා. {ai_service.ANSWERED_MARKER}"
+            return json.dumps({"answer": "Meke 300 mL allanawa.", "evidence": ["Capacity: 300 mL."], "missing": False})
         if "CUSTOMER MESSAGE:" in prompt and "meke" in prompt:
             assert kwargs["history"] is not None
             assert any("Test Mug" in turn["text"] for turn in kwargs["history"])
@@ -682,7 +731,7 @@ def test_whatsapp_language_choice_and_romanized_followup_use_storefront_answer(p
     assert webhook(client, message_id="mug", text="Test Mug").status_code == 200
     assert webhook(client, message_id="question", text="meke capacity eka kohomada").status_code == 200
     result = sent.call_args.kwargs["json"]["interactive"]
-    assert result["body"]["text"] == "මේ කෝප්පයට 300 mL අල්ලනවා."
+    assert result["body"]["text"] == "Meke 300 mL allanawa."
     assert {"සමාලෝචන", "බෙදාහැරීමේ ගාස්තු"} <= {
         item["title"] for item in result["action"]["sections"][0]["rows"]
     }
@@ -877,16 +926,16 @@ def test_whatsapp_reads_seller_specs_for_anc_enc_and_battery(pilot, monkeypatch,
         assert kwargs["history"] is not None
         if "CUSTOMER QUESTION:\nEnc thiyenawada" in prompt:
             assert "ENC for clear calls" in prompt
-            return f"Calls වලට ENC තියෙනවා. {ai_service.ANSWERED_MARKER}"
+            return json.dumps({"answer": "Calls walata ENC thiyenawa.", "evidence": ["ENC for clear calls"], "missing": False})
         if any(f"CUSTOMER QUESTION:\n{question}" in prompt for question in category_questions):
             assert "Active noise cancellation (ANC) included." in prompt
             assert '"name": "Buds Lite"' not in prompt
             return f"Buds Pro එකේ ANC තියෙනවා. {ai_service.ANSWERED_MARKER}"
         if "CUSTOMER QUESTION:\nMeke anc thiyenawada" in prompt:
-            return f"ANC තියෙනවා. {ai_service.ANSWERED_MARKER}"
+            return json.dumps({"answer": "ANC thiyenawa.", "evidence": ["ANC is supported."], "missing": False})
         if "CUSTOMER QUESTION:\nMeke battery eka kohomada" in prompt:
             assert "≈40 mAh" in prompt and "up to 5 hours" in prompt
-            return f"Battery එක ගැන හරියටම කියන්න බැහැ. {ai_service.MISSING_FACT_MARKER}"
+            return json.dumps({"answer": "", "evidence": [], "missing": True})
         return ""
 
     generate = Mock(side_effect=model)
@@ -904,7 +953,7 @@ def test_whatsapp_reads_seller_specs_for_anc_enc_and_battery(pilot, monkeypatch,
     assert "ANC තියෙනවා." not in anc["body"]["text"]
     assert "sellerගෙන්" not in anc["body"]["text"]
     enc = ask("enc", "Enc thiyenawada")
-    assert ("Calls වලට ENC තියෙනවා." if ai_enabled else "ENC for clear calls") in enc["body"]["text"]
+    assert ("Calls walata ENC thiyenawa." if ai_enabled else "ENC for clear calls") in enc["body"]["text"]
     assert "sellerගෙන්" not in enc["body"]["text"]
 
     battery = ask("battery", "Meke battery eka kohomada")
@@ -950,11 +999,12 @@ def test_whatsapp_retrieves_specs_for_an_unlisted_code_mixed_question(pilot, mon
             assert "DisplayPort Alt Mode is required." in prompt
             assert "HDMI output supports 4K at 30 Hz." in prompt
             assert "Brushed aluminium shell." not in prompt
-            return f"{reply} {ai_service.ANSWERED_MARKER}"
+            return json.dumps({"answer": reply, "evidence": [
+                "DisplayPort Alt Mode is required.", "HDMI output supports 4K at 30 Hz.",
+            ], "missing": False})
         return ""
 
     monkeypatch.setattr(ai_service, "generate_openai_compatible_answer", model)
     client = application.test_client()
-    start_chat(client, sent)
     assert webhook(client, message_id="monitor", text=question).status_code == 200
     assert sent.call_args.kwargs["json"]["interactive"]["body"]["text"] == reply

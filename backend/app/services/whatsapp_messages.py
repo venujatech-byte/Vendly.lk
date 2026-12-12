@@ -8,11 +8,23 @@ from urllib.parse import quote, urlsplit
 
 from PIL import Image, ImageDraw, ImageFont
 
+from app.services.text import numeric_values
+
 GREETINGS = {"hi", "hello", "hey", "good morning", "good afternoon", "good evening", "ayubowan", "vanakkam"}
 LANGUAGES = {"en": "English", "si": "සිංහල", "ta": "தமிழ்"}
 
 # These short replies still work during an AI outage.
 CONVERSATION_TEXT = {
+    "spec-pick": (
+        "I’d go with this one. Our listing says {spec}.",
+        "මගේ තේරීම මේක. අපේ listing එකේ තියෙන්නේ {spec}.",
+        "என் தேர்வு இதுதான். இதில் {spec} என்று குறிப்பிடப்பட்டுள்ளது.",
+    ),
+    "pick-priority": (
+        "What matters most to you when choosing?",
+        "ඔයාට වැඩියෙන්ම වැදගත් මොනවද?",
+        "உங்களுக்கு எது முக்கியம்?",
+    ),
     "ask-seller": (
         "Want us to check that for you?",
         "ඒ ගැන බලලා කියන්නද?",
@@ -35,6 +47,11 @@ CONVERSATION_TEXT = {
     ),
     "declined": ("No problem. What else can I help with?", "හරි. වෙන මොනවද දැනගන්න ඕන?",
                  "சரி. வேறு என்ன தெரிந்துகொள்ள விரும்புகிறீர்கள்?"),
+    "partial": (
+        "I can’t confirm the rest yet.",
+        "ඉතුරු විස්තර ටික තවම හරියටම කියන්න බැහැ.",
+        "மீதமுள்ள விவரங்களை இன்னும் உறுதிப்படுத்த முடியவில்லை.",
+    ),
     "unknown": (
         "I don’t see that detail in our listing.",
         "ඒ විස්තරේ අපේ listing එකේ සඳහන් වෙලා නැහැ.",
@@ -80,7 +97,7 @@ CONVERSATION_TEXT = {
         "மேலே காட்டியவற்றில் {product} தான் குறைந்த விலை, {amount}.",
     ),
     "feature-matches": (
-        "The seller lists {feature} on these products.", "Seller මේ products වල {feature} තියෙනවා කියලා දාලා තියෙනවා.",
+        "These models have {feature}.", "මේ models වල {feature} තියෙනවා.",
         "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",
     ),
     "feature-unconfirmed": (
@@ -154,8 +171,17 @@ CONVERSATION_TEXT = {
 
 
 ROMANIZED_SHOP_TEXT = {
+    "feature-unconfirmed": "Me models wala {feature} thiyenawada kiyala listing eken hariyatama kiyanna ba.",
+    "feature-matches": "Me models wala {feature} thiyenawa.",
+    "spec-pick": "Mama nam meka gannawa. Listing eke thiyenne {spec}.",
+    "pick-priority": "Oyata wadipura one mona wage features da?",
+    "budget-matches": "{amount} budget ekata mewa ganna puluwan.",
     "ask-seller": "E gana balala kiyannada?",
+    "sent-to-seller": "Hari, mama e gana balala kiyannam.",
+    "already-with-seller": "Oyage prashne labuna. Mama methanin reply ekak dennam.",
+    "declined": "Hari, wena monawada danaganna one?",
     "check-detail": "E gana mama balala kiyannam.",
+    "partial": "Ithuru tika thama hariyatama kiyanna ba.",
     "unknown": "E detail eka ape listing eke sadahan wela na.",
     "seller-specs": "Ape listing eke thiyenne mehemai.",
     "in-stock": "{product} eka stock thiyenawa.",
@@ -327,6 +353,8 @@ def comparison_grid(products, markdown):
     names = [column_name(item.get("name", "")) for item in products]
     technical = []
     if parsed_rows and [column_name(cell) for cell in parsed_rows[0][1:]] == names:
+        # Drop a generated row if a figure came from the wrong product column.
+        figures = [numeric_values(f"{p.get('description') or ''} {p.get('aiDescription') or ''}") for p in products]
         technical = [
             row for row in parsed_rows[1:]
             if not re.search(
@@ -334,6 +362,7 @@ def comparison_grid(products, markdown):
                 row[0], re.I,
             )
             and any(cell not in {"", "-", "—", "–"} for cell in row[1:])
+            and all(numeric_values(cell) <= source for cell, source in zip(row[1:], figures))
         ]
 
     # Add clearly stated specs that a short AI response may have missed.
@@ -342,6 +371,10 @@ def comparison_grid(products, markdown):
         aliases = {row[0].casefold()}
         if row[0] == "Bluetooth connectivity":
             aliases.update(("bluetooth", "bluetooth version"))
+        if row[0] == "Battery life":
+            aliases.update(("playback time", "playback", "runtime"))
+        if row[0] == "Water resistance":
+            aliases.add("ip rating")
         if not aliases & labels:
             technical.append(row)
 
@@ -360,9 +393,12 @@ _COMPARISON_SPECS = {
     "Battery life": (
         r"\b(?:battery life|playback(?: time)?|runtime)\s*(?:of|:)?\s*(?:up to\s+)?"
         r"\d+(?:\.\d+)?\s*(?:hours?|hrs?|h)\b"
-        r"|\b(?:up to\s+)?\d+(?:\.\d+)?\s*(?:hours?|hrs?|h)\s+(?:of\s+)?(?:playback|battery life|runtime)\b"
+        r"(?: with ANC (?:on|off))?|\b(?:up to\s+)?\d+(?:\.\d+)?\s*(?:hours?|hrs?|h)\s+(?:of\s+)?(?:playback|battery life|runtime)\b"
     ),
     "Battery capacity": r"\b[\d,]+(?:\.\d+)?\s*mAh\b",
+    "Charging power": r"\b\d+(?:\.\d+)?\s*W\b",
+    "SIM": r"\b(?:nano[- ]?|micro[- ]?)?SIM (?:slot|card|support)\b",
+    "Calling": r"\bBluetooth calling(?: requires a paired phone)?\b",
     "Charging time": (
         r"\b(?:full charge|charging time|recharge time|charges? fully)\s*(?:in|of|:)?\s*"
         r"(?:up to\s+|about\s+)?\d+(?:\.\d+)?\s*(?:minutes?|mins?|hours?|hrs?|h)\b"

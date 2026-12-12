@@ -217,6 +217,23 @@ def test_shared_chat_product_link_context_is_limited_to_this_stores_catalogue(ch
     assert chat.cart == []
 
 
+def test_a_product_link_does_not_override_a_newly_discussed_product_on_every_turn(chat, monkeypatch):
+    products = catalogue()
+    products[0]["shortCode"] = "buds-link"
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {"products": products, "business": {"name": "Test shop"}})
+    chat.session.update({"sharedConversation": True, "selectedProductId": "buds"})
+    chat.intent_holder["value"] = {"intent": "product_question", "language": "en"}
+
+    def ask(message):
+        return answer_public_message(FakeBusinessDatabase(chat.bank), "session-1", "token", {
+            "message": message, "productCode": "buds-link",
+        })
+
+    assert ask("Are the Runner Shoes waterproof?")["product"]["id"] == "shoes"
+    assert ask("How much are they?")["product"]["id"] == "shoes"
+    assert chat.cart == []
+
+
 def test_ordering_asks_the_quantity_before_adding_anything(chat):
     reply = chat.say("mata GM2 pro ona", intent="start_order",
                      productQuery="GM2 pro", quantity=0, quantityMode="total")
@@ -1319,7 +1336,7 @@ def test_comparing_the_products_on_screen_uses_only_those(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service,
         "generate_catalogue_answer",
-        lambda question, scope, *a: scopes.append([p["id"] for p in scope])
+        lambda question, scope, *a, **kw: scopes.append([p["id"] for p in scope])
         or "The Runner Shoes wins on build quality.",
     )
     # Two products were just listed.
@@ -1351,7 +1368,7 @@ def test_best_among_them_compares_the_products_on_screen(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service,
         "generate_catalogue_answer",
-        lambda question, scope, *a: scopes.append([p["id"] for p in scope])
+        lambda question, scope, *a, **kw: scopes.append([p["id"] for p in scope])
         or "The Runner Shoes wins on build quality.",
     )
     # Two products listed, and an unrelated product remembered from earlier.
@@ -1380,7 +1397,7 @@ def test_ai_can_resolve_an_unlisted_followup_to_the_products_just_shown(chat, mo
     monkeypatch.setattr(
         public_chat_service,
         "generate_catalogue_answer",
-        lambda question, scope, *a: scopes.append([item["id"] for item in scope])
+        lambda question, scope, *a, **kw: scopes.append([item["id"] for item in scope])
         or "GM2 Pro Earbuds are the best fit for you.",
     )
     chat.session["lastShownProductIds"] = ["buds", "shoes"]
@@ -1401,7 +1418,7 @@ def test_a_comparison_needs_more_than_one_product_on_screen(chat, monkeypatch):
     monkeypatch.setattr(
         public_chat_service,
         "generate_catalogue_answer",
-        lambda question, scope, *a: scopes.append([p["id"] for p in scope]) or "Only one option.",
+        lambda question, scope, *a, **kw: scopes.append([p["id"] for p in scope]) or "Only one option.",
     )
     chat.session["lastShownProductIds"] = ["buds"]
     chat.session["lastCategoryShown"] = "Earbuds"
@@ -2137,6 +2154,39 @@ def test_romanized_product_reply_keeps_the_answer_and_flags_the_missing_detail(c
     assert chat.cart == []
 
 
+@pytest.mark.parametrize(("question", "language", "answer"), [
+    ("What can I plug into the Travel Hub Pro", "en", "You can connect an HDMI monitor if your phone supports DisplayPort Alt Mode."),
+    ("Travel Hub Pro එකට monitor එක සම්බන්ධ කරන්න පුළුවන්ද?", "si", "Phone එක DisplayPort Alt Mode support කරනවා නම් HDMI monitor එකක් සම්බන්ධ කරන්න පුළුවන්."),
+    ("Travel Hub Pro ekata monitor ekak gahanna puluwanda?", "si", "Phone eka DisplayPort Alt Mode support nam HDMI monitor eka connect karanna puluwan."),
+    ("Travel Hub Pro மூலம் மானிட்டரை இணைக்க முடியுமா?", "ta", "உங்கள் போனில் DisplayPort Alt Mode இருந்தால் HDMI மானிட்டரை இணைக்கலாம்."),
+])
+def test_product_question_uses_the_exact_models_seller_description(chat, monkeypatch, question, language, answer):
+    import json
+
+    from app.services import ai_service
+
+    base = {"id": "hub", "name": "Travel Hub", "description": "USB only.", "variants": []}
+    condition = "HDMI output requires DisplayPort Alt Mode."
+    pro = {**base, "id": "hub-pro", "name": "Travel Hub Pro", "description": condition}
+    chat.session["selectedProductId"] = base["id"]
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": [base, pro],
+    })
+    monkeypatch.setattr(public_chat_service, "generate_product_answer", ai_service.generate_product_answer)
+
+    def model(prompt, **_):
+        assert condition in prompt and "USB only." not in prompt
+        return json.dumps({"answer": answer, "evidence": [condition], "missing": False})
+
+    monkeypatch.setattr(ai_service, "request_ai_text", model)
+    reply = chat.say(question, intent=None if language == "en" else "product_question", language=language)
+    assert reply["action"] == "product-answer"
+    assert reply["product"]["id"] == "hub-pro"
+    assert reply["message"] == answer
+    assert reply["language"] == language
+    assert chat.cart == []
+
+
 def test_storewide_search_uses_catalogue_instead_of_a_remembered_product(chat, monkeypatch):
     chat.session.update(selectedProductId="buds", lastCategoryShown="Earbuds")
     monkeypatch.setattr(
@@ -2189,8 +2239,14 @@ def test_a_followup_that_cannot_be_confirmed_does_not_widen_the_list(chat, follo
     assert chat.session["lastShownProductIds"] == ["lite", "pro"]
 
 
-def test_a_second_item_question_uses_display_order_and_answers_the_feature(chat, followup_catalogue):
-    reply = chat.say("is the second one water resistant?")
+@pytest.mark.parametrize("question", [
+    "is the second one water resistant?",
+    "deweni eka water resistant da?",
+    "දෙවෙනි එක water resistant ද?",
+    "இரண்டாவது பொருள் water resistant ஆ?",
+])
+def test_a_second_item_question_uses_display_order_and_answers_the_feature(chat, followup_catalogue, question):
+    reply = chat.say(question)
     assert reply["action"] == "product-answer"
     assert reply["product"]["id"] == "pro"
 
@@ -2395,3 +2451,17 @@ def test_a_delivery_fee_question_still_leads_with_the_price(chat):
     reply = chat.say("Gampaha")
 
     assert reply["message"].startswith("Delivery to Gampaha")
+
+
+def test_battery_fallback_keeps_the_second_question_open(chat, monkeypatch):
+    product = {**catalogue()[0], "description": "Up to 8 hours of playback."}
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Test shop"}, "products": [product],
+    })
+    questions = []
+    monkeypatch.setattr(public_chat_service, "notify_seller_attention", lambda *args: questions.append(args[3]))
+    message = "GM2 Pro Earbuds battery eka kochchara da? Wessata use karanna puluwanda?"
+    reply = chat.say(message, intent="product_question", language="si")
+    assert "Up to 8 hours" in reply["message"]
+    assert questions == [message]
+    assert "E gana mama balala kiyannam." in reply["message"]

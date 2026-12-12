@@ -51,11 +51,14 @@ def receive_whatsapp(business_id=None, channel="whatsapp"):
     payload = get_json_object()
     g.whatsapp_pilot = True
     if channel == "messenger":
-        if payload.get("object") == "page":
-            for entry in payload.get("entry") or []:
-                if entry.get("id") == settings["PHONE_NUMBER_ID"]:
-                    for event in entry.get("messaging") or []:
-                        handle_messenger_event(database, settings, business_id, event)
+        entries = payload.get("entry")
+        if payload.get("object") == "page" and isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("id") == settings["PHONE_NUMBER_ID"]:
+                    events = entry.get("messaging")
+                    if isinstance(events, list):
+                        for event in events:
+                            handle_messenger_event(database, settings, business_id, event)
         return "", 200
 
     if payload.get("object") != "whatsapp_business_account":

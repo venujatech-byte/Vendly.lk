@@ -881,6 +881,14 @@ def test_a_real_sentence_can_still_switch_the_language(monkeypatch):
     ) == "si"
 
 
+def test_short_questions_respect_detected_language_without_reinterpreting_checkout_data():
+    from app.services.public_chat_service import conversation_language
+
+    assert conversation_language("Price please", "si", "en") == "en"
+    assert conversation_language("Kiyada?", "en", "si") == "si"
+    assert conversation_language("Kiyada?", "en", "si", allow_ai=False) == "en"
+
+
 def test_sinhala_script_switches_however_short_it_is(monkeypatch):
     from app.services import public_chat_service
 

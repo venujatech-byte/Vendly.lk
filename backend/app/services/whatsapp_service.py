@@ -12,6 +12,7 @@ from google.cloud import firestore
 from itsdangerous import BadData, URLSafeTimedSerializer
 
 from app.core.errors import ApiError
+from app.services.ai_service import shopping_reply_language
 from app.services.chat_event_service import notify_seller_attention
 from app.services.media_service import MAX_IMAGE_BYTES
 from app.services.order_service import can_report_chat_transfer
@@ -22,7 +23,7 @@ from app.services.public_chat_service import (
 )
 from app.services.whatsapp_connection_service import seller_whatsapp_config
 from app.services.whatsapp_messages import (
-    LANGUAGES, conversation_text, format_reply, language_prompt,
+    GREETINGS, LANGUAGES, conversation_text, format_reply, language_prompt,
     render_comparison_image, selected_action,
 )
 
@@ -244,7 +245,7 @@ def _reply(database, settings, sender_ref, business_id, message):
             }[language],
             "preserveMenu": not action.get("language"),
         }
-    if session.get("newWhatsAppChat"):
+    if session.get("newWhatsAppChat") and body.casefold().strip(" !.?") in GREETINGS:
         return language_prompt()
 
     # Forward the original question only after an explicit handoff request.
@@ -252,7 +253,9 @@ def _reply(database, settings, sender_ref, business_id, message):
     pending_valid = bool(pending.get("expiresAt") and pending["expiresAt"] > datetime.now(timezone.utc))
     text_key = body.casefold().rstrip(" !.؟?")
     language = session.get("language", "en")
-    if pending_valid and text_key in {"no", "no thanks", "එපා", "வேண்டாம்"}:
+    if pending_valid:
+        language = shopping_reply_language(language, pending["question"])
+    if pending_valid and text_key in {"no", "no thanks", "epa", "එපා", "வேண்டாம்"}:
         database.collection("publicChatSessions").document(session_id).update({"whatsappPendingHandoff": None})
         return conversation_text("declined", language)
     if action.get("sellerHandoff") or text_key in {"ask the seller", "seller", "human", "sellerගෙන් අහන්න", "விற்பவரிடம் கேள்"} or (

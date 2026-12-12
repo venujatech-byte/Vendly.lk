@@ -1,5 +1,18 @@
 import re
 import unicodedata
+from decimal import Decimal
+
+
+def numeric_values(text):
+    return {Decimal(value.replace(",", "")) for value in re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", text)}
+
+
+def word_characters(value):
+    """Keep Unicode letters, combining marks and digits for word matching."""
+    return "".join(
+        character if unicodedata.category(character)[0] in {"L", "M", "N"} else " "
+        for character in unicodedata.normalize("NFC", str(value)).casefold()
+    )
 
 
 def required_text(value, field_name, maximum_length=120):

@@ -11,23 +11,34 @@ from app.services.whatsapp_service import handle_meta_message_event
 
 
 def handle_messenger_event(database, settings, business_id, event):
+    if not isinstance(event, dict):
+        return
     page_id = settings["PHONE_NUMBER_ID"]
-    sender = (event.get("sender") or {}).get("id")
-    if sender == page_id or (event.get("recipient") or {}).get("id") != page_id:
+    sender = event.get("sender")
+    recipient = event.get("recipient")
+    if not isinstance(sender, dict) or not isinstance(recipient, dict):
+        return
+    sender = sender.get("id")
+    if sender == page_id or recipient.get("id") != page_id:
         return
     timestamp = event.get("timestamp")
     if type(timestamp) is not int or timestamp < 0:
         return
     message = event.get("message") or {}
     postback = event.get("postback") or {}
-    if message.get("is_echo") or not (message or postback):
+    if not isinstance(message, dict) or not isinstance(postback, dict) or message.get("is_echo") or not (message or postback):
         return
-    choice = (message.get("quick_reply") or {}).get("payload") or postback.get("payload")
+    quick_reply = message.get("quick_reply") or {}
+    if not isinstance(quick_reply, dict):
+        return
+    choice = quick_reply.get("payload") or postback.get("payload")
     message_id = message.get("mid") or postback.get("mid")
     if not message_id and postback and isinstance(choice, str):
         message_id = hashlib.sha256(f"{sender}:{timestamp}:{choice}".encode()).hexdigest()
     inbound = {"from": sender, "id": message_id, "timestamp": str(timestamp // 1000)}
-    if isinstance(choice, str):
+    if postback and choice == "GET_STARTED":
+        inbound.update(type="text", text={"body": "Hi"})
+    elif isinstance(choice, str):
         inbound.update(type="interactive", interactive={"type": "button_reply", "button_reply": {"id": choice}})
     elif isinstance(message.get("text"), str):
         inbound.update(type="text", text={"body": message["text"]})
@@ -52,7 +63,15 @@ def _post_message(settings, recipient, message):
 
 
 def _text_messages(text):
-    return [{"text": text[offset:offset + 2000]} for offset in range(0, len(text), 2000)]
+    messages = []
+    while len(text) > 2000:
+        cut = max(text.rfind("\n", 0, 2000), text.rfind(" ", 0, 2000))
+        cut = cut + 1 if cut > 0 else 2000
+        messages.append({"text": text[:cut]})
+        text = text[cut:]
+    if text:
+        messages.append({"text": text})
+    return messages
 
 
 def _reply_messages(reply):
@@ -99,8 +118,11 @@ def send_messenger_reply(settings, recipient, reply, event_ref):
         for index, message in enumerate(messages):
             event_ref.update({"reply": {"messengerMessages": messages[index:]}})
             response = _post_message(settings, recipient, message)
-            if response.status_code == 400 and "attachment" in message:
-                response = _post_message(settings, recipient, {"text": message["attachment"]["payload"]["url"]})
+            if response.status_code == 400:
+                if "attachment" in message:
+                    response = _post_message(settings, recipient, {"text": message["attachment"]["payload"]["url"]})
+                elif "quick_replies" in message:
+                    response = _post_message(settings, recipient, {"text": message["text"]})
             response.raise_for_status()
     except httpx.HTTPError:
         raise ApiError("messenger_delivery_failed", "Messenger could not confirm the reply. Check the conversation before retrying.", 503) from None
