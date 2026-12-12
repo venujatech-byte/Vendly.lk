@@ -10,6 +10,7 @@ from app.core.authorization import require_business_member
 from app.core.firebase import get_firestore_client
 from app.core.rate_limit import business_user_key, limiter
 from app.core.requests import get_json_object
+from app.services.listing_specs import listing_specs
 from app.services.product_service import (
     adjust_variant_stock,
     create_product,
@@ -39,6 +40,10 @@ def inventory_version(business_id):
     return jsonify({"revision": get_cache_revision(get_firestore_client(), business_id, "products")})
 
 
+def product_response(product):
+    return jsonify({"product": {**product, "listingSpecs": listing_specs(product)}})
+
+
 @products_blueprint.get("/businesses/<business_id>/products")
 @require_firebase_user
 @require_business_member(permission="inventory:read")
@@ -51,6 +56,8 @@ def get_products(business_id):
         category_id=request.args.get("categoryId"),
         status=request.args.get("status"),
     )
+    for product in result["products"]:
+        product["listingSpecs"] = listing_specs(product)
     return jsonify(result)
 
 
@@ -104,7 +111,7 @@ def add_product(business_id):
         payload,
     )
     bump_analytics_version(get_firestore_client(), business_id)
-    return jsonify({"product": product}), 201
+    return product_response(product), 201
 
 
 @products_blueprint.post("/businesses/<business_id>/products/generate-description")
@@ -170,7 +177,7 @@ def generate_description(business_id):
 @require_business_member(permission="inventory:read")
 def get_product_by_id(business_id, product_id):
     product = get_product(get_firestore_client(), business_id, product_id)
-    return jsonify({"product": product})
+    return product_response(product)
 
 
 @products_blueprint.patch("/businesses/<business_id>/products/<product_id>")
@@ -184,7 +191,7 @@ def edit_product(business_id, product_id):
         get_json_object(),
     )
     bump_analytics_version(get_firestore_client(), business_id)
-    return jsonify({"product": product})
+    return product_response(product)
 
 
 @products_blueprint.delete("/businesses/<business_id>/products/<product_id>")
@@ -197,7 +204,7 @@ def remove_product(business_id, product_id):
         product_id,
         {"status": "archived"},
     )
-    return jsonify({"product": product})
+    return product_response(product)
 
 
 @products_blueprint.post(
@@ -215,7 +222,7 @@ def adjust_stock(business_id, product_id, variant_id):
         get_json_object(),
     )
     bump_analytics_version(get_firestore_client(), business_id)
-    return jsonify({"product": product})
+    return product_response(product)
 
 
 @products_blueprint.post(
@@ -236,7 +243,7 @@ def add_product_media(business_id, product_id):
             "api_secret": current_app.config.get("CLOUDINARY_API_SECRET"),
         },
     )
-    return jsonify({"product": product}), 201
+    return product_response(product), 201
 
 
 @products_blueprint.post("/businesses/<business_id>/products/<product_id>/variants/<variant_id>/image")
@@ -250,4 +257,4 @@ def add_variant_image(business_id, product_id, variant_id):
         get_firestore_client(), business_id, product_id, variant_id, upload,
         cloudinary_config={"cloud_name": current_app.config.get("CLOUDINARY_CLOUD_NAME"), "api_key": current_app.config.get("CLOUDINARY_API_KEY"), "api_secret": current_app.config.get("CLOUDINARY_API_SECRET")},
     )
-    return jsonify({"product": product}), 201
+    return product_response(product), 201

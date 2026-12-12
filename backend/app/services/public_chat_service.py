@@ -23,6 +23,10 @@ from app.services.customer_service import (
     normalize_sri_lankan_phone,
     validate_customer,
 )
+from app.services.listing_specs import (
+    BATTERY_CAPACITY, BATTERY_RUNTIME, NOISE_FEATURES, WATER_RESISTANCE, WATCH_FEATURES,
+    product_description_lines, product_spec_support, FEATURE_PATTERNS,
+)
 from app.services.ai_service import (
     ANSWERED_MARKER,
     CatalogueSelection,
@@ -1786,48 +1790,6 @@ FEATURE_SYNONYMS = {
     "warranty": ("warranty", "guarantee"),
 }
 
-WATER_RESISTANCE = re.compile(r"\b(?:water[- ]resistan(?:t|ce)|waterproof)\b", re.I)
-NOISE_FEATURES = {
-    "ANC": re.compile(r"\b(?:anc|active noise cancel(?:l)?(?:ation|ing)|active noise reduction)\b", re.I),
-    "ENC": re.compile(r"\b(?:enc|environmental noise cancel(?:l)?(?:ation|ing))\b", re.I),
-}
-BATTERY_CAPACITY = re.compile(r"\bm\s*ah\b|\bbattery capacity\b", re.I)
-BATTERY_RUNTIME = re.compile(
-    r"\b(?:play\s?time|playback|talk time|battery life|runtime|listening time)\b|"
-    r"\blasts?\s+(?:up to\s+)?\d+(?:\.\d+)?\s*(?:h|hrs?|hours?)\b", re.I,
-)
-
-
-def product_description_lines(product, pattern):
-    # Prefer the published description when it addresses the same specification.
-    for field in ("description", "aiDescription"):
-        parts = re.split(r"\n+|(?<=[.!?])\s+", str(product.get(field) or ""))
-        matches = [part.strip(" •-*") for part in parts if pattern.search(part)]
-        if matches:
-            return list(dict.fromkeys(matches))
-    return []
-
-
-def product_spec_support(lines, pattern):
-    # Read each clause on its own. "No ANC, ENC for calls" describes two features.
-    support = set()
-    for line in lines:
-        for clause in re.split(r"[,;!?]|\.(?!\d)", line):
-            clause_support = set()
-            for match in pattern.finditer(clause):
-                prefix = clause[:match.start()]
-                suffix = clause[match.end():]
-                denied = re.search(r"\b(?:no|non|without|lacks?|not|doesn['’]t|cannot|can['’]t)\b[^:]{0,20}$", prefix, re.I) or re.match(
-                    r"\s*[:=–(-]?\s*(?:is\s+)?(?:no\b|false\b|(?:not|isn['’]t) "
-                    r"(?:supported|available|included)|unsupported|unavailable|n/a)",
-                    suffix, re.I,
-                )
-                clause_support.add(not denied)
-            if clause_support:
-                support.add(False not in clause_support)
-    return support
-
-
 def normalized_specs(text):
     text = re.sub(r"(?<=\d),(?=\d{3}\b|\d{3}mah)", "", text, flags=re.I)
     text = re.sub(r"(\d+)k\s*mah\b", r"\g<1>000mah", text, flags=re.I)
@@ -1876,20 +1838,11 @@ def feature_terms(message, category_name):
     ]
 
 
-WATCH_FEATURES = {
-    "sim": re.compile(r"\b(?:nano[- ]?|micro[- ]?)?sim(?: card)?(?: slot)?\b", re.I),
-    "calling": re.compile(r"\b(?:bluetooth (?:phone )?calls?|calling|(?:make|take|answer|receive)(?: phone)? calls?)\b", re.I),
-    "youtube": re.compile(r"\byoutube(?! (?:alerts?|notifications?|remote|controls?))\b", re.I),
-}
-
-
 def product_mentions_feature(product, term):
     """Match complete terms and keep negation within the same clause."""
     if term in {"call", "calls"}:
         term = "calling"
-    pattern = WATER_RESISTANCE if term == "water resistant" else (
-        NOISE_FEATURES.get(term.upper()) or WATCH_FEATURES.get(term)
-    )
+    pattern = FEATURE_PATTERNS.get(term.casefold())
     if pattern:
         return product_spec_support(product_description_lines(product, pattern), pattern) == {True}
 

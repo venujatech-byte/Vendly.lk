@@ -164,7 +164,19 @@ function EditProductModal({ isOpen, businessId, product, categories = [], onClos
             placeholder="Detailed description shown to customers..."
           />
         </div>
-        <label>AI description (internal reference)<textarea name="aiDescription" value={form.aiDescription} onChange={change} rows={3} /></label>
+        <label>Additional product details for shoppers<textarea name="aiDescription" value={form.aiDescription} onChange={change} rows={3} /></label>
+        <details>
+          <summary>Chatbot facts from the saved listing</summary>
+          <p>Review what the chatbot can use. Correct the descriptions above and save to refresh these facts.</p>
+          {Object.entries(product?.listingSpecs ?? {}).map(([label, fact]) => (
+            <p key={label}>
+              <strong>{label.toUpperCase()} {fact.supported === true ? "· Supported" : fact.supported === false ? "· Unsupported" : ""}</strong>
+              {" · "}{fact.source === "description" ? "Description" : "Additional details"}<br />
+              {fact.evidence.join(" ")}
+            </p>
+          ))}
+          {!Object.keys(product?.listingSpecs ?? {}).length && <p>No matching specifications found.</p>}
+        </details>
         <div className="inventory-form__three-columns">
           <label>Cost price (LKR)<input name="costPrice" type="number" min="0" step="0.01" value={form.costPrice} onChange={change} required /></label>
           <label>Selling price (LKR)<input name="sellingPrice" type="number" min="0.01" step="0.01" value={form.sellingPrice} onChange={change} required /></label>
