@@ -9,7 +9,7 @@ import httpx
 from flask import current_app, g, has_request_context
 
 from app.services.listing_specs import shopping_concepts, confirmed_concepts
-from app.services.storefront_policies import STORE_POLICY_QUESTIONS
+from app.services.storefront_policies import CHAT_LENGTHS, CHAT_STYLES, STORE_POLICY_QUESTIONS
 from app.services.text import numeric_values, word_characters
 
 
@@ -334,6 +334,14 @@ SHOP_TONE = (
 )
 
 
+def shop_tone():
+    if not has_request_context():
+        return SHOP_TONE
+    style = CHAT_STYLES.get(getattr(g, "chat_style", ""), "")
+    length = CHAT_LENGTHS.get(getattr(g, "chat_length", ""), "")
+    return f"{SHOP_TONE}{style} {length}\n"
+
+
 def shopping_context_prompt(*, classify=False):
     if not has_request_context() or not getattr(g, "shopping_context", None):
         return ""
@@ -398,7 +406,7 @@ def _product_prompt(question, context, language, other_products):
         "You are Vendly's friendly order-taking product assistant for a small "
         "Sri Lankan online business. Chat naturally and briefly, like a real seller "
         f"replying in chat. {language_instruction(shopping_reply_language(language, question))} "
-        f"{SHOP_TONE}"
+        f"{shop_tone()}"
         "Keep it brief. Use unnumbered bullets if the customer asks for several specifications. "
         "Answer the customer's actual question first. For a multi-part question, address "
         "each part the listing answers and say which details are missing. Treat descriptions "
@@ -682,7 +690,7 @@ def catalogue_prompt(question, products, language="en", store_policies="", *, ro
     return (
         "You are Vendly's friendly order-taking assistant for a small Sri "
         f"Lankan online business. {language_instruction(shopping_reply_language(language, question))} "
-        f"{SHOP_TONE}"
+        f"{shop_tone()}"
         "Use no more than three short sentences.\n"
         f"Answer using only the {'CATALOGUE and STORE POLICIES' if policy_block else 'CATALOGUE'} "
         "below. These are the public products selected for this question. "
@@ -737,7 +745,7 @@ def generate_catalogue_answer(
         rows = _catalogue_rows(question, products, recommend=True)
         baseline = _answer_product_facts(question, reference) if reference else None
         prompt = (
-            f"{language_instruction(shopping_reply_language(language, question))} {SHOP_TONE}"
+            f"{language_instruction(shopping_reply_language(language, question))} {shop_tone()}"
             "Pick one candidate for the customer's use case. If unspecified, explain which use case "
             "makes it your pick. Compare actual specs, not price alone. When a baseline is provided, "
             "require a clear improvement on a comparable spec. Missing evidence is not an improvement. "

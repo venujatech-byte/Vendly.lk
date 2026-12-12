@@ -8,7 +8,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.core.errors import ApiError
 from app.core.serialization import serialize_snapshot
-from app.services.storefront_policies import STORE_POLICY_QUESTIONS
+from app.services.storefront_policies import CHAT_STYLES, CHAT_LENGTHS, STORE_POLICY_QUESTIONS
 from app.services.text import optional_text, required_text
 from app.services import realtime_access_service
 
@@ -266,6 +266,12 @@ def update_public_contact(database, business_id, payload):
             )
         except ValueError as error:
             raise ApiError("validation_error", str(error), 422) from error
+
+    for key, options in (("chatStyle", CHAT_STYLES), ("chatLength", CHAT_LENGTHS)):
+        if key in payload:
+            if not isinstance(payload[key], str) or payload[key] not in options:
+                raise ApiError("validation_error", "Choose a listed chatbot style and length.", 422)
+            changes[key] = payload[key]
 
     if "storefrontPolicyAnswers" in payload:
         raw_answers = payload["storefrontPolicyAnswers"]

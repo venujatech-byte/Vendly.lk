@@ -140,6 +140,8 @@ function SettingsModal({
     email: "",
     storefrontFaq: "",
     storefrontPolicyAnswers: {},
+    chatStyle: "friendly",
+    chatLength: "balanced",
   });
 
   const [bankDetails, setBankDetails] = useState({
@@ -255,6 +257,8 @@ function SettingsModal({
       email: business?.publicEmail ?? pub?.email ?? "",
       storefrontFaq: business?.storefrontFaq ?? pub?.storefrontFaq ?? "",
       storefrontPolicyAnswers: business?.storefrontPolicyAnswers ?? {},
+      chatStyle: business?.chatStyle ?? "friendly",
+      chatLength: business?.chatLength ?? "balanced",
     });
     const bank = business?.bankDetails ?? pub?.bankDetails;
     setBankDetails({
@@ -466,6 +470,24 @@ function SettingsModal({
                 autoComplete="email"
                 disabled={!canManageBusiness || isContactSaving}
               />
+            </label>
+          </div>
+
+          <div className="settings-modal__contact-grid">
+            <label className="settings-modal__field">
+              <span>AI reply tone</span>
+              <select name="chatStyle" value={contactDetails.chatStyle} onChange={updateContactDetail} disabled={!canManageBusiness || isContactSaving}>
+                <option value="friendly">Friendly</option>
+                <option value="professional">Professional</option>
+                <option value="casual">Casual</option>
+              </select>
+            </label>
+            <label className="settings-modal__field">
+              <span>AI reply length</span>
+              <select name="chatLength" value={contactDetails.chatLength} onChange={updateContactDetail} disabled={!canManageBusiness || isContactSaving}>
+                <option value="brief">Brief</option>
+                <option value="balanced">Balanced</option>
+              </select>
             </label>
           </div>
 

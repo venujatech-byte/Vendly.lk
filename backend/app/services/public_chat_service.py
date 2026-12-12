@@ -2506,6 +2506,8 @@ def session_catalog(database, session):
         **catalog,
         "business": {
             **catalog["business"],
+            "chatStyle": business.get("chatStyle", "friendly"),
+            "chatLength": business.get("chatLength", "balanced"),
             "storefrontFaq": business.get("storefrontFaq", ""),
             "storefrontPolicyAnswers": business.get("storefrontPolicyAnswers", {}),
         },
@@ -3291,6 +3293,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     ), None) if product_code else None
     new_product_link = linked_product_id != session.get("lastProductLinkId")
     business = catalog["business"]
+    if has_request_context():
+        g.chat_style = business.get("chatStyle", "friendly")
+        g.chat_length = business.get("chatLength", "balanced")
     policy_answers = business.get("storefrontPolicyAnswers") or {}
     policy_notes = business.get("storefrontFaq", "")
     store_policies = "\n\n".join(

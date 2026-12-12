@@ -1,6 +1,17 @@
 import re
 
 
+CHAT_STYLES = {
+    "friendly": "Use a warm conversational tone.",
+    "professional": "Use polite professional wording without emojis.",
+    "casual": "Use relaxed everyday wording without forced slang.",
+}
+CHAT_LENGTHS = {
+    "brief": "Prefer a single short sentence while retaining conditions.",
+    "balanced": "Use up to three short sentences.",
+}
+
+
 STORE_POLICY_QUESTIONS = {
     "deliveryTime": "How long does delivery take?",
     "deliveryAreas": "Where do you deliver?",

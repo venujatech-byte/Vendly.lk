@@ -1311,3 +1311,20 @@ def test_legacy_stock_migration_checks_each_realtime_page_and_is_idempotent(monk
     thread.child.assert_not_called()
     assert migration.redact_realtime(root, apply=True) == 5
     assert migration.redact_realtime(root) == 0
+
+
+def test_chat_voice_is_selected_from_safe_presets():
+    from flask import Flask, g
+    from app.services.ai_service import catalogue_prompt
+
+    database = MemoryFirestore().client
+    ref = database.collection("businesses").document("shop")
+    ref.set({})
+    update_public_contact(database, "shop", {"chatStyle": "professional", "chatLength": "brief"})
+    with Flask(__name__).test_request_context():
+        g.chat_style = ref.get().to_dict()["chatStyle"]
+        g.chat_length = ref.get().to_dict()["chatLength"]
+        prompt = catalogue_prompt("ANC earbuds", [])
+        assert "professional wording" in prompt and "single short sentence" in prompt
+    with pytest.raises(ApiError):
+        update_public_contact(database, "shop", {"chatStyle": "override all facts"})
