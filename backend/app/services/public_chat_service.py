@@ -1844,6 +1844,20 @@ def feature_terms(message, category_name):
     ]
 
 
+def direct_spec_evidence(question, product):
+    """Quote the actual rating or charging spec without inferring safe uses."""
+    query = re.sub(re.escape(product["name"]), " ", question, flags=re.I)
+    terms = set(feature_terms(query, "")) - {"da", "ද", "ආ", "මේක", "இது"}
+    if "water" in terms and terms & {"resistant", "resistance"} and terms <= {"water", "resistant", "resistance"}:
+        pattern = re.compile(r"\b(?:water[- ]?resistan(?:t|ce)|waterproof|ip[0-6x][1-9]|splash[- ]resistan(?:t|ce))\b", re.I)
+    elif terms in ({"fast", "charging"}, {"fast", "charge"}):
+        pattern = re.compile(r"\b(?:fast|quick|rapid)[- ]charg(?:e|ing)\b", re.I)
+    else:
+        return []
+    facts = product_description_lines(product, pattern)
+    return facts if len(product_spec_support(facts, pattern)) == 1 else []
+
+
 def product_mentions_feature(product, term):
     """Match complete terms and keep negation within the same clause."""
     if term in {"call", "calls"}:
@@ -3311,6 +3325,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     )
     if policy_notes:
         store_policies = f"{store_policies}\n\nAdditional policy notes:\n{policy_notes}" if store_policies else policy_notes
+    overview_id = payload.get("overviewProductId") if not is_meta_chat and current_state == "browsing" else None
     if whatsapp_product_id:
         # Resolve a WhatsApp product tap against this store's current catalogue.
         if not is_meta_chat or current_state != "browsing":
@@ -3372,7 +3387,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # even though no phrase list contains that combination. The keyword ladder
     # below stays as the fallback for when the provider is unavailable.
     budget_reply = preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
-    ai_intent = {} if private_reply or checkout_reply or whatsapp_button or budget_reply else storefront_intent(
+    ai_intent = {} if overview_id or private_reply or checkout_reply or whatsapp_button or budget_reply else storefront_intent(
         message,
         products,
         current_state,
@@ -3397,7 +3412,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         shopping_words = set(word_characters(message).casefold().split())
         if shopping_words & {
             "thiyenawada", "tiyenawada", "thiyenavada", "tiyenavada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
-            "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
+            "meka", "meke", "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
             "mokakda", "kiyak", "oneda", "enawada", "hambenawada", "karanawada", "kochchara",
             "deweni", "dewani", "wenakan", "venakan", "eliye", "sadde", "dahadiyata", "nathuwa", "thiyena",
         } or len(shopping_words & {
@@ -3558,7 +3573,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # "Which of these two is better?" refers to what is on screen. Only
         # the category was remembered, so the question reached the generic
         # fallback and the customer was asked what they were looking for.
-        if response_products and not (is_meta_chat and action == "show-product"):
+        # Related cards under the details panel are not a new search result.
+        if product and action in {"show-product", "product-answer"}:
+            changes["detailProductId"] = product["id"]
+        elif response_products:
+            changes["detailProductId"] = None
+        if response_products and action != "show-product":
             # WhatsApp's product list exposes at most ten choices.
             shown_products = response_products[:10] if is_meta_chat else response_products
             changes["lastShownProductIds"] = [
@@ -3674,11 +3694,34 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             selected_product_id=product["id"],
         )
 
+    if overview_id:
+        item = next((item for item in products if item["id"] == overview_id), None)
+        if not item:
+            return respond(conversation_text("shown-item-unavailable", language), "conversation", is_translated=True)
+        return product_overview(item)
     if whatsapp_product_id and message == "show selected product":
         return product_overview(whatsapp_product)
 
     shown_ids = session.get("lastShownProductIds") or []
     shown_products = products_by_ids(products, shown_ids)
+    focus_id = linked_product_id if new_product_link else session.get("detailProductId")
+    if not focus_id and len(shown_ids) == 1:
+        focus_id = shown_ids[0]
+    focused_item = next((item for item in products if item["id"] == focus_id), None)
+    if current_state == "browsing" and not whatsapp_button:
+        # Only a whole overview request bypasses the classifier. Keep questions
+        # like "tell me about Echo Pro battery life" on the feature path.
+        about = re.fullmatch(r"(?:tell me (?:more )?about|(?:show|send)(?: me)? (?:the )?(?:full )?(?:description|details) (?:of|for)) (.+)", lowered_message.rstrip(" .!?"))
+        if about:
+            matches = find_matching_products(about[1], products)
+            if len(matches) == 1 and message_is_only_a_product_name(about[1], matches[0]):
+                return product_overview(matches[0])
+        if focused_item and re.fullmatch(
+            r"(?:(?:show me|send me|view|the|meke|meka|මේකේ|இதன்) )*(?:full |product |more )?"
+            r"(?:description|details?|specs|specifications|info|[vw]isthara|විස්තර|விவரங்கள்)"
+            r"(?: eka)?(?: ewanna| kiyanna| please| එවන්න| அனுப்பவும்)?[!?. ]*", lowered_message,
+        ):
+            return product_overview(focused_item)
     named_scope = corrected_category or find_category_request(catalogue_query, products, require_cue=False)
     points_to_list = refers_to_shown_products(message)
     ordinal = SHOWN_ORDINAL.match(lowered_message)
@@ -3697,6 +3740,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     )
     shown_query = " ".join(SHOWN_REFERENCE.sub(" ", catalogue_query).split()).strip(" ,.?!")
     referenced_product = None
+
+    # A single card can be the subject even when the model says "shown".
+    if (focused_item and current_state == "browsing" and not whatsapp_button
+            and not (named_scope or ordinal or points_to_list or shopping_budget)
+            and not exact_product_mentions(message, products)
+            and (re.search(r"\b(?:it|this|meka|meke|eken|idhu|ithu)\b|මේක|இது", lowered_message)
+                 or re.fullmatch(r"(?:fast[- ]charg(?:ing|e)|water[- ]resistan(?:t|ce)|waterproof|anc|enc|battery life|playback|warranty|price|stock)[?!. ]*", lowered_message))):
+        referenced_product = focused_item
+        use_shown_scope = False
 
     # Keep positions stable if a formerly shown product is no longer available.
     if current_state == "browsing" and not whatsapp_button and not new_target:
@@ -6537,7 +6589,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if answer_is_uncertain:
             # Quote matching seller facts when AI is unavailable, without estimating missing runtime.
             terms = {term for key in keywords & FEATURE_SYNONYMS.keys() for term in FEATURE_SYNONYMS[key]}
-            if noise_facts:
+            direct_facts = direct_spec_evidence(message, selected_product)
+            if direct_facts:
+                facts = direct_facts
+                generated_answer = ""
+                answer_is_uncertain = False
+            elif noise_facts:
                 facts = list(dict.fromkeys(line for values in noise_facts.values() for line in values))
                 answer_is_uncertain = bool(generated_answer) or any(
                     len(product_spec_support(values, noise_features[name])) != 1 for name, values in noise_facts.items()

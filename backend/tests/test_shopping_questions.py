@@ -4,7 +4,9 @@ import json
 import pytest
 
 from app.services import ai_service, public_chat_service as service
-from test_chat_conversation import chat
+from app.services.messenger_service import _reply_messages
+from app.services.whatsapp_messages import format_reply
+from test_chat_conversation import FakeBusinessDatabase, catalogue, chat
 
 
 @pytest.fixture(params=["website", "whatsapp", "messenger"])
@@ -529,3 +531,68 @@ def test_more_keeps_structured_selection_order_and_excludes_nonmatches(chat, sho
     next_page = chat.say("show more")
     assert [p["id"] for p in first["products"] + next_page["products"]] == ids
     assert not chat.say("show more")["products"]
+
+
+def test_full_seller_description_despite_product_question_intent(chat, shop):
+    bank = shop[5]
+    bank["name"] = "ASPOR A336 20,000mAh 22.5W Fast Charging Power Bank"
+    bank["description"] += "\n" + "Included accessories. " * 100 + "\nFinal seller note."
+    reply = chat.say("Tell me about " + bank["name"], intent="product_question",
+                     productQuery=bank["name"], productScope="shown")
+    assert reply["action"] == "show-product"
+    assert reply["product"]["description"] == bank["description"]
+    if chat.session.get("channel"):
+        meta = format_reply(reply, reply["message"], "", "")
+        assert meta["followups"][0]["text"] == bank["description"]
+        if chat.session["channel"] == "messenger":
+            assert "Final seller note." in "".join(m.get("text", "") for m in _reply_messages(meta))
+    assert chat.say("meke full description eka ewanna", intent="product_question")["action"] == "show-product"
+
+
+@pytest.mark.parametrize(("index", "question", "fact"), [
+    (7, "meka water resistant da", "IP67 water resistant"),
+    (5, "fast charging", "22.5W fast charging"),
+    (0, "Does it have ANC?", "No ANC"),
+])
+def test_single_visible_item_gets_a_direct_answer(chat, shop, index, question, fact):
+    item = shop[index]
+    if index == 7:
+        item.update(name="T900 Ultra smart watch", description="IP67 water resistant. Bluetooth calling.")
+    chat.session.update(lastShownProductIds=[item["id"]], lastCategoryShown=item["categoryName"],
+                        whatsappPreferences={"budgetCategory": item["categoryName"]})
+    reply = chat.say(question, intent="product_question", productScope="shown", language="si")
+    assert reply["action"] == "product-answer", reply["message"]
+    assert reply["product"]["id"] == item["id"]
+    assert fact in reply["message"]
+    assert not reply.get("offerSeller")
+    assert "balala" not in reply["message"].lower()
+
+
+def test_card_tap_resolves_current_store_id_without_ai(chat, monkeypatch):
+    shop = catalogue()
+    monkeypatch.setattr(service, "session_catalog", lambda *_: {"business": {"name": "Shop"}, "products": shop})
+    monkeypatch.setattr(service, "storefront_intent", lambda *_: pytest.fail("Unexpected classifier call"))
+    shop[0]["name"] = shop[1]["name"] = "Echo Pro"
+
+    def tap(product_id):
+        return service.answer_public_message(FakeBusinessDatabase(chat.bank), "session-1", "token",
+            {"message": "Tell me about Echo Pro", "overviewProductId": product_id})
+    assert tap(shop[0]["id"])["product"]["description"] == shop[0]["description"]
+    assert tap("unknown")["product"] is None
+
+
+def test_detail_followup_does_not_filter_related_cards(chat, shop):
+    chat.say("show earbuds")
+    chat.say("Tell me about Echo Lite", intent="product_question")
+    reply = chat.say("meke ANC thiyenawada?", intent="product_question", productScope="shown")
+    assert reply["product"]["id"] == "Echo Lite"
+    assert "No ANC" in reply["message"]
+    assert not reply["products"]
+
+
+def test_unknown_water_resistance_does_not_list_other_watches(chat, shop):
+    chat.session["lastShownProductIds"] = ["Orbit Basic"]
+    reply = chat.say("meka water resistant da", intent="product_question", productScope="shown")
+    assert reply["action"] == "product-answer"
+    assert reply["product"]["id"] == "Orbit Basic"
+    assert "sadahan wela na" in reply["message"]

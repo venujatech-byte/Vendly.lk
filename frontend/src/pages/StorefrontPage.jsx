@@ -1048,7 +1048,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
     }
   }
 
-  async function requestChatMessage(cleanMessage) {
+  async function requestChatMessage(cleanMessage, overviewProductId) {
     if (!cleanMessage || isSending) return;
 
     setMessages((current) => {
@@ -1075,6 +1075,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         active.sessionToken,
         cleanMessage,
         {
+          overviewProductId,
           ...(!activeSession.sharedConversation || cartEditedRef.current ? {
             cart: cart.map((item) => ({ variantId: item.variantId, quantity: item.quantity })),
           } : {}),
@@ -2870,7 +2871,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
         </div>
         <button
           type="button"
-          onClick={() => onQuickMessage(`Tell me about ${product.name}`)}
+          onClick={() => onQuickMessage(`Tell me about ${product.name}`, product.id)}
         >
           {text.viewDetails}
         </button>
@@ -2902,7 +2903,7 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
         <button
           type="button"
           className="storefront-chat-catalog-card__details-link"
-          onClick={() => onQuickMessage(`Tell me about ${product.name}`)}
+          onClick={() => onQuickMessage(`Tell me about ${product.name}`, product.id)}
         >
           {text.viewDetails}
         </button>
@@ -3612,7 +3613,7 @@ function ChatbotView({
                       sellerRating={message.sellerRating}
                       onOpenReviews={onOpenReviews}
                       onAskProduct={() =>
-                        onQuickMessage(`Tell me more about ${message.product?.name || "this product"}`)
+                        onQuickMessage(`Tell me more about ${message.product?.name || "this product"}`, message.product?.id)
                       }
                     />
                   )}
