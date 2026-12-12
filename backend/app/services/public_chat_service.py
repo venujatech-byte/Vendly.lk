@@ -3426,6 +3426,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     def intent_is(*names):
         return ai_intent.get("intent") in names
 
+    selection_ids = None
+
     def respond(
         response_message,
         action,
@@ -3566,6 +3568,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             # "Show me more" must return what was left out. A fresh listing
             # restarts the page; only the more-branch adds to it.
             shown_ids = [item["id"] for item in shown_products if item.get("id")]
+            changes["selectionIds"] = session.get("selectionIds") if accumulate_seen else selection_ids
             changes["seenProductIds"] = (
                 (session.get("seenProductIds") or []) + shown_ids
                 if accumulate_seen
@@ -3632,6 +3635,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         session_snapshot.reference.update({"availabilityOffer": None})
 
     def catalogue_reply(question, scope, *args, card_scope=None, **kwargs):
+        nonlocal selection_ids
         result = generate_catalogue_answer(question, scope, *args, **kwargs)
         candidates = scope if card_scope is None else card_scope
         limit = 10 if is_meta_chat else MAX_RESPONSE_PRODUCTS
@@ -3641,6 +3645,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         items = products_by_ids(candidates, result.ids)
         if len(items) != len(result.ids):
             return None, []
+        selection_ids = list(result.ids)
         items = items[:limit]
         lines = [f"{index}. {item['name']} – {money_text(item['sellingPriceMinor'])}"
                  for index, item in enumerate(items, 1)]
@@ -5844,6 +5849,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             if session.get("lastCategoryShown")
             else products
         )
+        if session.get("selectionIds"):
+            scope = products_by_ids(products, session["selectionIds"])
+        if preferences.get("budgetCategory") == session.get("lastCategoryShown"):
+            if preferences["features"]:
+                scope = products_with_features(scope, preferences["features"])
+            if preferences["ceilingMinor"] is not None:
+                scope = [p for p in scope if 0 < p.get("sellingPriceMinor", 0) <= preferences["ceilingMinor"]]
         seen = set(session.get("seenProductIds") or [])
         remaining = [item for item in scope if item.get("id") not in seen]
 

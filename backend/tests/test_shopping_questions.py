@@ -516,3 +516,16 @@ def test_order_displayed_variant_without_substitution(chat, shop, second_label, 
     assert chat.cart == expected, reply["message"]
     if expected:
         assert reply["cartSubtotalMinor"] == 420000
+
+
+def test_more_keeps_structured_selection_order_and_excludes_nonmatches(chat, shop, monkeypatch):
+    choices = [dict(shop[1], name=f"New {i}", id=f"new-{i}") for i in range(15)]
+    shop.extend(choices)
+    ids = [item["id"] for item in reversed(choices)]
+    monkeypatch.setattr(service, "generate_catalogue_answer", ai_service.generate_catalogue_answer)
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **kw: json.dumps({"productIds": ids}))
+    first = chat.say("Show ANC earbuds")
+    assert len(first["products"]) == (10 if chat.session.get("channel") in service.META_CHAT_CHANNELS else 12)
+    next_page = chat.say("show more")
+    assert [p["id"] for p in first["products"] + next_page["products"]] == ids
+    assert not chat.say("show more")["products"]
