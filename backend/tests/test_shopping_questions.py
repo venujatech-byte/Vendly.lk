@@ -150,6 +150,8 @@ def test_recommendation_uses_scoped_evidence(chat, shop, monkeypatch, category, 
         if "ANC" in question or "SIM" in question:
             assert [p["name"] for p in rows] == [winner]
         answer = evidence
+        if question == "hodama earbuds mokakda?":
+            answer = "Mama nam meka gannava. " + evidence
         if "හොඳම" in question:
             answer = "මගේ තේරීම මේක. " + evidence
         if "சிறந்த" in question:
@@ -160,6 +162,9 @@ def test_recommendation_uses_scoped_evidence(chat, shop, monkeypatch, category, 
     reply = chat.say(question)
     assert [p["id"] for p in reply["products"]] == [winner], (question, reply["message"])
     assert chat.session["selectedProductId"] == winner
+    if question == "hodama earbuds mokakda?":
+        assert "Man meka recommend karanawa" in reply["message"]
+        assert "Mama nam" not in reply["message"]
     assert evidence in reply["message"] and "LKR" in reply["message"] and not chat.cart
 
 
@@ -311,7 +316,7 @@ def test_comparison_rejects_swapped_model_ratings(shop):
 def test_a_notification_is_not_youtube_playback(chat, shop):
     shop[:] = [p for p in shop if p["name"] != "Orbit Ultra"]
     reply = chat.say("smart watch eken youtube yanna puluwanda")
-    assert not reply["products"] and "kiyanna ba" in reply["message"]
+    assert not reply["products"] and "danwannam" in reply["message"]
 
 
 def test_wireless_earbuds_with_a_charging_cable_do_not_imply_wireless_charging():
@@ -346,3 +351,25 @@ def test_same_budget_followup_and_ai_context_on_all_channels(shop, chat, monkeyp
     assert [p["name"] for p in ask("2000")["products"]] == ["Echo Lite"]
     assert ask("the cheaper one")["products"][0]["name"] == "Echo Lite"
     assert ask("How long is playback?")["message"] == "Up to 4 hours."
+
+
+@pytest.mark.parametrize("ending", ["thiyenavada", "thiyenawada"])
+def test_romanized_sim_request(chat, shop, monkeypatch, ending):
+    question = f"oyala laga sim danna puluwan smartwatch {ending}"
+    alerts = []
+    monkeypatch.setattr(service, "notify_seller_attention", lambda *a: alerts.append(a[3]))
+    reply = chat.say(question, intent="show_category", categoryQuery="Smart watch")
+    assert [p["id"] for p in reply["products"]] == ["Orbit Ultra"], reply["message"]
+    assert not alerts
+    shop.pop()
+    reply = chat.say(question, intent="show_category", categoryQuery="Smart watch")
+    assert not reply["products"]
+    assert "SIM danna puluwan smartwatch" in reply["message"]
+    assert "danwannam" in reply["message"]
+    assert alerts == [question]
+
+
+def test_romanized_recommendation_voice(chat, shop):
+    reply = chat.say("hodama earbuds mokakda?")
+    assert "Man meka recommend karanawa" in reply["message"]
+    assert "8 hours" in reply["message"]

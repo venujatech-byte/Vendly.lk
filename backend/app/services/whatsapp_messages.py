@@ -16,9 +16,9 @@ LANGUAGES = {"en": "English", "si": "සිංහල", "ta": "தமிழ்"}
 # These short replies still work during an AI outage.
 CONVERSATION_TEXT = {
     "spec-pick": (
-        "I’d go with this one. Our listing says {spec}.",
-        "මගේ තේරීම මේක. අපේ listing එකේ තියෙන්නේ {spec}.",
-        "என் தேர்வு இதுதான். இதில் {spec} என்று குறிப்பிடப்பட்டுள்ளது.",
+        "I recommend this one. Our listing says {spec}.",
+        "මං මේක recommend කරනවා. අපේ listing එකේ තියෙන්නේ {spec}.",
+        "இதைப் பரிந்துரைக்கிறேன். இதில் {spec} என்று குறிப்பிடப்பட்டுள்ளது.",
     ),
     "pick-priority": (
         "What matters most to you when choosing?",
@@ -100,10 +100,15 @@ CONVERSATION_TEXT = {
         "These models have {feature}.", "මේ models වල {feature} තියෙනවා.",
         "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",
     ),
-    "feature-unconfirmed": (
-        "I couldn’t verify {feature} on any of these products from their descriptions.",
-        "මේ products වල {feature} තියෙනවා කියලා descriptions වලින් තහවුරු කරන්න බැහැ.",
-        "இந்தப் பொருட்களில் {feature} இருப்பதை அவற்றின் விவரங்களிலிருந்து உறுதிப்படுத்த முடியவில்லை.",
+    "sim-watch-unavailable": (
+        "We don’t have a smartwatch that takes a SIM card right now. We’ll let you know if one becomes available.",
+        "දැනට අපි ළඟ SIM දාන්න පුළුවන් smartwatch එකක් නැහැ. ආවොත් මං ඔයාට දන්වන්නම්.",
+        "SIM போடக்கூடிய ஸ்மார்ட்வாட்ச் இப்போது எங்களிடம் இல்லை. கிடைத்தால் உங்களுக்குத் தெரிவிக்கிறோம்.",
+    ),
+    "feature-unavailable": (
+        "We don’t have any {feature}models that match your request right now. We’ll let you know if one becomes available.",
+        "දැනට අපි ළඟ ඔයා හොයන විදිහේ {feature}එකක් නැහැ. ආවොත් මං ඔයාට දන්වන්නම්.",
+        "நீங்கள் கேட்ட {feature}மாதிரி இப்போது எங்களிடம் இல்லை. கிடைத்தால் உங்களுக்குத் தெரிவிக்கிறோம்.",
     ),
     "budget": ("What’s your budget in LKR?", "ඔයාගේ budget එක රුපියල් කීයක් වගේද?",
                "உங்கள் பட்ஜெட் எத்தனை ரூபாய்?"),
@@ -171,9 +176,10 @@ CONVERSATION_TEXT = {
 
 
 ROMANIZED_SHOP_TEXT = {
-    "feature-unconfirmed": "Me models wala {feature} thiyenawada kiyala listing eken hariyatama kiyanna ba.",
+    "feature-unavailable": "Danata api laga oya hoyana widihata {feature}model ekak na. Awoth man oyata danwannam.",
+    "sim-watch-unavailable": "Danata api laga SIM danna puluwan smartwatch ekak na. Awoth man oyata danwannam.",
     "feature-matches": "Me models wala {feature} thiyenawa.",
-    "spec-pick": "Mama nam meka gannawa. Listing eke thiyenne {spec}.",
+    "spec-pick": "Man meka recommend karanawa. Listing eke thiyenne {spec}.",
     "pick-priority": "Oyata wadipura one mona wage features da?",
     "budget-matches": "{amount} budget ekata mewa ganna puluwan.",
     "ask-seller": "E gana balala kiyannada?",

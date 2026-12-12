@@ -1730,13 +1730,13 @@ FEATURE_STOP_WORDS = {
     # letters. Left in, "sim danna puluwan" filtered on "danna" and "puluwan"
     # as though they were features, so nothing could ever match.
     "ekak", "ona", "oni", "one", "mata", "mage", "api", "oyage", "eken", "yanna", "make",
-    "thiyenawada", "thiyenawa", "thiyenne", "tiyenawada", "nadda", "natha",
+    "thiyenawada", "thiyenavada", "tiyenavada", "thiyenawa", "thiyenne", "tiyenawada", "nadda", "natha",
     "nathi", "naha", "danna", "denna", "puluwan", "puluwanda", "ewa", "eka",
     "ewanna", "evanna", "ewanavada", "evanavada", "ewanawada", "evanawada",
     "pennanna", "balanna", "hoyanna", "karanna", "tikak",
     "vala", "wala", "visthara", "vistara", "wisthara", "wistara", "dana", "ganna", "danaganna",
     "wage", "saha", "harida", "kiyanna", "monawada", "mokakda", "kohomada",
-    "meka", "meke", "oyalage", "oyalaga", "oyalalanga", "oyalalaga", "thiyena",
+    "meka", "meke", "oyala", "laga", "langa", "gawa", "oyalage", "oyalaga", "oyalalanga", "oyalalaga", "thiyena",
     "tiyena", "monada", "irukka", "irukku", "anuppu", "venum", "kaattu", "enna",
     "idhu", "ithu", "ungalidam", "உங்களிடம்", "என்னென்ன",
     "ඔයාලගේ", "ඔයාලගෙ", "ඔයාලගාව", "ඔයාලාගේ", "තියෙන", "මොනවාද",
@@ -3380,11 +3380,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # Recognize common Romanized wording when the optional provider is unavailable.
         shopping_words = set(word_characters(message).casefold().split())
         if shopping_words & {
-            "thiyenawada", "tiyenawada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
+            "thiyenawada", "tiyenawada", "thiyenavada", "tiyenavada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
             "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
             "mokakda", "kiyak", "oneda", "enawada", "hambenawada", "karanawada", "kochchara",
         } or len(shopping_words & {
-            "meka", "meke", "mata", "eka", "kohomada", "kiyada", "aduma", "thiyena", "monada",
+            "oyala", "laga", "danna", "puluwan", "meka", "meke", "mata", "eka", "kohomada", "kiyada", "aduma", "thiyena", "monada",
             "ewanavada", "evanavada", "neme", "visthara",
         }) >= 2:
             detected_language = "si"
@@ -5566,6 +5566,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 response_products=[] if use_shown_scope else (alternatives or products)[:MAX_RESPONSE_PRODUCTS],
             )
 
+    def unavailable_feature(terms, category):
+        reply_language = shopping_reply_language(language, message)
+        key = "feature-unavailable"
+        if set(terms) == {"sim"} and normalized_phrase(str(category)).startswith("smartwatch"):
+            key = "sim-watch-unavailable"
+        # Only repeat recognized specs, never raw search tokens.
+        features = ", ".join(name for name in NOISE_FEATURES if name.lower() in terms)
+        text = conversation_text(key, reply_language, feature=f"{features} " if features else "")
+        notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
+        return respond(text, "conversation", is_translated=True)
+
     upgrade = re.search(r"\b(?:better than|upgrade from|wada hon?da)\b|වඩා හොඳ|விட சிறந்த", lowered_message)
     if (wants_a_recommendation(message) or ai_recommendation or upgrade) and not referenced_product:
         named = exact_product_mentions(message, products)
@@ -5594,6 +5605,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             required.extend(key for key, pattern in WATCH_FEATURES.items() if pattern.search(message))
             if required:
                 scope = products_with_features(scope, required)
+            if not scope and required and category and not reference and not use_shown_scope:
+                return unavailable_feature(required, category)
             if not scope:
                 return respond("I couldn’t confirm an in-stock option that fits those requirements.", "conversation")
             recommendation = generate_catalogue_answer(
@@ -5894,11 +5907,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     response_products=[item for item in matches if item["id"] in confirmed_ids][:MAX_RESPONSE_PRODUCTS],
                     is_translated=True,
                 )
-            names = ", ".join([*noise_features, *sorted(additional_features)])
-            missing = conversation_text("feature-unconfirmed", language, feature=names)
-            if is_meta_chat:
-                missing += f"\n\n{conversation_text('ask-seller', language)}"
-            return respond(missing, "conversation", is_translated=True, offer_seller=is_meta_chat)
+            return unavailable_feature(requested_features, category_name)
 
         if shopping_budget and not requested_features:
             return respond(conversation_text("budget-matches", shopping_reply_language(language, message),
@@ -5923,9 +5932,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         strict = {"sim", "call", "calls", "calling", "youtube"} & set(requested_features)
         candidates = products_with_features(matches, strict) if strict else matches
-        if not candidates and strict and named_scope:
-            return respond(conversation_text("feature-unconfirmed", shopping_reply_language(language, message),
-                                             feature=feature_text), "conversation", is_translated=True)
+        if not candidates and strict:
+            return unavailable_feature(requested_features, category_name)
         if feature_matches and strict:
             # Show the condition (e.g. paired phone required) alongside the matching watch.
             lines = []
@@ -5973,19 +5981,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     is_translated=True,
                 )
 
-        # Label near matches as alternatives when the requested feature is unverified.
         if feature_matches:
             return respond(f"Here are the {category_name} matching {feature_text}.", "show-category",
                            response_products=feature_matches[:MAX_RESPONSE_PRODUCTS])
-        alternatives = matches
-        return respond(
-            f"I couldn’t verify that feature in our descriptions for {category_name}. "
-            "You can browse the alternatives below or ask me to check another detail.",
-            "show-category",
-            next_state="browsing",
-            response_products=alternatives[:MAX_RESPONSE_PRODUCTS],
-        )
-
+        return unavailable_feature(requested_features, category_name)
 
     # One gate for every branch that lists a group. A feature named alongside
     # a category is a filter wherever it appears - "send me 20000mah power

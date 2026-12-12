@@ -1899,10 +1899,8 @@ def test_a_feature_nobody_has_is_said_plainly(chat, monkeypatch):
     reply = chat.say("send me smart watches with satellite gps",
                      intent="show_category", categoryQuery="Smart watch")
 
-    # The AI is stubbed to None here, standing in for a rate limited provider.
-    # Missing specifications cannot prove the seller has no matches.
-    assert "couldn’t verify" in reply["message"]
-    assert reply["products"], "an outright no with nothing beside it ends the chat"
+    assert "We’ll let you know" in reply["message"]
+    assert not reply["products"]
 
 
 def test_the_ai_is_consulted_before_denying_a_feature(chat, monkeypatch):
@@ -2012,11 +2010,11 @@ def test_a_sinhala_feature_question_is_not_answered_with_products_lacking_it(
     # Both watches matched on "smart watch" and the bot asked which one was
     # meant - about two products that neither take a SIM. The Sinhala request
     # words were also being read as features, so nothing could ever match.
-    assert "couldn’t verify" in reply["message"]
+    assert "SIM danna puluwan smartwatch ekak na" in reply["message"]
     assert "which one" not in reply["message"].lower()
 
 
-def test_the_alternatives_are_still_offered_when_the_feature_is_missing(
+def test_no_unrelated_alternatives_when_the_feature_is_missing(
     chat, monkeypatch,
 ):
     monkeypatch.setattr(
@@ -2029,9 +2027,8 @@ def test_the_alternatives_are_still_offered_when_the_feature_is_missing(
     reply = chat.say("sim danna puluwan ewa evanna", intent="product_question",
                      productQuery="smart watch")
 
-    # "We do not have it" with nothing beside it ends the conversation, and
-    # the customer came here to buy something.
-    assert len(reply["products"]) > 0
+    assert not reply["products"]
+    assert "danwannam" in reply["message"]
 
 
 def power_banks():

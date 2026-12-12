@@ -129,7 +129,7 @@ def language_instruction(language):
         return (
             "Reply in casual Romanized Sinhala (Sinhala typed in Latin letters). Match the "
             "customer's everyday texting style and keep familiar terms like playback, stock "
-            "and warranty in English. For missing details, use wording like 'E detail eka "
+            "and warranty in English. For recommendations say 'Man meka recommend karanawa'. For missing details, use wording like 'E detail eka "
             "ape listing eke sadahan wela na.'"
         )
     name = LANGUAGE_NAMES.get(language, "English")
@@ -322,6 +322,7 @@ SHOPPING_LANGUAGE_GUIDANCE = (
 
 SHOP_TONE = (
     "Write as the shop in first person, using 'I', 'we', or 'our' where natural. "
+    "Recommend products directly. Never say what you would buy. "
     "Start with the answer. Skip greetings, filler, and generic offers to help unless relevant. "
     "Say 'our listing' or 'the description' instead of 'the seller'. "
     "If only part of the question is answered by the listing, give that part and name the missing detail. "
@@ -724,6 +725,11 @@ def generate_catalogue_answer(
         ):
             return None
         reason = _checked_answer(result, row, question, language)
+        if reason and shopping_reply_language(language, question) == "si-Latn":
+            reason = re.sub(
+                r"\b(?:mama|man|mn)\s+(?:nam|nan)\s+(?:(?:meka|eka)\s+)?ganna[wv]a\b",
+                "Man meka recommend karanawa", reason, flags=re.I,
+            )
         return f"{row['name']} · {row['priceText']}\n{reason}" if reason else None
 
     return request_ai_text(
