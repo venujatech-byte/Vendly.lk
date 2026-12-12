@@ -1286,6 +1286,22 @@ def products_named_in(answer, products):
     return matched
 
 
+def cards_for_answer(answer, products):
+    """Resolve each numbered choice separately so card positions match follow-ups."""
+    rows = re.findall(r"^[ \t]*(?:\*\*)?\d+[.)](?:\*\*)?[ \t]+([^\n]+)", answer, re.M)
+    if not rows:
+        return exact_product_mentions(answer, products) or products_named_in(answer, products)
+
+    cards = {}
+    for row in rows:
+        matches = exact_product_mentions(row, products) or products_named_in(row, products)
+        if len(matches) != 1 or matches[0]["id"] in cards:
+            # Skipping a missing or ambiguous row would shift every later choice.
+            return []
+        cards[matches[0]["id"]] = matches[0]
+    return list(cards.values())
+
+
 def products_the_customer_named(message, products):
     """Products a customer's own message points at, read generously.
 
@@ -3861,7 +3877,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 answer = answer.replace(marker, "")
-            named = products_named_in(answer, scope or products)
+            named = cards_for_answer(answer, scope or products)
             return respond(
                 answer.strip(),
                 "show-category",
@@ -5670,7 +5686,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 if scope and terms else None
             )
             if answer:
-                names = products_named_in(answer, scope) if (
+                names = cards_for_answer(answer, scope) if (
                     ANSWERED_MARKER in answer and MISSING_FACT_MARKER not in answer
                 ) else []
                 text = answer.replace(ANSWERED_MARKER, "").replace(MISSING_FACT_MARKER, "").strip()
@@ -5899,12 +5915,16 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 )
                 names = ", ".join(noise_features)
                 heading = conversation_text("feature-matches", language, feature=names)
-                if analysis and ANSWERED_MARKER in analysis and MISSING_FACT_MARKER not in analysis:
-                    heading = analysis.replace(ANSWERED_MARKER, "").strip() or heading
                 confirmed_ids = {item["id"] for item in confirmed}
+                cards = [item for item in matches if item["id"] in confirmed_ids]
+                if analysis and ANSWERED_MARKER in analysis and MISSING_FACT_MARKER not in analysis:
+                    text = analysis.replace(ANSWERED_MARKER, "").strip()
+                    named = cards_for_answer(text, cards)
+                    if named:
+                        heading, cards = text, named
                 return respond(
                     heading, "show-category",
-                    response_products=[item for item in matches if item["id"] in confirmed_ids][:MAX_RESPONSE_PRODUCTS],
+                    response_products=cards[:MAX_RESPONSE_PRODUCTS],
                     is_translated=True,
                 )
             return unavailable_feature(requested_features, category_name)
@@ -5970,7 +5990,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 feature_answer = feature_answer.replace(marker, "")
 
-            named = exact_product_mentions(feature_answer, candidates) or products_named_in(feature_answer, candidates)
+            named = cards_for_answer(feature_answer, candidates)
 
             if named:
                 return respond(
@@ -6504,7 +6524,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if budget_answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 budget_answer = budget_answer.replace(marker, "")
-            named = products_named_in(budget_answer, budget_scope or products)
+            named = cards_for_answer(budget_answer, budget_scope or products)
             return respond(
                 budget_answer.strip(),
                 "show-category",
@@ -6558,14 +6578,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 catalogue_answer = catalogue_answer.replace(marker, "")
 
-            named = products_named_in(catalogue_answer, scoped_products or products)
+            named = cards_for_answer(catalogue_answer, scoped_products or products)
             return respond(
                 catalogue_answer.strip(),
                 "show-catalog",
                 next_state="browsing",
-                response_products=(
-                    named if search_terms else named or scoped_products or products
-                )[:MAX_RESPONSE_PRODUCTS],
+                response_products=named[:MAX_RESPONSE_PRODUCTS],
                 selected_product_id=(
                     named[0]["id"] if len(named) == 1 else "unchanged"
                 ),

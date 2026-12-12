@@ -373,3 +373,16 @@ def test_romanized_recommendation_voice(chat, shop):
     reply = chat.say("hodama earbuds mokakda?")
     assert "Man meka recommend karanawa" in reply["message"]
     assert "8 hours" in reply["message"]
+
+
+def test_anc_cards_follow_numbered_answer_not_catalogue_order(chat, shop, monkeypatch):
+    for item, name in zip(shop, ["Redmi buds 6 play", "Anker Soundcore P30i", "Anker Soundcore R60i NC Earbuds"]):
+        item.update(name=name, description="ANC supported.")
+    answer = ("Yes, ANC thiyena earbuds thiyenawa:\n"
+              "1. Anker Soundcore R60i NC – LKR 2,400.00\n"
+              "2. Anker Soundcore P30i – LKR 4,500.00 [ANSWERED]")
+    monkeypatch.setattr(service, "generate_catalogue_answer", lambda *a, **kw: answer)
+    reply = chat.say("ANC thiyena earbuds monawada?")
+    assert "Anker Soundcore R60i NC" in reply["message"]
+    assert [p["name"] for p in reply["products"]] == [shop[2]["name"], shop[1]["name"]]
+    assert chat.session["lastShownProductIds"] == [shop[2]["id"], shop[1]["id"]]

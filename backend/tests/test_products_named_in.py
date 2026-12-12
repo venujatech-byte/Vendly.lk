@@ -5,7 +5,7 @@ others reads as a bot that does not know its own catalogue, and it was the
 single most reported problem in real use.
 """
 
-from app.services.public_chat_service import products_named_in
+from app.services.public_chat_service import cards_for_answer, products_named_in
 
 
 def catalogue():
@@ -146,3 +146,8 @@ def test_the_generous_reading_is_not_used_for_answers():
     # And the strict reading, which decides which cards sit under an answer the
     # model wrote, is unchanged.
     assert products_named_in("We have several smart watches.", products) == []
+
+
+def test_unresolved_numbered_choices_do_not_shift_card_positions():
+    assert cards_for_answer("1. Unknown Model\n2. Runner Shoes", catalogue()) == []
+    assert cards_for_answer("1. Runner Shoes\n2. Runner Shoes", catalogue()) == []
