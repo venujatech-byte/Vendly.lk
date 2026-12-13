@@ -101,6 +101,16 @@ CONVERSATION_TEXT = {
         "උඩින් පෙන්නපු ඒවගෙන් අඩුම මිල {product}, {amount}.",
         "மேலே காட்டியவற்றில் {product} தான் குறைந்த விலை, {amount}.",
     ),
+    "capacity-matches": (
+        "Here’s what we have in stock at {capacity}.",
+        "{capacity} තියෙන මේවා දැනට stock තියෙනවා.",
+        "{capacity} கொண்ட இவை இப்போது கையிருப்பில் உள்ளன.",
+    ),
+    "capacity-missing": (
+        "I couldn’t find a {capacity} model in stock. Would another capacity work?",
+        "දැනට {capacity} එකක් හම්බ වුණේ නැහැ. වෙන capacity එකක් බලමුද?",
+        "தற்போது {capacity} மாடல் கிடைக்கவில்லை. வேறு திறன் பார்க்கலாமா?",
+    ),
     "feature-matches": (
         "These models have {feature}.", "මේ models වල {feature} තියෙනවා.",
         "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",
@@ -221,6 +231,9 @@ ROMANIZED_SHOP_TEXT = {
     "shown-unconfirmed": "Me tika baluwama eka hariyatama kiyanna ba. Wena options balamuda?",
     "other-options": "Me options tikath balanna. Monawada wadipura danaganna one?",
     "no-other-options": "Danata galapena wena model ekak na. Wena mona features da balanne?",
+    "capacity-matches": "Ow, {capacity} danata stock thiyenawa.",
+    "capacity-missing": "Danata {capacity} ekak stock eke na. Wena capacity ekak balamuda?",
+    "budget-missing": "{amount} budget ekata galapena ekak danata stock na. Wena budget ekak balamuda?",
     "feature-matches": "Me models wala {feature} thiyenawa.",
     "spec-pick": "Man meka recommend karanawa. Listing eke thiyenne {spec}.",
     "pick-priority": "Oyata wadipura one mona wage features da?",

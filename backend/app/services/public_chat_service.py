@@ -1661,6 +1661,7 @@ def within_budget(items, match):
             and (item.get("availableStock", 0) > 0 or item.get("variants"))]
 
 
+CAPACITY_TERM = re.compile(r"[1-9]\d{1,7}mah")
 WHATSAPP_AMOUNT = re.compile(r"(?:lkr|rs\.?|රු\.?)?\s*([0-9][0-9,]{1,7})", re.I)
 WHATSAPP_PREFERENCES = {"black", "white", "blue", "red", "pink", "green", "anc", "waterproof", "fast charging"} | set(FEATURE_PATTERNS)
 WHATSAPP_COUNTS = {"one": 1, "two": 2, "three": 3, "ekak": 1, "dekak": 2, "thunak": 3,
@@ -3358,7 +3359,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     preferences = {
         "ceilingMinor": stored.get("ceilingMinor") if type(stored.get("ceilingMinor")) is int else None,
         "budget": stored.get("budget") if type(stored.get("budget")) is int else None,
-        "features": [item for item in stored.get("features", []) if item in WHATSAPP_PREFERENCES],
+        "features": [item for item in stored.get("features", [])
+                     if isinstance(item, str) and (item in WHATSAPP_PREFERENCES or CAPACITY_TERM.fullmatch(item))],
         "budgetCategory": stored.get("budgetCategory"),
         "needsBudget": bool(stored.get("needsBudget")),
     }
@@ -3413,7 +3415,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if current_state == "browsing" and not whatsapp_button and not private_reply:
         # Recognize common Romanized wording when the optional provider is unavailable.
         shopping_words = set(word_characters(message).casefold().split())
-        if shopping_words & {
+        if {"ekak", "ona"} <= shopping_words or shopping_words & {
             "thiyenawada", "tiyenawada", "thiyenavada", "tiyenavada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
             "meka", "meke", "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
             "mokakda", "kiyak", "oneda", "enawada", "hambenawada", "karanawada", "kochchara",
@@ -3582,7 +3584,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # Related cards under the details panel are not a new search result.
         if product and action in {"show-product", "product-answer"}:
             changes["detailProductId"] = product["id"]
-        elif response_products:
+        elif response_products or selected_product_id is None:
             changes["detailProductId"] = None
         if response_products and action != "show-product":
             # WhatsApp's product list exposes at most ten choices.
@@ -3796,6 +3798,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     is_translated=True,
                 )
 
+    # "20000mah ekak ona" specifies a capacity, not an order for the last item.
+    # Keep named-model questions and explicit references on the product path.
+    capacity = None
+    if (current_state == "browsing" and "mah" in lowered_message and not whatsapp_button
+            and not (referenced_product or points_to_list or exact_product_mentions(message, products))
+            and not re.search(r"\b(?:it|this|meka|meke|is|does)\b|මේක|இது", lowered_message)):
+        query = catalogue_query.replace(shopping_budget[0], "") if shopping_budget else catalogue_query
+        terms = feature_terms(query, named_scope)
+        if len(terms) == 1 and CAPACITY_TERM.fullmatch(terms[0]):
+            capacity = terms[0]
+
     if current_state == "browsing" and not whatsapp_button:
         if lowered_message.rstrip(".! ") in {"thanks", "thank you", "thx", "sthuthi", "ස්තුතියි", "நன்றி", "nandri"}:
             return respond(conversation_text("thanks", language), "conversation", is_translated=True)
@@ -3805,7 +3818,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         budget_match = shopping_budget or (
             WHATSAPP_AMOUNT.fullmatch(message) if preferences["needsBudget"] else None
         )
-        if budget_match and not use_shown_scope and (budget_reply or (
+        if budget_match and not capacity and not use_shown_scope and (budget_reply or (
             not budget_category and not session.get("lastCategoryShown")
         )):
             budget = budget_amount(budget_match)
@@ -5780,15 +5793,23 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                   and prior_category == session.get("lastCategoryShown")
                   and (shopping_budget or concepts) and not exact_product_mentions(message, products))
     scope_name = named_scope or (prior_category if refinement else None)
+    if capacity:
+        scope_name = named_scope or session.get("lastCategoryShown") or shared_category_name(shown_products)
+        refinement = bool(scope_name and scope_name == prior_category)
+        if not refinement:
+            preferences.update(budget=None, ceilingMinor=None)
+        preferences["features"] = [t for t in preferences["features"] if not CAPACITY_TERM.fullmatch(t)]
+        concepts.append(capacity)
     implied = [term for term in concepts if term.upper() not in noise_features]
-    if (current_state == "browsing" and scope_name and not referenced_product and not wants_to_order
+    if (current_state == "browsing" and (scope_name or capacity) and not referenced_product
+            and (capacity or not wants_to_order)
             and not wants_a_comparison(message) and not exact_product_mentions(message, products)
             and (refinement or implied) and not wants_a_recommendation(message)):
         terms = list(dict.fromkeys([*(preferences["features"] if refinement else []), *concepts]))
         if shopping_budget:
             preferences.update(budget=budget_amount(shopping_budget), ceilingMinor=budget_ceiling(shopping_budget))
         preferences.update(features=terms, budgetCategory=scope_name)
-        matches = category_products(products, scope_name)
+        matches = category_products(products, scope_name) if scope_name else products
         ceiling = preferences["ceilingMinor"]
         if ceiling is not None:
             matches = [item for item in matches if 0 < item.get("sellingPriceMinor", 0) <= ceiling]
@@ -5797,16 +5818,24 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         matches = [item for item in matches if item.get("availableStock", 0) > 0 or any(
             v.get("availableStock", 0) > 0 for v in item.get("variants", []))]
         reply_language = shopping_reply_language(language, message)
-        if not matches and ceiling is None:
+        if capacity and (matches or ceiling is None):
+            preferences["budgetCategory"] = scope_name or shared_category_name(matches)
+            text = conversation_text("capacity-matches" if matches else "capacity-missing", reply_language,
+                                     capacity=f"{int(capacity[:-3]):,} mAh")
+        elif not matches and ceiling is None:
             return unavailable_feature(terms, scope_name)
-        if terms and matches:
+        elif terms and matches:
             labels = ", ".join(t.upper() if t.upper() in NOISE_FEATURES else t for t in terms)
             text = conversation_text("feature-matches", reply_language, feature=labels)
         else:
             text = conversation_text("budget-matches" if matches else "budget-missing", reply_language,
-                                     amount=money_text(preferences["budget"] * 100))
+                                     amount=money_text((preferences["budget"] or (ceiling + 1) // 100) * 100))
+        selection = "unchanged"
+        if capacity:
+            selection = matches[0]["id"] if len(matches) == 1 else None
         return respond(text, "show-category" if matches else "conversation",
-                       response_products=matches[:MAX_RESPONSE_PRODUCTS], is_translated=True)
+                       selected_product_id=selection, response_products=matches[:MAX_RESPONSE_PRODUCTS],
+                       is_translated=True)
 
     upgrade = re.search(r"\b(?:better than|upgrade from|wada hon?da)\b|වඩා හොඳ|விட சிறந்த", lowered_message)
     if (wants_a_recommendation(message) or ai_recommendation or upgrade) and not referenced_product:

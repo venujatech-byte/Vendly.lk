@@ -635,3 +635,61 @@ def test_short_feature_filters_multiple_cards_without_provider(chat, shop):
     chat.session.update(lastShownProductIds=["Pocket Go", "Pocket Max"], lastCategoryShown="PowerBanks")
     reply = chat.say("fast charging")
     assert [item["id"] for item in reply["products"]] == ["Pocket Max"], reply["message"]
+
+
+@pytest.mark.parametrize(("question", "intent"), [
+    ("20000mah ekak ona", "start_order"),
+    ("20,000 mAh ekak ona", None),
+    ("20k mAh please", "product_question"),
+    ("20000mah එකක් ඕනේ", "start_order"),
+    ("20000mah வேண்டும்", "start_order"),
+])
+def test_capacity_request_after_power_bank_cards(chat, shop, question, intent):
+    chat.session.update(lastShownProductIds=["Pocket Go"], lastCategoryShown="PowerBanks",
+                        selectedProductId="Pocket Go")
+    reply = chat.say(question, intent=intent, productScope="shown", quantity=1)
+    assert [p["id"] for p in reply["products"]] == ["Pocket Max"], reply["message"]
+    assert "20,000 mAh" in reply["message"]
+    assert chat.state == "browsing" and not chat.cart
+    if "ekak ona" in question:
+        assert "thiyenawa" in reply["message"]
+
+
+def test_capacity_request_replaces_previous_capacity_and_preserves_budget(chat, shop):
+    chat.say("powerbanks below 3000")
+    missing = chat.say("20000mah ekak ona", intent="start_order")
+    assert not missing["products"] and chat.state == "browsing" and not chat.cart
+    assert "3,000" in missing["message"]
+    reply = chat.say("10000mah ekak ona", intent="start_order")
+    assert [p["id"] for p in reply["products"]] == ["Pocket Plus"]
+    assert chat.state == "browsing" and not chat.cart
+
+
+def test_capacity_with_no_prior_selection_or_category(chat, shop):
+    reply = chat.say("20000mah ekak ona", intent="start_order", quantity=1)
+    assert [p["id"] for p in reply["products"]] == ["Pocket Max"]
+    assert not chat.cart and chat.state == "browsing"
+
+
+def test_capacity_filter_does_not_leak_incorrect_or_out_of_stock_cards(chat, shop):
+    chat.say("show power banks")
+    shop[5].update(availableStock=0, variants=[])
+    shop[4]["description"] = "10000mAh, not 20000mAh."
+    shop[0]["description"] = "20000mAh charging case."
+    reply = chat.say("20000mah ekak ona", intent="start_order", quantity=1)
+    assert reply["products"] == [] and "20,000 mAh" in reply["message"]
+    assert not chat.cart and chat.state == "browsing"
+
+
+def test_capacity_and_budget_in_same_request(chat, shop):
+    reply = chat.say("20000mah ekak ona below 3000", intent="start_order")
+    assert reply["products"] == [] and "3,000" in reply["message"]
+    assert not chat.cart and chat.state == "browsing"
+
+
+def test_capacity_result_replaces_old_selection_for_price_followup(chat, shop):
+    chat.say("Tell me about Pocket Go")
+    chat.say("20000mah ekak ona", intent="start_order", quantity=1)
+    reply = chat.say("how much?", intent="product_question")
+    assert reply["product"]["id"] == "Pocket Max"
+    assert "3,900" in reply["message"] and not chat.cart
