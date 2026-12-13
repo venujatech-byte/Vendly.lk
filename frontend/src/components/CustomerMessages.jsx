@@ -1,3 +1,4 @@
+import PageLoader from "./PageLoader";
 import { Reveal } from "./Motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -505,6 +506,8 @@ export default function CustomerMessages({
   const contactPhone = customer?.phoneNumber || (isWhatsApp && whatsappNumber ? `+${whatsappNumber}` : "");
   const callPhone = String(contactPhone).replace(/[^+\d]/g, "");
   const chatbotLabel = isWhatsApp || isMessenger ? "bot" : "AI";
+
+  if (isLoading && businessId) return <PageLoader label="Loading conversations…" />;
 
   return (
     <section className={`customer-messages ${selectedId ? "customer-messages--selected" : ""}`}>

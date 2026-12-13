@@ -84,6 +84,7 @@ function App() {
 function AppRoutes({ animationsEnabled, onToggleAnimations }) {
   const {
     user,
+    business,
     isAuthLoading,
     accountError,
     authenticationError,
@@ -273,7 +274,7 @@ function AppRoutes({ animationsEnabled, onToggleAnimations }) {
 
             <div className="app__content">
               <Suspense fallback={<PageLoader />}>
-              <Routes>
+              <Routes key={business?.id}>
                 <Route
                   path="/"
                   element={

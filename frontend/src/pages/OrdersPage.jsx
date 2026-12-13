@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { PressButton, Reveal } from "../components/Motion";
 // Icons used by the order statistics and export button.
 import { escapeCsvCell } from "../utils/csv.js";
@@ -87,6 +88,11 @@ function OrdersPage() {
   const { business, accountError } = useAuth();
   const [orders, setOrders] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  // Keep filters and dialogs mounted during subsequent searches.
+  const [ordersReady, setOrdersReady] = useState(false);
+  const [salesReady, setSalesReady] = useState(false);
+  const [claimsReady, setClaimsReady] = useState(false);
+  const [couriersReady, setCouriersReady] = useState(false);
   const [ordersError, setOrdersError] = useState(null);
   const [filters, setFilters] = useState({});
   const [isAddOrderOpen, setIsAddOrderOpen] = useState(false);
@@ -226,7 +232,10 @@ function OrdersPage() {
         setOrdersError(error);
         setOrders([]);
       } finally {
-        if (requestIsCurrent) setIsLoading(false);
+        if (requestIsCurrent) {
+          setIsLoading(false);
+          setOrdersReady(true);
+        }
       }
     }
 
@@ -240,16 +249,21 @@ function OrdersPage() {
 
   useEffect(() => {
     if (!business?.id) return;
+    let current = true;
     getShopSales(business.id, {
       ...shopFilters,
       ...(routeDateFrom ? { dateFrom: routeDateFrom } : {}),
       ...(routeDateTo ? { dateTo: routeDateTo } : {}),
-    }).then(setShopSales).catch(setOrdersError);
+    }).then(rows => { if (current) setShopSales(rows); })
+      .catch(error => { if (current) setOrdersError(error); })
+      .finally(() => { if (current) setSalesReady(true); });
+    return () => { current = false; };
   }, [business?.id, shopFilters, routeDateFrom, routeDateTo]);
 
   useEffect(() => {
     if (!business?.id) return;
-    getWarrantyClaims(business.id).then(setWarrantyClaims).catch(setOrdersError);
+    getWarrantyClaims(business.id).then(setWarrantyClaims).catch(setOrdersError)
+      .finally(() => setClaimsReady(true));
   }, [business?.id]);
 
   const visibleOrders = useMemo(() => {
@@ -266,7 +280,8 @@ function OrdersPage() {
 
     getCouriers(business.id)
       .then(setCouriers)
-      .catch((error) => console.error("Courier filters could not be loaded:", error));
+      .catch((error) => console.error("Courier filters could not be loaded:", error))
+      .finally(() => setCouriersReady(true));
   }, [business?.id]);
 
   const orderStats2 = useMemo(
@@ -536,6 +551,10 @@ function OrdersPage() {
     setIsWaybillScannerOpen(false);
   }, [setSearchParameters]);
 
+  const ready = activeTab === "onlineOrders" ? ordersReady && couriersReady
+    : activeTab === "shopOrders" ? salesReady && claimsReady
+    : ordersReady && salesReady && claimsReady;
+
   return (
     <Reveal as="main" effect="fade" className="dashboard orders-page">
       {/* View section tabs at the top */}
@@ -578,6 +597,7 @@ function OrdersPage() {
         </PressButton>
       </Reveal>
 
+      {!ready && business?.id ? <PageLoader label="Loading orders…" /> : <>
       {activeTab === "onlineOrders" && (
         <>
           {/* Order status summary cards. */}
@@ -762,6 +782,7 @@ function OrdersPage() {
 
 
 
+      </>}
       {(accountError || ordersError) && (
         <p className="dashboard-notice dashboard-notice--error" role="alert">
           {ordersError?.code === "payment_not_received"

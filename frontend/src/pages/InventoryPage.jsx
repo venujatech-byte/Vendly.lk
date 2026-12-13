@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { PressButton, Reveal } from "../components/Motion";
 // React state remembers whether Products or Categories is selected.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -58,6 +59,7 @@ function InventoryPage() {
   });
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [inventoryReady, setInventoryReady] = useState(false);
   const [isInventoryLoading, setIsInventoryLoading] = useState(true);
   const [inventoryError, setInventoryError] = useState(null);
   const [isAddCategoryOpen, setIsAddCategoryOpen] = useState(false);
@@ -191,6 +193,7 @@ function InventoryPage() {
       } finally {
         if (requestIsCurrent) {
           setIsInventoryLoading(false);
+          setInventoryReady(true);
         }
       }
     }
@@ -478,6 +481,8 @@ function InventoryPage() {
       setInventoryError(error);
     }
   }
+
+  if (!inventoryReady && business?.id) return <PageLoader label="Loading inventory…" />;
 
   return (
     <Reveal as="main" effect="fade" className="dashboard inventory-page">

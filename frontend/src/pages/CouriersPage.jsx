@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { Reveal, ScrollReveal } from "../components/Motion";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -240,6 +241,8 @@ function CouriersPage() {
       .catch((error) => setErrorMessage(error.message))
       .finally(() => setIsLoading(false));
   }, [business?.id]);
+
+  if (isLoading) return <PageLoader label="Loading couriers…" />;
 
   return (
     <Reveal as="main" effect="fade" className="dashboard couriers-page">

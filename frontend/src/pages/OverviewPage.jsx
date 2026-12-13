@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { Reveal, ScrollReveal } from "../components/Motion";
 import {
   ArrowRight,
@@ -67,7 +68,7 @@ function OverviewPage() {
   const businessName = sellerProfile?.businessName ?? "Your Business";
   const [analytics, setAnalytics] = useState(null);
   const [analyticsError, setAnalyticsError] = useState(null);
-  const [, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     let requestIsCurrent = true;
@@ -150,6 +151,8 @@ function OverviewPage() {
     () => (analytics?.topProducts ?? []).slice(0, 5),
     [analytics],
   );
+
+  if (isLoading) return <PageLoader label="Loading overview…" />;
 
   return (
     <Reveal as="main" effect="fade" className="dashboard overview-page">

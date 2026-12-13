@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { Reveal, ScrollReveal } from "../components/Motion";
 import { escapeCsvCell } from "../utils/csv.js";
 import { Activity, Building2, Download, Gauge, MessageSquare, Package, RefreshCw, Search, ShoppingCart, UserRound, Wifi, X } from "lucide-react";
@@ -101,6 +102,8 @@ function PlatformAdminPage() {
     link.click();
     URL.revokeObjectURL(url);
   }
+
+  if (isLoading) return <PageLoader fullScreen label="Loading sellers…" />;
 
   return (
     <Reveal as="main" effect="fade" className="platform-admin-page">

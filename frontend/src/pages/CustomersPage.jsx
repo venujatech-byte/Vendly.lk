@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { PressButton, Reveal, ScrollReveal } from "../components/Motion";
 import { Fragment, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -255,20 +256,21 @@ function CustomersPage() {
       return;
     }
 
-    getCustomers(business.id)
-      .then(setCustomers)
-      .catch((error) => setErrorMessage(error.message))
-      .finally(() => setIsLoading(false));
-  }, [business?.id]);
-
-  useEffect(() => {
-    if (!business?.id) return;
-    Promise.all([getReviews(business.id), getFraudCustomers(business.id)])
-      .then(([reviewRowsResponse, fraudRowsResponse]) => {
-        setReviews(reviewRowsResponse);
-        setFraudCustomers(fraudRowsResponse);
-      })
-      .catch((error) => setErrorMessage(error.message));
+    let current = true;
+    Promise.allSettled([
+      getCustomers(business.id),
+      getReviews(business.id),
+      getFraudCustomers(business.id),
+    ]).then(([customers, reviews, fraud]) => {
+      if (!current) return;
+      if (customers.status === "fulfilled") setCustomers(customers.value);
+      if (reviews.status === "fulfilled") setReviews(reviews.value);
+      if (fraud.status === "fulfilled") setFraudCustomers(fraud.value);
+      const failure = [customers, reviews, fraud].find(row => row.status === "rejected");
+      if (failure) setErrorMessage(failure.reason?.message || "Some customer data could not be loaded.");
+      setIsLoading(false);
+    });
+    return () => { current = false; };
   }, [business?.id]);
 
   async function handleModerateReview(reviewId, status) {
@@ -354,6 +356,8 @@ function CustomersPage() {
     }
   }
 
+  if (isLoading) return <PageLoader label="Loading customers…" />;
+
   return (
     <Reveal as="main" effect="fade" className={`dashboard customers-page ${activeCustomerTab === "messages" ? "customers-page--messages" : ""}`}>
 
@@ -383,6 +387,7 @@ function CustomersPage() {
         })}
       </Reveal>
 
+      {errorMessage && <p className="management-page__notice" role="alert">{errorMessage}</p>}
       {activeCustomerTab === "all" ? (
         <>
           <section
@@ -403,15 +408,6 @@ function CustomersPage() {
               ))}
             </div>
           </section>
-
-          {isLoading && (
-            <p className="management-page__notice">Loading customers...</p>
-          )}
-          {errorMessage && (
-            <p className="management-page__notice" role="alert">
-              {errorMessage}
-            </p>
-          )}
 
           <ScrollReveal as="section" position={4} className="customer-table-card orders-table-section" aria-label="Customers list">
             <div className="orders-table__filters-wrapper">
