@@ -1,10 +1,11 @@
+import { Reveal } from "./Motion";
 // Styles for the compact statistic cards used on the Orders page.
 import "./StatCard2.css";
 
 // This compact card uses props so the same layout can show many statistics.
-function StatCard2({ label, value, icon: Icon, tone = "blue", onClick, isActive = false }) {
+function StatCard2({ label, value, icon: Icon, tone = "blue", onClick, isActive = false, position = 0 }) {
   return (
-    <article
+    <Reveal as="article" position={1 + position * 0.65}
       className={`stat-card2 stat-card2--${tone} ${isActive ? "stat-card2--active" : ""}`}
       onClick={onClick}
       role={onClick ? "button" : undefined}
@@ -27,7 +28,7 @@ function StatCard2({ label, value, icon: Icon, tone = "blue", onClick, isActive 
         <span className="stat-card2__label">{label}</span>
         <strong className="stat-card2__value">{value}</strong>
       </div>
-    </article>
+    </Reveal>
   );
 }
 

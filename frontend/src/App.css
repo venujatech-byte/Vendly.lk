@@ -98,21 +98,6 @@
   background: rgba(6, 78, 59, 0.24);
 }
 
-.dashboard {
-  animation: pageContentEnter 1100ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-@keyframes pageContentEnter {
-  from {
-    opacity: 0;
-    transform: translateY(-16px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 .dashboard section > h2 {
   margin: 0 0 18px;
   color: var(--color-text);
@@ -133,15 +118,6 @@
   background: var(--color-background);
   font-weight: 700;
 }
-
-
-
-
-
-
-
-
-
 
 
 /* ========================================
@@ -211,11 +187,6 @@
   width: min(100%, 320px);
 
   text-align: center;
-
-  animation:
-    loadingContentIn
-    1000ms cubic-bezier(0.16, 1, 0.3, 1)
-    both;
 }
 
 
@@ -245,8 +216,7 @@
     );
 
   animation:
-    loadingLogoIn 900ms cubic-bezier(0.16, 1, 0.3, 1) both,
-    loadingLogoFloat 3.6s ease-in-out 900ms infinite;
+    loadingLogoFloat 3.6s ease-in-out 300ms infinite;
 }
 
 
@@ -275,8 +245,6 @@
   font-size: 27px;
   font-weight: 800;
   letter-spacing: -0.04em;
-
-  animation: loadingTopDown 800ms cubic-bezier(0.16, 1, 0.3, 1) 120ms both;
 }
 
 
@@ -286,8 +254,6 @@
   color: var(--color-muted);
 
   font-size: 12px;
-
-  animation: loadingTopDown 800ms cubic-bezier(0.16, 1, 0.3, 1) 220ms both;
 }
 
 
@@ -313,8 +279,6 @@
       var(--color-border) 90%,
       transparent
     );
-
-  animation: loadingTopDown 800ms cubic-bezier(0.16, 1, 0.3, 1) 320ms both;
 }
 
 
@@ -357,8 +321,6 @@
   gap: 6px;
 
   margin-top: 16px;
-
-  animation: loadingTopDown 800ms cubic-bezier(0.16, 1, 0.3, 1) 420ms both;
 }
 
 
@@ -430,42 +392,6 @@
 /* ========================================
    ANIMATIONS
    ======================================== */
-
-@keyframes loadingContentIn {
-  from {
-    opacity: 0;
-    transform: translateY(-22px) scale(0.97);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes loadingLogoIn {
-  from {
-    opacity: 0;
-    transform: translateY(-26px) scale(0.92);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes loadingTopDown {
-  from {
-    opacity: 0;
-    transform: translateY(-14px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
 
 @keyframes loadingLogoFloat {
   0%,
@@ -603,24 +529,3 @@ html[data-theme="dark"] .app-loading__logo {
 /* ========================================
    GLOBAL MODAL BACKDROP BLUR & POP-IN
    ======================================== */
-
-@keyframes modalBackdropFadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes modalPopInCenter {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-

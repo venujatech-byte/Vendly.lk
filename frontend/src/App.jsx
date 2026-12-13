@@ -1,3 +1,4 @@
+import { AppMotion, Reveal } from "./components/Motion";
 // React state and effect hooks manage the sidebar and colour theme.
 import ProtectedRoute from "./components/ProtectedRoute.jsx";
 import LoginPage from "./pages/LoginPage.jsx";
@@ -68,7 +69,7 @@ function AppLoadingScreen({
       aria-label={errorMessage ? "Vendly connection error" : "Loading Vendly"}
       aria-live="polite"
     >
-      <div className="app-loading__content">
+      <Reveal effect="pop" className="app-loading__content">
         <div className="app-loading__logo">
           <span><img className="sidebar__logo-image" src={vendlyLogo} alt="Vendly.lk"/></span>
         </div>
@@ -95,12 +96,35 @@ function AppLoadingScreen({
             Try again
           </button>
         )}
-      </div>
+      </Reveal>
     </main>
   );
 }
 
-function App() {  
+function App() {
+  const [animationsEnabled, setAnimationsEnabled] = useState(
+    getInitialAnimationPreference,
+  );
+  // A document-level flag lets every dashboard page and shared component use
+  // one motion preference without duplicating React state in each page.
+  useLayoutEffect(() => {
+    document.documentElement.dataset.animations = animationsEnabled
+      ? "enabled"
+      : "disabled";
+    localStorage.setItem(
+      "vendly-animations-enabled",
+      String(animationsEnabled),
+    );
+  }, [animationsEnabled]);
+
+  return (
+    <AppMotion enabled={animationsEnabled}>
+      <AppRoutes animationsEnabled={animationsEnabled} onToggleAnimations={() => setAnimationsEnabled(value => !value)} />
+    </AppMotion>
+  );
+}
+
+function AppRoutes({ animationsEnabled, onToggleAnimations }) {
   const {
     user,
     isAuthLoading,
@@ -112,9 +136,6 @@ function App() {
   // Application-wide UI state shared by the sidebar and header.
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [theme, setTheme] = useState(getInitialTheme);
-  const [animationsEnabled, setAnimationsEnabled] = useState(
-    getInitialAnimationPreference,
-  );
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState("general");
@@ -130,18 +151,6 @@ function App() {
   document.documentElement.dataset.theme = theme;
   localStorage.setItem("vendly-theme", theme);
 }, [theme]);
-
-  // A document-level flag lets every dashboard page and shared component use
-  // one motion preference without duplicating React state in each page.
-  useLayoutEffect(() => {
-    document.documentElement.dataset.animations = animationsEnabled
-      ? "enabled"
-      : "disabled";
-    localStorage.setItem(
-      "vendly-animations-enabled",
-      String(animationsEnabled),
-    );
-  }, [animationsEnabled]);
 
   // PayHere redirects back without a trusted payment result. Reopen Billing so
   // the dashboard can display the status recorded by the signed backend callback.
@@ -241,13 +250,7 @@ function App() {
   }
 
   return (
-  <Suspense
-  fallback={<AppLoadingScreen />}
->
-
-
-
-  
+  <Suspense fallback={<AppLoadingScreen />}>
   <Routes>
     {/* Login remains publicly accessible. */}
     <Route
@@ -476,9 +479,7 @@ function App() {
               theme={theme}
               onToggleTheme={toggleTheme}
               animationsEnabled={animationsEnabled}
-              onToggleAnimations={() =>
-                setAnimationsEnabled((currentValue) => !currentValue)
-              }
+              onToggleAnimations={onToggleAnimations}
             />
           </div>
         </ProtectedRoute>
