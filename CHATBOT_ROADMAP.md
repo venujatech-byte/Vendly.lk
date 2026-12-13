@@ -26,7 +26,13 @@ The chat also keeps up to eight recently discussed product IDs in the session. A
 
 The inbox groups unanswered topics from loaded chats. Selecting a topic filters conversations. Sellers correct information in the product editor. Raw customer replies are never published automatically. During checkout, supported questions about the items in the cart use local evidence. Test unfamiliar interruptions before rollout.
 
-**Costs and performance.** The seller inbox shows sampled backend reply time, AI calls, failures, reported tokens, chats needing attention and checkout completion. Figures cover loaded chats since instrumentation began. The timing sample includes at most 30 recent measured turns per chat and excludes network delivery. Counts are operational estimates and concurrent session writes may overlap. Failed calls and missing rates make cost unavailable. Costs exclude embeddings, speech, vision and Meta fees.
+### Seller reporting
+
+Open **Chatbot Analytics** at `/chat-analytics` with the same `customers:read` permission as Messages. The page reads reporting fields from the shop’s latest 300 sessions, skips hidden chats and flags a truncated result. Refresh to reload. Date and channel filters run locally. Select an unanswered topic to open a matching conversation in Messages.
+
+**All recorded** includes older conversation totals. Daily figures start when dated recording is deployed. The server assigns each reply and its usage to its completion day in Sri Lanka time. Each session keeps the latest 30 active days and 20 recent unanswered topics. No earlier usage is assigned to a guessed date. A chat that starts checkout one day and completes it the next counts once across the combined period. The seller help count shows current status for the measured chats.
+
+Backend timing uses up to 30 recent replies per chat for totals or per chat per day for dated filters. Network delivery time is excluded. Concurrent session updates can overlap. Costs are estimates for text models only and exclude embeddings, speech, vision and Meta charges. Missing usage, unconfigured rates and failed calls mark the affected estimate unavailable. Messages retains its smaller summary of loaded conversations.
 
 Set `SHOPPING_RATES` to a JSON object keyed by the configured provider and model. Each value is a pair of USD prices per million input and output tokens. For example, `{"example/model":[1,2]}` uses fictitious rates. Leave it empty until actual contracted rates have been verified.
 

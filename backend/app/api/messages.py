@@ -7,6 +7,7 @@ from app.core.firebase import get_firestore_client
 from app.core.requests import get_json_object
 from app.services.chat_payment_service import get_chat_payment_report, verify_chat_payment_report
 from app.services.message_service import (
+    chat_analytics,
     get_chat_attachment_url,
     get_chat_messages,
     get_chat_payment_report_reference,
@@ -26,6 +27,13 @@ PAYMENT_RECORDING_ROLES = ("owner", "admin", "order_manager")
 @require_business_member(permission="customers:manage")
 def delete_business_chat_session(business_id, session_id):
     return jsonify(delete_chat_session(get_firestore_client(), business_id, session_id))
+
+
+@messages_blueprint.get("/businesses/<business_id>/chat-analytics")
+@require_firebase_user
+@require_business_member(permission="customers:read")
+def get_business_chat_analytics(business_id):
+    return jsonify(chat_analytics(get_firestore_client(), business_id))
 
 
 @messages_blueprint.get("/businesses/<business_id>/chat-sessions")

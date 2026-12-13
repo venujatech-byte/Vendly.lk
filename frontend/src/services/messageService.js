@@ -57,3 +57,7 @@ export async function setChatAiPaused(businessId, sessionId, paused) {
     { method: "PATCH", body: { paused } },
   );
 }
+
+export function getChatAnalytics(businessId, signal) {
+  return apiRequest(`/businesses/${businessId}/chat-analytics`, { signal });
+}

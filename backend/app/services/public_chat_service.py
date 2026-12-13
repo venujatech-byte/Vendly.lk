@@ -16,7 +16,7 @@ from app.core.firebase import get_rtdb_reference
 from app.services import realtime_access_service
 from app.core.serialization import serialize_snapshot
 from app.services.customer_contact_service import customer_order_contact
-from app.services.message_service import _message_rows
+from app.services.message_service import _message_rows, chat_day
 from app.services.customer_service import (
     create_customer,
     list_customers,
@@ -3357,13 +3357,27 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         g.shopping_usage = usage
 
     def turn_metrics(action):
-        previous = session.get("shoppingMetrics") or {}
+        elapsed = round((monotonic() - started) * 1000)
+
+        def accumulate(previous):
+            return {
+                **{key: previous.get(key, 0) + value for key, value in usage.items()},
+                "turns": previous.get("turns", 0) + 1,
+                "orders": previous.get("orders", 0) + int(action == "order-confirmed"),
+                "checkout": previous.get("checkout", False) or action in {"collect-name", "order-confirmed"},
+                "latencyMs": [*previous.get("latencyMs", [])[-29:], elapsed],
+            }
+
+        today = chat_day()
+        daily = dict(session.get("shoppingDaily") or {})
+        daily[today] = accumulate(daily.get(today, {}))
+        gaps = session.get("datedListingGaps") or []
+        if listing_gap:
+            gaps = [*gaps[-19:], {"day": today, "topic": listing_gap}]
         return {
-            **{key: previous.get(key, 0) + value for key, value in usage.items()},
-            "turns": previous.get("turns", 0) + 1,
-            "orders": previous.get("orders", 0) + int(action == "order-confirmed"),
-            "checkout": previous.get("checkout", False) or action in {"collect-name", "order-confirmed"},
-            "latencyMs": [*previous.get("latencyMs", [])[-29:], round((monotonic() - started) * 1000)],
+            "shoppingMetrics": accumulate(session.get("shoppingMetrics") or {}),
+            "shoppingDaily": {key: daily[key] for key in sorted(daily)[-30:]},
+            "datedListingGaps": gaps,
         }
 
     catalog = session_catalog(database, session)
@@ -3661,7 +3675,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "language": language,
         }
 
-        changes["shoppingMetrics"] = turn_metrics(action)
+        changes.update(turn_metrics(action))
         if listing_gap:
             changes["listingGap"] = listing_gap
             changes["listingGaps"] = [*session.get("listingGaps", [])[-19:], listing_gap]
@@ -5859,7 +5873,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     "status": "completed",
                     "cart": [],
                     "language": language,
-                    "shoppingMetrics": turn_metrics("order-confirmed"),
+                    **turn_metrics("order-confirmed"),
                     "selectedProductId": firestore.DELETE_FIELD,
                     "updatedAt": firestore.SERVER_TIMESTAMP,
                 },

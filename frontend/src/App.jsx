@@ -17,6 +17,7 @@ import { useAuth } from "./context/authContextValue.js";
 const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage.jsx"));
 const CouriersPage = lazy(() => import("./pages/CouriersPage.jsx"));
 const CustomersPage = lazy(() => import("./pages/CustomersPage.jsx"));
+const ChatAnalyticsPage = lazy(() => import("./pages/ChatAnalyticsPage.jsx"));
 const MessagesPage = lazy(() => import("./pages/MessagesPage.jsx"));
 const InventoryPage = lazy(() => import("./pages/InventoryPage.jsx"));
 const OrdersPage = lazy(() => import("./pages/OrdersPage.jsx"));
@@ -423,6 +424,25 @@ function App() {
                       />
 
                       <MessagesPage />
+                    </ProtectedRoute>
+                  }
+                />
+
+                <Route
+                  path="/chat-analytics"
+                  element={
+                    <ProtectedRoute permission="customers:read">
+                      <Header
+                        title="AI Chatbot Analytics"
+                        theme={theme}
+                        onToggleTheme={toggleTheme}
+                        onOpenProfile={() => setIsProfileModalOpen(true)}
+                        onOpenSettings={openSettings}
+                        isSidebarCollapsed={isSidebarCollapsed}
+                        onToggleSidebar={toggleSidebar}
+                      />
+
+                      <ChatAnalyticsPage />
                     </ProtectedRoute>
                   }
                 />

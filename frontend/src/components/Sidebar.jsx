@@ -12,6 +12,7 @@ import {
   ClipboardList,
   Truck,
   Users,
+  Bot,
   ChartNoAxesCombined,
   Box,
   ChevronRight,
@@ -33,6 +34,7 @@ const navigationItems = [
   { label: "Couriers", path: "/couriers", icon: Truck, permission: "couriers:read" },
   { label: "Customers", path: "/customers", icon: Users, permission: "customers:read" },
   { label: "Messages", path: "/messages", icon: MessageSquare, permission: "customers:read" },
+  { label: "Chatbot Analytics", path: "/chat-analytics", icon: Bot, permission: "customers:read" },
   { label: "Analytics", path: "/analytics", icon: ChartNoAxesCombined, permission: "analytics:read" },
 ];
 

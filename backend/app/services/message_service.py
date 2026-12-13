@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 
 from firebase_admin import firestore
@@ -134,6 +134,39 @@ def _customer_details(database, session):
         "email": details.get("email") or account.get("email") or "",
         "address": address,
     }
+
+
+def chat_day():
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).date().isoformat()
+
+
+def chat_analytics(database, business_id):
+    # Project only reporting fields. Opening analytics should not read customer
+    # profiles, mark conversations read or synchronise realtime access.
+    limit = 300
+    query = (database.collection("publicChatSessions")
+             .where(filter=FieldFilter("businessId", "==", business_id))
+             .order_by("updatedAt", direction="DESCENDING")
+             .select(["channel", "hiddenFromSellerInbox", "shoppingMetrics", "shoppingDaily",
+                      "listingGaps", "listingGap", "datedListingGaps", "needsSellerAttention"])
+             .limit(limit + 1))
+    snapshots = list(query.stream())
+    rows = []
+    for snapshot in snapshots[:limit]:
+        data = snapshot.to_dict()
+        if data.get("hiddenFromSellerInbox"):
+            continue
+        channel = data.get("channel")
+        rows.append({
+            "id": snapshot.id,
+            "channel": channel if channel in {"whatsapp", "messenger"} else "website",
+            "metrics": data.get("shoppingMetrics"),
+            "daily": data.get("shoppingDaily") or {},
+            "gaps": data.get("listingGaps") or ([data["listingGap"]] if data.get("listingGap") else []),
+            "datedGaps": data.get("datedListingGaps") or [],
+            "needsHelp": bool(data.get("needsSellerAttention")),
+        })
+    return {"today": chat_day(), "sessions": rows, "truncated": len(snapshots) > limit, "limit": limit}
 
 
 def list_chat_sessions(database, business_id, limit=10, before=None):
