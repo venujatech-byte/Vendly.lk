@@ -1236,7 +1236,7 @@ def test_one_product_is_not_a_comparison():
 def test_customer_product_cards_expose_availability_without_inventory_counts():
     from app.services.public_catalog_service import customer_catalogue
 
-    card = {"availableStock": 21, "variants": [{"availableStock": 0}]}
+    card = {"availableStock": 21, "weightGrams": 450, "variants": [{"availableStock": 0, "weightGrams": 500}]}
     response = customer_catalogue({"messages": [{"metadata": {"products": [card]}}]})
 
     assert response["messages"][0]["metadata"]["products"] == [

@@ -120,6 +120,7 @@ def test_quote_message_explains_the_district_price_and_extra_rate():
     assert "700.00 for the first 1 kg" in message
     assert "100.00 for each extra 1 kg" in message
     assert "900.00" in message
+    assert "2.40 kg" not in message
 
 
 def test_quote_message_says_when_it_is_a_one_kilogram_estimate():

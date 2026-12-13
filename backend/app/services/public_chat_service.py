@@ -2652,8 +2652,7 @@ def delivery_quote_message(quote, asked_about_time=False):
         )
     else:
         parts.append(
-            f"Your selected items weigh {quote['weightGrams'] / 1000:,.2f} kg, so "
-            f"delivery is LKR {quote['deliveryFeeMinor'] / 100:,.2f}.",
+            f"Delivery for your selected items is LKR {quote['deliveryFeeMinor'] / 100:,.2f}.",
         )
 
     # "When will it come?" is the question that follows "how much?" every time.
@@ -4242,7 +4241,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 timing = conversation_text("delivery-time" if days else "delivery-time-unknown", reply_language,
                                            days=days, district=quote["district"])
                 rates = f"{timing} {rates}" if asked_about_time else f"{rates} {timing}"
-            total = conversation_text("delivery-one", reply_language, product=item["name"], weight=unit_weight,
+            total = conversation_text("delivery-one", reply_language, product=item["name"],
                                       district=quote["district"], amount=money_text(quote["deliveryFeeMinor"]))
             return respond(f"{rates}\n\n{total}", "show-delivery-quote", next_state="browsing", is_translated=True)
         if is_meta_chat:
@@ -4539,7 +4538,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if quote:
             totals_text = (
                 f"Items: LKR {subtotal_minor / 100:,.2f}\nDelivery to "
-                f"VENDLY_PRIVATE_DISTRICT ({quote['weightGrams'] / 1000:,.2f} kg) by "
+                "VENDLY_PRIVATE_DISTRICT by "
                 f"{quote['courierName']}: LKR {quote['deliveryFeeMinor'] / 100:,.2f}\n"
                 f"Total: LKR "
                 f"{(subtotal_minor + quote['deliveryFeeMinor']) / 100:,.2f}"

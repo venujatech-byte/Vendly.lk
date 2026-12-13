@@ -773,7 +773,7 @@ def test_delivery_ends_with_one_viewed_product_quote(chat, shop, monkeypatch, we
     chat.say("Tell me about Pocket Max")
     reply = chat.say("colombo valata delivery kiyada")
     last = reply["message"].splitlines()[-1]
-    assert "Pocket Max" in last and f"{weight} g" in last and f"LKR {fee}" in last
+    assert "Pocket Max" in last and f"{weight} g" not in reply["message"] and f"LKR {fee}" in last
     assert "Colombo" in last and "ekak" in last
     assert "Koombiyo" in reply["message"] and "3" in reply["message"]
     assert not chat.cart and chat.state == "browsing"
@@ -784,7 +784,7 @@ def test_delivery_keeps_single_recommendation_across_district_prompt(chat, shop)
     chat.say("20000mah ekak ona")
     chat.say("delivery fee?")
     reply = chat.say("Colombo")
-    assert "Pocket Max" in reply["message"] and "460 g" in reply["message"]
+    assert "Pocket Max" in reply["message"] and "460 g" not in reply["message"]
     assert not chat.cart
 
 

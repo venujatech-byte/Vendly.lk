@@ -171,7 +171,6 @@ def product_facts(product):
         "wasPriceLkr": (product.get("compareAtPriceMinor") or 0) / 100 or None,
         "warrantyMonths": product.get("warrantyPeriodMonths") or None,
         "size": product.get("productSize") or None,
-        "weightKg": (product.get("weightGrams") or 0) / 1000 or None,
         "inStock": product.get("availableStock", 0) > 0,
         "variants": [
             {

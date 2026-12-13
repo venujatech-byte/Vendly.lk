@@ -96,10 +96,12 @@ def customer_catalogue(payload):
     if stock is not None:
         result["inStock"] = stock > 0
     result.pop("stockStatus", None)
+    for field in ("weightGrams", "unitWeightGrams", "lineWeightGrams"):
+        result.pop(field, None)
     for key in ("product", "metadata"):
         if isinstance(result.get(key), dict):
             result[key] = customer_catalogue(result[key])
-    for key in ("products", "variants", "messages"):
+    for key in ("products", "variants", "messages", "cartSummary"):
         if isinstance(result.get(key), list):
             result[key] = [customer_catalogue(item) for item in result[key]]
     if result.get("role") == "assistant":

@@ -163,9 +163,9 @@ CONVERSATION_TEXT = {
         "{courier} மூலம் {district}க்கு முதல் 1 கிலோவுக்கு {first}. ஒவ்வொரு கூடுதல் கிலோவுக்கும் {extra}.",
     ),
     "delivery-one": (
-        "If you buy one {product} ({weight} g), delivery to {district} is {amount}.",
-        "{product} එකක් ({weight} g) ගන්නවා නම් {district} වලට delivery ගාස්තුව {amount}.",
-        "{product} ஒன்று ({weight} g) வாங்கினால் {district}க்கு டெலிவரி கட்டணம் {amount}.",
+        "If you buy one {product}, delivery to {district} is {amount}.",
+        "{product} එකක් ගන්නවා නම් {district} වලට delivery ගාස්තුව {amount}.",
+        "{product} ஒன்று வாங்கினால் {district}க்கு டெலிவரி கட்டணம் {amount}.",
     ),
     "delivery-estimate": (
         "Delivery to {district} starts at {amount} for 1 kg.",
@@ -254,7 +254,7 @@ ROMANIZED_SHOP_TEXT = {
     "delivery-rates": "{courier} haraha {district} walata palaweni 1 kg ekata {first}. Ita wada wadi wena hama kg ekatama {extra} gane ekathu wenawa.",
     "delivery-time": "Samanyayen working days {days}k wage yanawa.",
     "delivery-time-unknown": "{district} walata yana dawas gana thama confirm karanna ba.",
-    "delivery-one": "{product} ekak ({weight} g) gannawa nam {district} walata delivery fee eka {amount}.",
+    "delivery-one": "{product} ekak gannawa nam {district} walata delivery fee eka {amount}.",
     "capacity-matches": "Ow, {capacity} danata stock thiyenawa.",
     "capacity-missing": "Danata {capacity} ekak stock eke na. Wena capacity ekak balamuda?",
     "budget-missing": "{amount} budget ekata galapena ekak danata stock na. Wena budget ekak balamuda?",
@@ -766,8 +766,6 @@ def _product_reply(response, text, storefront, action, language):
     warranty = product.get("warrantyPeriodMonths")
     if warranty:
         facts.append(f"Warranty: {warranty} {'month' if warranty == 1 else 'months'}")
-    if product.get("weightGrams"):
-        facts.append(f"{product['weightGrams']} g")
     product_link = ""
     if product.get("shortCode"):
         product_link = f"{storefront.split('/s/', 1)[0]}/p/{quote(product['shortCode'], safe='')}"

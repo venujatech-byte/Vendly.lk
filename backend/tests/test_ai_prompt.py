@@ -169,7 +169,7 @@ def test_structured_seller_fields_reach_the_prompt():
 
     assert facts["warrantyMonths"] == 12
     assert facts["size"] == "42mm"
-    assert facts["weightKg"] == 0.3
+    assert "weightKg" not in facts
     assert facts["inStock"] is True
 
 

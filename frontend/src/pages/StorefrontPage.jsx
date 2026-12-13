@@ -2464,7 +2464,6 @@ function ProductDetailModal({
       `${product.warrantyPeriodMonths} months`,
     ],
     product.productSize && [text.specSize, product.productSize],
-    product.weightGrams > 0 && [text.specWeight, `${product.weightGrams} g`],
     [text.specAvailability, availabilityText(product)],
   ].filter(Boolean);
 
@@ -3152,7 +3151,6 @@ function ChatProductDetails({ product, reviews = [], summary, chatLanguage, onCh
       `${product.warrantyPeriodMonths} months`,
     ],
     product?.productSize && [text.specSize, product.productSize],
-    product?.weightGrams > 0 && [text.specWeight, `${product.weightGrams} g`],
     [text.specAvailability, availabilityText(product)],
   ].filter(Boolean);
 
