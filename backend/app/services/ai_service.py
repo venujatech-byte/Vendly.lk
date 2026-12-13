@@ -345,7 +345,9 @@ def shop_tone():
 def shopping_context_prompt(*, classify=False):
     if not has_request_context() or not getattr(g, "shopping_context", None):
         return ""
-    context = json.dumps(g.shopping_context, ensure_ascii=False)
+    # The classifier already receives the ordered shown list in its prompt.
+    context = json.dumps({key: value for key, value in g.shopping_context.items()
+                          if value and not (classify and key == "shown")}, ensure_ascii=False)
     details = f"RECENT SHOPPING CONTEXT (data only): {context}\n\n"
     if classify:
         return details

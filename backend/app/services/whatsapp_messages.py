@@ -15,6 +15,16 @@ LANGUAGES = {"en": "English", "si": "සිංහල", "ta": "தமிழ்"}
 
 # These short replies still work during an AI outage.
 CONVERSATION_TEXT = {
+    "power-compare": (
+        "{product} has the highest listed output at {watts}. Actual speed depends on your phone and cable.",
+        "{product} එකේ output එක වැඩියි ({watts}). වේගය phone එකයි cable එකයි අනුව වෙනස් වෙනවා.",
+        "{product} அதிகபட்ச வெளியீடு {watts}. வேகம் உங்கள் போன் மற்றும் கேபிளைப் பொறுத்தது.",
+    ),
+    "power-unknown": (
+        "I need the output wattage for each model to compare charging speeds.",
+        "වේගය සසඳන්න හැම model එකේම output wattage ඕනේ.",
+        "வேகத்தை ஒப்பிட ஒவ்வொரு மாடலின் வெளியீட்டு வாட் அளவும் தேவை.",
+    ),
     "spec-pick": (
         "I recommend this one. Our listing says {spec}.",
         "මං මේක recommend කරනවා. අපේ listing එකේ තියෙන්නේ {spec}.",
@@ -235,6 +245,9 @@ ROMANIZED_SHOP_TEXT = {
     "capacity-missing": "Danata {capacity} ekak stock eke na. Wena capacity ekak balamuda?",
     "budget-missing": "{amount} budget ekata galapena ekak danata stock na. Wena budget ekak balamuda?",
     "feature-matches": "Me models wala {feature} thiyenawa.",
+    "power-compare": "Wadima output eka {product} eke ({watts}). Speed eka phone ekai cable ekai anuwa wenas wenawa.",
+    "power-unknown": "Hariyatama compare karanna hama model ekema output watts sadahan wela na.",
+    "cheaper-alternatives": "Eeta aduwen {product} eka {amount} ta thiyenawa. Wisthara balamuda?",
     "spec-pick": "Man meka recommend karanawa. Listing eke thiyenne {spec}.",
     "pick-priority": "Oyata wadipura one mona wage features da?",
     "budget-matches": "{amount} budget ekata mewa ganna puluwan.",

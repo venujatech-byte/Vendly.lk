@@ -693,3 +693,66 @@ def test_capacity_result_replaces_old_selection_for_price_followup(chat, shop):
     reply = chat.say("how much?", intent="product_question")
     assert reply["product"]["id"] == "Pocket Max"
     assert "3,900" in reply["message"] and not chat.cart
+
+
+def test_fastest_of_shown_pair_uses_current_output_without_ai(chat, shop, monkeypatch):
+    shop[4].update(name="Xiaomi 20,000mAh 18W Fast Charging", description="Input 30W. Output 18W.")
+    shop[5].update(name="ASPOR A336 20,000mAh 22.5W", description="USB-C PD.")
+    shop[3]["description"] = "65W fast charging."
+    chat.session["lastShownProductIds"] = ["Pocket Plus", "Pocket Max"]
+    monkeypatch.setattr(service, "storefront_intent", lambda *_: pytest.fail("Paid classification"))
+    reply = chat.say("me deken fastma charge venne mokenda")
+    assert [p["id"] for p in reply["products"]] == ["Pocket Max"]
+    assert "18W" in reply["message"] and "22.5W" in reply["message"]
+    assert "65W" not in reply["message"] and not chat.cart
+    shop[4].update(name="Xiaomi", description="Input 30W.")
+    reply = chat.say("me deken fastma charge venne mokenda")
+    assert "30W" not in reply["message"] and not reply["products"]
+
+
+def test_cheaper_after_recommendation_uses_previous_list(chat, shop, monkeypatch):
+    chat.session["lastShownProductIds"] = ["Echo Mini", "Echo Pro"]
+    reply = chat.say("me deken mokakda hodama features athin")
+    assert reply["products"][0]["id"] == "Echo Pro"
+    assert "ANC" in reply["message"]
+    monkeypatch.setattr(service, "storefront_intent", lambda *_: pytest.fail("Paid classification"))
+    cheaper = chat.say("mita vada ganan adu ekak")
+    assert [p["id"] for p in cheaper["products"]] == ["Echo Mini"]
+    assert "2,400" in cheaper["message"] and not chat.cart
+
+
+def test_ai_history_budget_and_privacy(chat, shop, monkeypatch):
+    chat.session["recentTurns"] = [
+        {"role": "customer", "text": str(i) + "x" * 390, "aiHistoryVersion": 1} for i in range(12)
+    ] + [{"role": "customer", "text": "phone 0711234567", "aiHistoryVersion": 1}]
+    seen = []
+    monkeypatch.setattr(service, "storefront_intent", lambda *args: seen.extend(args[3]) or {})
+    chat.say("show earbuds")
+    assert 0 < sum(len(t["text"]) for t in seen) <= 1200
+    assert seen[-1]["text"].startswith("11") and len(chat.session["recentTurns"]) == 13
+
+
+def test_ai_gets_previous_options_from_live_catalogue_once(chat, shop, monkeypatch):
+    from flask import Flask, g
+    from test_chat_conversation import REAL_STOREFRONT_INTENT
+
+    chat.session.update(lastShownProductIds=["Echo Pro"], selectedProductId="Echo Pro",
+                        previousShownProductIds=["Echo Mini", "Echo Pro", "removed"])
+    shop[2]["name"] = "Renamed Mini"
+    prompts = []
+    monkeypatch.setattr(service, "storefront_intent", REAL_STOREFRONT_INTENT)
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda prompt, **kw: prompts.append(prompt) or
+                        '{"intent":"product_question","language":"en"}')
+    with Flask(__name__).test_request_context():
+        g.whatsapp_pilot = chat.session.get("channel") in service.META_CHAT_CHANNELS
+        chat.say("Does it have touch controls?")
+    assert '"selected": "Echo Pro"' in prompts[0]
+    assert '"previousOptions": ["Renamed Mini"]' in prompts[0]
+    assert '"shown":' not in prompts[0] and 'PRODUCTS JUST SHOWN TO CUSTOMER: ["Echo Pro"]' in prompts[0]
+
+
+def test_power_tie_does_not_invent_winner(chat, shop):
+    shop[4]["description"] = "22.5W output."
+    chat.session["lastShownProductIds"] = ["Pocket Plus", "Pocket Max"]
+    reply = chat.say("which of these charges faster?")
+    assert len(reply["products"]) == 2 and "22.5W" in reply["message"]

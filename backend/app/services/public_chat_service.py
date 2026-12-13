@@ -1936,6 +1936,20 @@ def claim_availability_alert(database, reference, watch):
     return claim(database.transaction())
 
 
+def charging_output(item):
+    # Input wattage describes recharging the bank, not charging the phone.
+    for field in ("description", "name", "aiDescription"):
+        ratings = set()
+        for part in re.split(r"[,;!\n]|\.\s+|(?=\boutput\s*[:=-]?\s*\d)", item.get(field) or "", flags=re.I):
+            if re.search(r"\b(?:input|recharge|adapter|not|unsupported|without)\b", part, re.I):
+                continue
+            if field == "name" or re.search(r"\b(?:output|charg(?:ing|e)|pd)\b", part, re.I):
+                ratings.update(float(w) for w in re.findall(r"\b(\d+(?:\.\d+)?)\s*W\b", part, re.I))
+        if ratings:
+            return ratings.pop() if len(ratings) == 1 else None
+    return None
+
+
 def measurable_pick(items, question, language, reference=None):
     """Use only comparable, explicit ratings when a general recommendation has no AI answer."""
     options = [*items, reference] if reference else items
@@ -1958,6 +1972,17 @@ def measurable_pick(items, question, language, reference=None):
     else:
         return None
     rows = {key: values for key, *values in comparison_feature_rows(options)}
+    feature_request = re.search(r"features?|විශේෂාංග|அம்ச", question, re.I)
+    if feature_request and not reference:
+        # Only recommend on breadth when one model has more documented specs.
+        scores = [sum(row[i] != "-" for row in rows.values()) for i in range(len(items))]
+        if not scores or max(scores) < 2 or scores.count(max(scores)) != 1:
+            return None
+        index = scores.index(max(scores))
+        item = items[index]
+        spec = ", ".join(row[index] for row in rows.values() if row[index] != "-")
+        reason = conversation_text("spec-pick", language, spec=spec)
+        return item, f"{item['name']} · {money_text(item['sellingPriceMinor'])}\n{reason}"
     values = rows.get(label, [])
     # Multiple ratings (e.g. case vs earbud) cannot be ranked as one number.
     ratings = [re.findall(r"\d+(?:\.\d+)?", value.replace(",", "")) for value in values]
@@ -3279,13 +3304,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
         g.whatsapp_shopping = whatsapp_shopping
         g.whatsapp_ai_deadline = monotonic() + 18 if shopping_ai_enabled else None
-    conversation_history = remembered_turns(session)
-    if is_meta_chat:
-        # Keep order/contact identifiers out of provider context while preserving safe follow-up turns.
-        conversation_history = [
-            turn for turn in conversation_history
-            if not re.search(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", turn.get("text", ""), re.I)
-        ]
+    # Compact only the provider copy. Keep the full window for session writes.
+    conversation_history = [
+        {**turn, "text": turn["text"][:200]} for turn in remembered_turns(session)
+        if not re.search(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", turn.get("text", ""), re.I)
+    ][-6:]
     save_chat_message(
         session_snapshot.reference,
         "customer",
@@ -3372,14 +3395,31 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                         if re.search(rf"\b{item}\b", lowered_message)]
             if features:
                 preferences["features"] = features
+    shown_ids = session.get("lastShownProductIds") or []
+    previous_ids = session.get("previousShownProductIds") or []
+    if len(shown_ids) == 1 and previous_ids and refers_to_shown_products(message):
+        shown_ids = previous_ids
+    shown_products = products_by_ids(products, shown_ids)
+    followup = current_state == "browsing" and not (overview_id or whatsapp_button) and bool(shown_products or session.get("selectedProductId"))
+    charging_comparison = (followup and len(shown_ids) >= 2 and refers_to_shown_products(message)
+                           and "powerbank" in normalized_phrase(shared_category_name(shown_products))
+                           and re.search(r"\b(?:fastma|fastest|faster|quickest|ikmanin)\b", lowered_message)
+                           and re.search(r"\bcharg(?:e|es|ing)\b", lowered_message)
+                           and not exact_product_mentions(message, products))
+    cheaper_request = followup and re.fullmatch(
+        r"(?:(?:mita|meeta|mekata) [vw]ada (?:ganan?|mila) adu(?: ekak)?|"
+        r"(?:something|anything|one) cheaper(?: than (?:this|that)(?: one)?)?|a cheaper one)[?.! ]*", lowered_message,
+    )
+    local_followup = charging_comparison or cheaper_request
     if has_request_context() and (whatsapp_shopping or (
         not is_meta_chat and current_state in {"browsing", "clarifying-scope"}
     )):
-        shown_ids = session.get("lastShownProductIds") or []
         by_id = {item["id"]: item["name"] for item in products}
         budget_category = preferences["budgetCategory"] or session.get("lastCategoryShown")
         g.shopping_context = {
-            "selected": by_id.get(session.get("selectedProductId")),
+            "selected": by_id.get(session.get("selectedProductId") or session.get("productId")),
+            **({"previousOptions": [by_id[key] for key in previous_ids[:4] if key in by_id and key not in shown_ids]}
+               if previous_ids and shown_ids != previous_ids and len(shown_ids) == 1 else {}),
             "shown": [by_id[key] for key in shown_ids[:10] if key in by_id],
             "category": budget_category if budget_category in catalogue_categories(products) else None,
             "budgetLKR": preferences["budget"],
@@ -3392,12 +3432,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # even though no phrase list contains that combination. The keyword ladder
     # below stays as the fallback for when the provider is unavailable.
     budget_reply = preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
-    ai_intent = {} if overview_id or private_reply or checkout_reply or whatsapp_button or budget_reply else storefront_intent(
+    ai_intent = {} if local_followup or overview_id or private_reply or checkout_reply or whatsapp_button or budget_reply else storefront_intent(
         message,
         products,
         current_state,
         conversation_history,
-        products_by_ids(products, session.get("lastShownProductIds") or []),
+        shown_products,
     )
     ai_recommendation = ai_intent.get("intent") == "recommend_product"
     search_terms = ai_intent.get("searchTerms") or ""
@@ -3411,6 +3451,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # provider call was just attempted and which business it was for.
     sync_ai_failure_notification(database, session["businessId"], ai_status())
     detected_language = ai_intent.get("language")
+    if local_followup:
+        detected_language = "si" if re.search(r"\b(?:mita|meeta|mekata|fastma|deken|mokenda)\b", lowered_message) else "en"
     shopping_words = set()
     if current_state == "browsing" and not whatsapp_button and not private_reply:
         # Recognize common Romanized wording when the optional provider is unavailable.
@@ -3589,18 +3631,23 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if response_products and action != "show-product":
             # WhatsApp's product list exposes at most ten choices.
             shown_products = response_products[:10] if is_meta_chat else response_products
+            if (len(shown_products) == 1 and len(shown_ids) > 1
+                    and selected_product_id == shown_products[0]["id"] and selected_product_id in shown_ids):
+                changes["previousShownProductIds"] = shown_ids
+            elif len(shown_products) != 1 or shown_products[0]["id"] not in previous_ids:
+                changes["previousShownProductIds"] = []
             changes["lastShownProductIds"] = [
                 item["id"] for item in shown_products if item.get("id")
             ][:MAX_REMEMBERED_PRODUCTS]
 
             # "Show me more" must return what was left out. A fresh listing
             # restarts the page; only the more-branch adds to it.
-            shown_ids = [item["id"] for item in shown_products if item.get("id")]
+            page_ids = [item["id"] for item in shown_products if item.get("id")]
             changes["selectionIds"] = session.get("selectionIds") if accumulate_seen else selection_ids
             changes["seenProductIds"] = (
-                (session.get("seenProductIds") or []) + shown_ids
+                (session.get("seenProductIds") or []) + page_ids
                 if accumulate_seen
-                else shown_ids
+                else page_ids
             )[:MAX_SEEN_PRODUCTS]
         elif product and product.get("categoryName"):
             changes["lastCategoryShown"] = product["categoryName"]
@@ -3710,8 +3757,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if whatsapp_product_id and message == "show selected product":
         return product_overview(whatsapp_product)
 
-    shown_ids = session.get("lastShownProductIds") or []
-    shown_products = products_by_ids(products, shown_ids)
+    if charging_comparison:
+        watts = [charging_output(p) for p in shown_products]
+        reply_language = shopping_reply_language(language, message)
+        if len(watts) != len(shown_ids) or not all(watts):
+            return respond(conversation_text("power-unknown", reply_language), "conversation", is_translated=True)
+        leaders = [p for p, w in zip(shown_products, watts) if w == max(watts)]
+        ratings = "\n".join(f"{p['name']} · {w:g}W" for p, w in zip(shown_products, watts))
+        text = conversation_text("power-compare", reply_language, product=", ".join(p["name"] for p in leaders),
+                                 watts=f"{max(watts):g}W")
+        return respond(f"{text}\n{ratings}", "show-category", response_products=leaders,
+                       selected_product_id=leaders[0]["id"] if len(leaders) == 1 else None, is_translated=True)
     # Only the next reply can accept an offer to look beyond the shown list.
     pending_search = session.get("alternativeSearch")
     if (current_state == "browsing" and pending_search and not whatsapp_button
@@ -5656,7 +5712,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     ) or intent_is("show_catalog")
     # "Dana ganna ona" means "want to know". The bare "ona" also appears in purchase requests.
     wants_details = re.search(r"\b(?:dana|dena)\s*ganna\b|දැන\s*ගන්න", lowered_message)
-    price_objection = bool(TOO_EXPENSIVE.search(message))
+    price_objection = bool(cheaper_request or TOO_EXPENSIVE.search(message))
     dissatisfied = bool(DISLIKES_ITEM.search(message))
     wants_to_order = not (wants_details or (not new_target and (price_objection or dissatisfied))) and (
         any(phrase in lowered_message for phrase in ORDER_INTENT_PHRASES)
@@ -6454,12 +6510,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 (item for item in alternatives if prices and 0 < item.get("sellingPriceMinor", 0) < min(prices)),
                 key=lambda item: item["sellingPriceMinor"],
             )
+            if cheaper and preferences["budgetCategory"] == category and preferences["features"]:
+                cheaper = products_with_features(cheaper, preferences["features"])
             if cheaper:
+                previous = [item for item in cheaper if item["id"] in previous_ids]
+                cheaper = previous or cheaper
                 first = cheaper[0]
                 return respond(
-                    conversation_text("cheaper-alternatives", language, product=first["name"],
+                    conversation_text("cheaper-alternatives", shopping_reply_language(language, message), product=first["name"],
                                       amount=money_text(first["sellingPriceMinor"])),
-                    "suggest-alternatives", response_products=cheaper[:4], is_translated=True,
+                    "suggest-alternatives", response_products=cheaper[:4], selected_product_id=first["id"],
+                    is_translated=True,
                 )
             if alternatives and not price_objection:
                 return respond(
