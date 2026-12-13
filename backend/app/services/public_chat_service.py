@@ -3800,13 +3800,66 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             selected_product_id=product["id"],
         )
 
-    if overview_id:
-        item = next((item for item in products if item["id"] == overview_id), None)
+    pending = session.get("pendingCapacityComparison")
+    if pending and pending["expiresAt"] <= datetime.now(timezone.utc):
+        pending = None
+
+    def comparison_response(items, markdown):
+        table = comparison_table(items, whatsapp=is_meta_chat, markdown=markdown)
+        for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
+            table = table.replace(marker, "")
+        return respond(
+            table.strip(), "show-category", next_state="browsing", response_products=items,
+            is_translated=True, is_comparison=is_meta_chat,
+            comparison_markdown=markdown if is_meta_chat else None,
+        )
+
+    def compare_banks(capacities, chosen):
+        nonlocal next_comparison
+        # Resolve both slots against current store records, retaining the requested order.
+        recent_ids = session.get("recentProductIds") or []
+        model = re.sub(r"\b\d+(?:mah)?\b", " ", normalized_specs(lowered_message))
+        resolved = {}
+        ambiguous = {}
+        for cap in capacities:
+            choices = bank_choices(products, cap)
+            if cap in chosen:
+                choices = products_by_ids(choices, [chosen[cap]])
+            else:
+                # A follow-up identifies only the slot we asked about.
+                specified = [] if chosen else (
+                    exact_product_mentions(message, choices) or products_the_customer_named(model, choices)
+                )
+                visible = [p for p in choices if p in shown_products]
+                discussed = products_by_ids(choices, recent_ids)
+                prior = products_by_ids(choices, previous_ids)
+                choices = specified or (visible if len(visible) == 1 else discussed or visible or prior or choices)
+            if len(choices) == 1:
+                resolved[cap] = choices[0]["id"]
+            else:
+                ambiguous[cap] = choices
+        if ambiguous:
+            missing = min(ambiguous, key=lambda cap: len(ambiguous[cap]))
+            options = ambiguous[missing][:MAX_RESPONSE_PRODUCTS]
+            if options:
+                next_comparison = {"capacities": capacities, "missing": missing, "resolved": resolved,
+                                   "choices": [p["id"] for p in options],
+                                   "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=10)}
+            prompt = conversation_text("compare-bank" if options else "missing-bank",
+                                       shopping_reply_language(language, message), capacity=f"{int(missing):,} mAh")
+            return respond(prompt, "choose-comparison" if options else "conversation", response_products=options,
+                           selected_product_id=None, is_translated=True)
+        pair = products_by_ids(products, [resolved[c] for c in capacities])
+        return comparison_response(pair, "")
+
+    tapped_id = overview_id or (whatsapp_product_id if message == "show selected product" else None)
+    if tapped_id:
+        item = next((item for item in products if item["id"] == tapped_id), None)
         if not item:
             return respond(conversation_text("shown-item-unavailable", language), "conversation", is_translated=True)
+        if pending and tapped_id in pending["choices"]:
+            return compare_banks(pending["capacities"], {**pending["resolved"], pending["missing"]: tapped_id})
         return product_overview(item)
-    if whatsapp_product_id and message == "show selected product":
-        return product_overview(whatsapp_product)
 
     if earlier_colour and followup:
         colour = earlier_colour[1]
@@ -3882,10 +3935,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     )
     shown_query = " ".join(SHOWN_REFERENCE.sub(" ", catalogue_query).split()).strip(" ,.?!")
     referenced_product = None
-
-    pending = session.get("pendingCapacityComparison")
-    if pending and pending["expiresAt"] <= datetime.now(timezone.utc):
-        pending = None
 
     # A model code can identify an item outside the last list. Exclude specs such as 20k and 22W.
     if current_state == "browsing" and noise_features and not whatsapp_button and not ordinal:
@@ -5884,10 +5933,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # winner. Sharing a branch meant a comparison request got a verdict.
     comparing = goal == "compare" or wants_a_comparison(message) or intent_is("compare_products")
     capacities = comparison_capacities(message) if current_state == "browsing" and not whatsapp_button else []
-    bank_pair = []
     chosen = {}
     if (current_state == "browsing" and pending
-            and len(capacities) < 2 and not whatsapp_button):
+            and len(capacities) < 2 and not whatsapp_button and not ordinal_order
+            and not re.search(r"(?:order|buy|add to cart)", lowered_message)):
         options = products_by_ids(products, pending["choices"])
         # A capacity identifies the slot, not which brand fills it.
         model = re.sub(r"\b\d+(?:mah)?\b", " ", normalized_specs(lowered_message))
@@ -5903,37 +5952,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         or "powerbank" in normalized_phrase(named_scope or session.get("lastCategoryShown") or "")
         or any("powerbank" in normalized_phrase(f"{p.get('categoryName', '')} {p['name']}") for p in shown_products)
     ):
-        # Resolve both slots against current store records, retaining the requested order.
-        recent_ids = session.get("recentProductIds") or []
-        model = re.sub(r"\b\d+(?:mah)?\b", " ", normalized_specs(lowered_message))
-        resolved = {}
-        ambiguous = {}
-        for cap in capacities:
-            choices = bank_choices(products, cap)
-            if cap in chosen:
-                choices = products_by_ids(choices, [chosen[cap]])
-            else:
-                specified = exact_product_mentions(message, choices) or products_the_customer_named(model, choices)
-                visible = [p for p in choices if p in shown_products]
-                discussed = products_by_ids(choices, recent_ids)
-                prior = products_by_ids(choices, previous_ids)
-                choices = specified or (visible if len(visible) == 1 else discussed or visible or prior or choices)
-            if len(choices) == 1:
-                resolved[cap] = choices[0]["id"]
-            else:
-                ambiguous[cap] = choices
-        if ambiguous:
-            missing = min(ambiguous, key=lambda cap: len(ambiguous[cap]))
-            options = ambiguous[missing][:MAX_RESPONSE_PRODUCTS]
-            if options:
-                next_comparison = {"capacities": capacities, "missing": missing, "resolved": resolved,
-                                   "choices": [p["id"] for p in options],
-                                   "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=10)}
-            prompt = conversation_text("compare-bank" if options else "missing-bank",
-                                       shopping_reply_language(language, message), capacity=f"{int(missing):,} mAh")
-            return respond(prompt, "show-category" if options else "conversation", response_products=options,
-                           selected_product_id=None, is_translated=True)
-        bank_pair = products_by_ids(products, [resolved[c] for c in capacities])
+        return compare_banks(capacities, chosen)
     pair_question = re.search(r"\bmekai ara ekai\b", lowered_message)
     if pair_question and len(shown_products) != 2:
         return respond("Which two models should I compare?", "conversation")
@@ -5945,7 +5964,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # those names - "GM2 Pro Earbuds vs Runner Shoes" was being read as
         # "the Earbuds category" and compared one product with itself.
         # Comparison also recognizes partial model names identifying separate products.
-        matched_by_name = bank_pair or products_the_customer_named(message, products)
+        matched_by_name = products_the_customer_named(message, products)
         if whatsapp_product_id:
             to_compare = [whatsapp_product, *category_products(
                 products, whatsapp_product.get("categoryName"), whatsapp_product_id,
@@ -5983,22 +6002,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         to_compare = to_compare[:4 if is_meta_chat else MAX_COMPARE_PRODUCTS]
 
         if len(to_compare) > 1:
-            comparison_markdown = "" if bank_pair else generate_comparison_answer(to_compare, language)
-            table = comparison_table(to_compare, whatsapp=is_meta_chat, markdown=comparison_markdown)
-
-            if table:
-                for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
-                    table = table.replace(marker, "")
-
-                return respond(
-                    table.strip(),
-                    "show-category",
-                    next_state="browsing",
-                    response_products=to_compare,
-                    is_translated=True,
-                    is_comparison=is_meta_chat,
-                    comparison_markdown=comparison_markdown if is_meta_chat else None,
-                )
+            return comparison_response(to_compare, generate_comparison_answer(to_compare, language))
 
         if len(to_compare) == 1:
             # Alternatives from the same category, not the first four items in

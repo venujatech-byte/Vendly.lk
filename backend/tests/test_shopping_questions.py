@@ -967,3 +967,45 @@ def test_more_after_cheapest_anc_respects_price_and_feature(chat, shop):
     assert [p["id"] for p in reply["products"]] == ["Echo Mini"]
     assert not chat.say("show more").get("products")
     assert not chat.cart
+
+
+def tap_product(chat, item):
+    meta = chat.session.get("channel") in {"whatsapp", "messenger"}
+    payload = {"message": "show selected product"} if meta else {
+        "message": "Tell me about " + item["name"], "overviewProductId": item["id"],
+    }
+    return service.answer_public_message(
+        FakeBusinessDatabase(chat.bank), "session-1", "token", payload,
+        whatsapp_product_id=item["id"] if meta else None, whatsapp_button=meta,
+    )
+
+
+def test_tapping_comparison_choice_completes_pair_once(chat, banks):
+    banks[0].update(name="Xiaomi 30000mAh", description="30,000 mAh.")
+    chat.session.update(lastShownProductIds=["Pocket Max"], lastCategoryShown="PowerBanks")
+    chat.say("compare 30000 and 20000")
+    reply = tap_product(chat, banks[1])
+    assert [p["id"] for p in reply["products"]] == ["Pocket Plus", "Pocket Max"]
+    assert "A337" in reply["message"] and "A336" in reply["message"]
+    assert not chat.session.get("pendingCapacityComparison") and not chat.cart
+    assert tap_product(chat, banks[1])["action"] == "show-product"
+
+
+@pytest.mark.parametrize("reason", ["expired", "different-model", "capacity-changed"])
+def test_comparison_tap_rechecks_choice_and_catalogue(chat, banks, reason):
+    from datetime import datetime, timedelta, timezone
+
+    banks[0].update(name="Xiaomi 30000mAh", description="30,000 mAh.")
+    chat.session.update(lastShownProductIds=["Pocket Max"], lastCategoryShown="PowerBanks")
+    prompt = chat.say("compare 30000 and 20000")
+    assert prompt["action"] == "choose-comparison"
+    if reason == "expired":
+        chat.session["pendingCapacityComparison"]["expiresAt"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+    if reason == "capacity-changed":
+        banks[1].update(name="ASPOR A337 10000mAh", description="10000mAh.")
+    reply = tap_product(chat, banks[2] if reason == "different-model" else banks[1])
+    if reason == "capacity-changed":
+        assert "30,000 mAh" in reply["message"] and not reply["products"]
+    else:
+        assert reply["action"] == "show-product"
+    assert not chat.cart and not chat.session.get("pendingCapacityComparison")

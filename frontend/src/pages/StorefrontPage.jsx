@@ -2831,7 +2831,7 @@ function MessageBody({ text }) {
   );
 }
 
-function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMessage, onAddFromChat, onDecreaseItem, onIncreaseItem }) {
+function ChatCatalogCard({ product, isOrderMode, choosingComparison, chatLanguage, cart, onQuickMessage, onAddFromChat, onDecreaseItem, onIncreaseItem }) {
   const text = storefrontText(chatLanguage);
   const variant = product.variants?.[0];
   const selectedItem = cart.find((item) => item.variantId === variant?.id);
@@ -2870,9 +2870,12 @@ function ChatCatalogCard({ product, isOrderMode, chatLanguage, cart, onQuickMess
         </div>
         <button
           type="button"
-          onClick={() => onQuickMessage(`Tell me about ${product.name}`, product.id)}
+          onClick={() => onQuickMessage(
+            choosingComparison ? `${text.compareThis} · ${product.name}` : `Tell me about ${product.name}`,
+            product.id,
+          )}
         >
-          {text.viewDetails}
+          {choosingComparison ? text.compareThis : text.viewDetails}
         </button>
       </article>
     );
@@ -3449,6 +3452,7 @@ function ChatbotView({
                     "start-order",
                     "start-another-order",
                     "show-category",
+                    "choose-comparison",
                     "suggest-alternatives",
                   ].includes(message.action) &&
                   message.products?.length > 0 && (
@@ -3458,6 +3462,7 @@ function ChatbotView({
                           key={product.id}
                           product={product}
                           chatLanguage={chatLanguage}
+                          choosingComparison={message.action === "choose-comparison" && index === messages.length - 1}
                           isOrderMode={[
                             "start-order",
                             "start-another-order",
