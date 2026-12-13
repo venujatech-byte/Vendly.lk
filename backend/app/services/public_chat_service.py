@@ -1936,6 +1936,20 @@ def claim_availability_alert(database, reference, watch):
     return claim(database.transaction())
 
 
+def comparison_capacities(message):
+    text = normalized_specs(message.casefold())
+    if re.search(r"\b(?:rs|lkr|rupees|budget|price)\b|රු\.", text):
+        return []
+    return list(dict.fromkeys(re.findall(r"(?<![\w.])([1-9]\d{3,5})(?:mah)?\b", text)))
+
+
+def bank_choices(products, capacity):
+    term = capacity + "mah"
+    return [item for item in products
+            if "powerbank" in normalized_phrase(f"{item.get('categoryName', '')} {item['name']}")
+            and product_mentions_feature(item, term)]
+
+
 def charging_output(item):
     # Input wattage describes recharging the bank, not charging the phone.
     for field in ("description", "name", "aiDescription"):
@@ -3513,6 +3527,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     selection_ids = None
     next_alternative_search = None
+    next_comparison = None
     listing_gap = None
 
     def respond(
@@ -3627,6 +3642,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if listing_gap:
             changes["listingGap"] = listing_gap
             changes["listingGaps"] = [*session.get("listingGaps", [])[-19:], listing_gap]
+        if next_comparison or session.get("pendingCapacityComparison"):
+            changes["pendingCapacityComparison"] = next_comparison
         if next_alternative_search or session.get("alternativeSearch"):
             changes["alternativeSearch"] = next_alternative_search
         if selected_product_id != "unchanged":
@@ -3652,10 +3669,16 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # the category was remembered, so the question reached the generic
         # fallback and the customer was asked what they were looking for.
         # Related cards under the details panel are not a new search result.
+        discussed_id = None
         if product and action in {"show-product", "product-answer"}:
-            changes["detailProductId"] = product["id"]
+            discussed_id = changes["detailProductId"] = product["id"]
         elif response_products or selected_product_id is None:
             changes["detailProductId"] = None
+            if action == "show-category" and len(response_products or []) == 1:
+                discussed_id = response_products[0]["id"]
+        if discussed_id:
+            recent = session.get("recentProductIds") or []
+            changes["recentProductIds"] = list(dict.fromkeys([discussed_id, *recent]))[:8]
         if response_products and action != "show-product":
             # WhatsApp's product list exposes at most ten choices.
             shown_products = response_products[:10] if is_meta_chat else response_products
@@ -3860,8 +3883,35 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     shown_query = " ".join(SHOWN_REFERENCE.sub(" ", catalogue_query).split()).strip(" ,.?!")
     referenced_product = None
 
+    pending = session.get("pendingCapacityComparison")
+    if pending and pending["expiresAt"] <= datetime.now(timezone.utc):
+        pending = None
+
+    # A model code can identify an item outside the last list. Exclude specs such as 20k and 22W.
+    if current_state == "browsing" and noise_features and not whatsapp_button and not ordinal:
+        codes = {word for word in word_characters(message).split()
+                 if re.fullmatch(r"[a-z]+\d+[a-z0-9]*", word)}
+        models = [item for item in products if codes & set(word_characters(item["name"]).split())]
+        if len(models) == 1 and not wants_a_comparison(message):
+            referenced_product = models[0]
+            use_shown_scope = False
+            if len(noise_features) == 1 and re.fullmatch(
+                r"[a-z]+\d+[a-z0-9]* (?:eke |eka )?(?:anc|enc)(?: nadda| thiyenawada| thiyenavada| da)?[?.! ]*",
+                lowered_message,
+            ):
+                feature, pattern = next(iter(noise_features.items()))
+                facts = product_description_lines(referenced_product, pattern)
+                support = product_spec_support(facts, pattern)
+                if len(support) == 1:
+                    reply_language = shopping_reply_language(language, message)
+                    label = "confirmed-feature" if True in support else "unsupported-feature"
+                    text = conversation_text(label, reply_language, product=referenced_product["name"],
+                                             feature=feature, fact=facts[0])
+                    return respond(text, "product-answer", product=referenced_product,
+                                   selected_product_id=referenced_product["id"], is_translated=True)
+
     # A single card can be the subject even when the model says "shown".
-    if (focused_item and current_state == "browsing" and not whatsapp_button
+    if (focused_item and not referenced_product and current_state == "browsing" and not whatsapp_button
             and not (named_scope or ordinal or points_to_list or shopping_budget)
             and not exact_product_mentions(message, products)
             and (single_reference or re.search(r"\b(?:it|this|meka|meke|eken|idhu|ithu)\b|මේක|இது", lowered_message)
@@ -3877,7 +3927,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             if not match:
                 return respond(conversation_text("shown-item-unavailable", language), "conversation", is_translated=True)
             referenced_product = match[0]
-            if not lowered_message[ordinal.end():].strip(" ?.!,"):
+            if not lowered_message[ordinal.end():].strip(" ?.!,") and not pending:
                 return product_overview(referenced_product)
 
         if shown_products and CHEAPEST_SHOWN.fullmatch(shown_query):
@@ -5832,18 +5882,70 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # above the recommendation branch because "compare" and "which is best"
     # want different answers: one lays the differences out, the other picks a
     # winner. Sharing a branch meant a comparison request got a verdict.
+    comparing = goal == "compare" or wants_a_comparison(message) or intent_is("compare_products")
+    capacities = comparison_capacities(message) if current_state == "browsing" and not whatsapp_button else []
+    bank_pair = []
+    chosen = {}
+    if (current_state == "browsing" and pending
+            and len(capacities) < 2 and not whatsapp_button):
+        options = products_by_ids(products, pending["choices"])
+        # A capacity identifies the slot, not which brand fills it.
+        model = re.sub(r"\b\d+(?:mah)?\b", " ", normalized_specs(lowered_message))
+        named = products_the_customer_named(model, options)
+        if ordinal and referenced_product in options:
+            named = [referenced_product]
+        if len(named) == 1 and (not capacities or capacities == [pending["missing"]]):
+            capacities = pending["capacities"]
+            chosen = {**pending["resolved"], pending["missing"]: named[0]["id"]}
+            comparing = True
+    if comparing and len(capacities) == 2 and (
+        chosen or "mah" in lowered_message
+        or "powerbank" in normalized_phrase(named_scope or session.get("lastCategoryShown") or "")
+        or any("powerbank" in normalized_phrase(f"{p.get('categoryName', '')} {p['name']}") for p in shown_products)
+    ):
+        # Resolve both slots against current store records, retaining the requested order.
+        recent_ids = session.get("recentProductIds") or []
+        model = re.sub(r"\b\d+(?:mah)?\b", " ", normalized_specs(lowered_message))
+        resolved = {}
+        ambiguous = {}
+        for cap in capacities:
+            choices = bank_choices(products, cap)
+            if cap in chosen:
+                choices = products_by_ids(choices, [chosen[cap]])
+            else:
+                specified = exact_product_mentions(message, choices) or products_the_customer_named(model, choices)
+                visible = [p for p in choices if p in shown_products]
+                discussed = products_by_ids(choices, recent_ids)
+                prior = products_by_ids(choices, previous_ids)
+                choices = specified or (visible if len(visible) == 1 else discussed or visible or prior or choices)
+            if len(choices) == 1:
+                resolved[cap] = choices[0]["id"]
+            else:
+                ambiguous[cap] = choices
+        if ambiguous:
+            missing = min(ambiguous, key=lambda cap: len(ambiguous[cap]))
+            options = ambiguous[missing][:MAX_RESPONSE_PRODUCTS]
+            if options:
+                next_comparison = {"capacities": capacities, "missing": missing, "resolved": resolved,
+                                   "choices": [p["id"] for p in options],
+                                   "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=10)}
+            prompt = conversation_text("compare-bank" if options else "missing-bank",
+                                       shopping_reply_language(language, message), capacity=f"{int(missing):,} mAh")
+            return respond(prompt, "show-category" if options else "conversation", response_products=options,
+                           selected_product_id=None, is_translated=True)
+        bank_pair = products_by_ids(products, [resolved[c] for c in capacities])
     pair_question = re.search(r"\bmekai ara ekai\b", lowered_message)
     if pair_question and len(shown_products) != 2:
         return respond("Which two models should I compare?", "conversation")
     if pair_question:
         use_shown_scope = True
-    if pair_question or goal == "compare" or wants_a_comparison(message) or intent_is("compare_products"):
+    if pair_question or comparing:
         # Most specific scope first. Naming the products outright has to beat
         # a category word, because the category word is usually inside one of
         # those names - "GM2 Pro Earbuds vs Runner Shoes" was being read as
         # "the Earbuds category" and compared one product with itself.
         # Comparison also recognizes partial model names identifying separate products.
-        matched_by_name = products_the_customer_named(message, products)
+        matched_by_name = bank_pair or products_the_customer_named(message, products)
         if whatsapp_product_id:
             to_compare = [whatsapp_product, *category_products(
                 products, whatsapp_product.get("categoryName"), whatsapp_product_id,
@@ -5881,7 +5983,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         to_compare = to_compare[:4 if is_meta_chat else MAX_COMPARE_PRODUCTS]
 
         if len(to_compare) > 1:
-            comparison_markdown = generate_comparison_answer(to_compare, language)
+            comparison_markdown = "" if bank_pair else generate_comparison_answer(to_compare, language)
             table = comparison_table(to_compare, whatsapp=is_meta_chat, markdown=comparison_markdown)
 
             if table:
@@ -5938,6 +6040,30 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             text += "\n" + conversation_text("stock-invite", reply_language)
         notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
         return respond(text, "conversation", is_translated=True)
+
+    # A cheapest-feature search is a catalogue filter unless the customer explicitly limits it.
+    if (current_state == "browsing" and noise_features and not referenced_product and not whatsapp_button
+            and re.search(r"\b(?:aduma|cheapest|lowest price)\b|අඩුම|மலிவான", lowered_message)
+            and not exact_product_mentions(message, products)):
+        category = named_scope or session.get("lastCategoryShown") or shared_category_name(shown_products)
+        candidates = shown_products if points_to_list else category_products(products, category) if category else products
+        terms = list(dict.fromkeys([*(key.lower() for key in noise_features), *shopping_concepts(message),
+                                   *(ai_intent.get("requiredFeatures") or [])]))
+        ceiling = budget_ceiling(shopping_budget) if shopping_budget else (
+            preferences["ceilingMinor"] if category == preferences["budgetCategory"] else None)
+        eligible = [p for p in products_with_features(candidates, terms)
+                    if 0 < p.get("sellingPriceMinor", 0) and (ceiling is None or p["sellingPriceMinor"] <= ceiling)
+                    and (p.get("availableStock", 0) > 0 or any(v.get("availableStock", 0) > 0 for v in p.get("variants", [])))]
+        reply_language = shopping_reply_language(language, message)
+        if not eligible:
+            if points_to_list or ceiling is not None:
+                return respond(conversation_text("filtered-missing", reply_language), "conversation", is_translated=True)
+            return unavailable_feature(terms, category)
+        cheapest = min(eligible, key=lambda p: p["sellingPriceMinor"])
+        text = conversation_text("cheapest-feature", reply_language, feature=", ".join(noise_features),
+                                 product=cheapest["name"], amount=money_text(cheapest["sellingPriceMinor"]))
+        return respond(text, "show-category", response_products=[cheapest],
+                       selected_product_id=cheapest["id"], is_translated=True)
 
     concepts = shopping_concepts(catalogue_query)
     required_features = ai_intent.get("requiredFeatures") or []
@@ -6474,7 +6600,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if shopping_budget and feature_scope and not (ai_recommendation or wants_a_recommendation(message)):
         return category_response(feature_scope, feature_group, "")
 
-    if noise_features and feature_scope:
+    if noise_features and feature_scope and not referenced_product:
         model_query = catalogue_query
         for pattern in noise_features.values():
             model_query = pattern.sub(" ", model_query)

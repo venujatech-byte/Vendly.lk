@@ -871,3 +871,79 @@ def test_usage_and_knowledge_gaps_are_bounded_and_exclude_private_text(chat, sho
     assert metrics["tokens"] == 35 and metrics["microUSD"] == 40 and len(metrics["latencyMs"]) == 30
     assert chat.session["listingGaps"][-1] == "Echo Lite · gps" and len(chat.session["listingGaps"]) == 20
     assert "private-test" not in str(metrics) + str(chat.session["listingGaps"])
+
+
+def test_cheapest_anc_and_model_followup_after_unrelated_cards(chat, shop):
+    shop[0]["name"] = "Lenovo GM2 pro"
+    shop[1].update(name="Anker Soundcore R60i NC", description="Adaptive ANC up to 52 dB.")
+    shop[2].update(name="Anker Soundcore P30i", description="Active noise cancellation (ANC).")
+    chat.session.update(lastShownProductIds=["Echo Lite"], lastCategoryShown="Earbuds")
+    reply = chat.say("mata ganan aduma anc thiyena ekak ewanna", intent="recommend_product",
+                     productScope="shown", requiredFeatures=["anc"], language="si")
+    assert [p["id"] for p in reply["products"]] == ["Echo Mini"], reply["message"]
+    assert "ANC" in reply["message"] and "2,400" in reply["message"]
+    reply = chat.say("r60i eke anc nadda", intent="product_question", productScope="shown", language="si")
+    assert reply["action"] == "product-answer", reply["message"]
+    assert reply["product"]["id"] == "Echo Pro" and "52 dB" in reply["message"]
+    assert not reply.get("offerSeller") and not chat.cart
+
+
+@pytest.fixture
+def banks(shop):
+    shop[3].update(name="Xiaomi 20,000mAh", description="20000mAh. 18W.")
+    shop[4].update(name="ASPOR A337 30,000mAh 22.5W Fast Charging Power Bank", description="30,000 mAh. 22.5W output.")
+    shop[5].update(name="ASPOR A336 20,000mAh 22.5W Fast Charging Power Bank")
+    return shop[3:6]
+
+
+def test_capacity_comparison_remembers_two_individually_viewed_models(chat, banks):
+    for item in banks[1:]:
+        chat.say("Tell me about " + item["name"])
+    chat.session["lastShownProductIds"] = ["Pocket Max"]
+    reply = chat.say("mata 30000 ekei 20000 ekei comparison ekak ewanna puluwanda",
+                     intent="compare_products", productScope="shown", language="si")
+    assert [p["id"] for p in reply["products"]] == ["Pocket Plus", "Pocket Max"], reply["message"]
+    assert "A337" in reply["message"] and "A336" in reply["message"]
+    assert not chat.cart
+
+
+def test_capacity_comparison_continues_after_brand_clarification(chat, banks):
+    banks[0].update(name="Xiaomi 30000mAh", description="30,000 mAh.")
+    chat.session.update(lastShownProductIds=["Pocket Max"], lastCategoryShown="PowerBanks")
+    reply = chat.say("mata 30000 ekei 20000 ekei comparison ekak ewanna puluwanda",
+                     intent="compare_products", productScope="shown", language="si")
+    assert {p["id"] for p in reply["products"]} == {"Pocket Plus", "Pocket Go"}
+    reply = chat.say("Aspor 30000mah one", intent="start_order", quantity=1)
+    assert [p["id"] for p in reply["products"]] == ["Pocket Plus", "Pocket Max"]
+    assert "A337" in reply["message"] and "A336" in reply["message"]
+    assert not chat.cart and chat.state == "browsing"
+
+
+def test_model_denial_beats_unrelated_positive_card(chat, shop):
+    shop[0].update(name="Anker Soundcore R60i NC", description="ANC: No. ENC for calls.")
+    chat.session.update(lastShownProductIds=["Echo Pro"])
+    reply = chat.say("r60i eke anc nadda", intent="product_question", productScope="shown", language="si")
+    assert reply["product"]["id"] == "Echo Lite"
+    assert "ANC na." in reply["message"], reply["message"]
+
+
+def test_capacity_comparison_uses_previous_cards_and_skips_missing_models(chat, banks):
+    banks[0].update(name="Xiaomi 30000mAh", description="30,000 mAh.")
+    chat.session.update(lastShownProductIds=["Pocket Max"], previousShownProductIds=["Pocket Plus", "Pocket Max"])
+    reply = chat.say("compare 30000 and 20000", intent="compare_products")
+    assert [p["id"] for p in reply["products"]] == ["Pocket Plus", "Pocket Max"]
+    reply = chat.say("compare 40000mah and 20000mah", intent="compare_products")
+    assert "40,000 mAh" in reply["message"] and not reply.get("products")
+    assert not chat.session.get("pendingCapacityComparison") and not chat.cart
+
+
+def test_capacity_comparison_remembers_single_search_result(chat, banks):
+    banks[0].update(name="Xiaomi 10000mAh", description="10,000 mAh.")
+    chat.session.update(lastCategoryShown="PowerBanks")
+    for capacity, expected in [(30000, "Pocket Plus"), (20000, "Pocket Max")]:
+        reply = chat.say(f"{capacity}mah ekak ona")
+        assert [p["id"] for p in reply["products"]] == [expected]
+    banks[0].update(name="Xiaomi 30000mAh", description="30,000 mAh.")
+    reply = chat.say("mata 30000 ekei 20000 ekei comparison ekak ewanna puluwanda")
+    assert [p["id"] for p in reply["products"]] == ["Pocket Plus", "Pocket Max"]
+    assert "22.5W" in reply["message"] and not chat.cart
