@@ -1,3 +1,4 @@
+import { hasPermission } from "../utils/permissions";
 import "./Sidebar.css";
 import vendlyLogo from "../assets/vendly-logo.png";
 import vendlyCollapsedLogo from "../assets/Vendlylogofinal.png";
@@ -12,7 +13,6 @@ import {
   ClipboardList,
   Truck,
   Users,
-  Bot,
   ChartNoAxesCombined,
   Box,
   ChevronRight,
@@ -34,21 +34,8 @@ const navigationItems = [
   { label: "Couriers", path: "/couriers", icon: Truck, permission: "couriers:read" },
   { label: "Customers", path: "/customers", icon: Users, permission: "customers:read" },
   { label: "Messages", path: "/messages", icon: MessageSquare, permission: "customers:read" },
-  { label: "Chatbot Analytics", path: "/chat-analytics", icon: Bot, permission: "customers:read" },
   { label: "Analytics", path: "/analytics", icon: ChartNoAxesCombined, permission: "analytics:read" },
 ];
-
-function hasPermission(membership, requiredPermission) {
-  if (!requiredPermission || membership?.role === "owner") return true;
-  const permissions = membership?.permissions ?? [];
-  const resource = requiredPermission.split(":", 1)[0];
-  return (
-    permissions.includes("*") ||
-    permissions.includes(requiredPermission) ||
-    permissions.includes(`${resource}:*`) ||
-    (resource === "messages" && (permissions.includes("customers") || permissions.includes("customers:*") || permissions.includes("customers:read")))
-  );
-}
 
 function readableRole(role = "viewer") {
   return role.split("_").map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
@@ -56,6 +43,7 @@ function readableRole(role = "viewer") {
 
 function Sidebar({ isCollapsed, onOpenProfile, onOpenSettings }) {
   const { sellerProfile, membership } = useAuth();
+  const chatOnly = !hasPermission(membership, "analytics:read") && hasPermission(membership, "customers:read");
   const businessName = sellerProfile?.businessName ?? "Your Business";
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const profileMenuReference = useRef(null);
@@ -90,7 +78,9 @@ function Sidebar({ isCollapsed, onOpenProfile, onOpenSettings }) {
       </div>
       {/* Main navigation links. NavLink reports which route is active. */}
       <nav className="sidebar__navigation">
-        {navigationItems.filter((item) => hasPermission(membership, item.permission)).map((item) => {
+        {navigationItems.map((item) => {
+          const openChat = item.path === "/analytics" && chatOnly;
+          if (!openChat && !hasPermission(membership, item.permission)) return null;
           // Store the selected icon component in a capitalized variable for JSX.
           const Icon = item.icon;
 
@@ -101,7 +91,7 @@ function Sidebar({ isCollapsed, onOpenProfile, onOpenSettings }) {
   }
   end={item.path === "/"}
   key={item.path}
-  to={item.path}
+  to={openChat ? "/analytics?view=chatbot" : item.path}
   title={isCollapsed ? item.label : undefined}
 >
               <Icon size={20} strokeWidth={2.4} />

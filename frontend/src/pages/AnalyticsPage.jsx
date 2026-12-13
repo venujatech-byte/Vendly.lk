@@ -1,5 +1,6 @@
 import {
   Banknote,
+  Bot,
   ArchiveX,
   Boxes,
   CircleCheck,
@@ -15,7 +16,10 @@ import {
   UsersRound,
   WalletCards,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { hasPermission } from "../utils/permissions";
+import ChatAnalytics from "../components/ChatAnalytics";
 
 import AnalyticsLedger from "../components/AnalyticsLedger";
 import CodReconciliation from "../components/CodReconciliation";
@@ -56,7 +60,14 @@ function AnalyticsPage() {
   const [error, setError] = useState(null);
   const [ledgerError, setLedgerError] = useState(null);
   const [reconciliationError, setReconciliationError] = useState(null);
-  const [activeView, setActiveView] = useState("overview");
+  const [params, setParams] = useSearchParams();
+  const activeView = params.get("view") || "overview";
+  const canReadSales = hasPermission(membership, "analytics:read");
+  const canReadChat = hasPermission(membership, "customers:read");
+  const tabs = useRef(null);
+  useEffect(() => {
+    tabs.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeView]);
 
   async function handleSaveMonthlyTarget(monthlyTargetMinor) {
     await saveMonthlyRevenueTarget(business.id, monthlyTargetMinor);
@@ -76,7 +87,7 @@ function AnalyticsPage() {
 
   useEffect(() => {
     let requestIsCurrent = true;
-    if (!business?.id) return undefined;
+    if (!business?.id || !canReadSales) return undefined;
 
     setError(null);
     getAnalyticsOverview(business.id)
@@ -106,19 +117,9 @@ function AnalyticsPage() {
     return () => {
       requestIsCurrent = false;
     };
-  }, [business?.id]);
+  }, [business?.id, canReadSales]);
 
   const visibleMonths = analytics?.monthlyRevenue?.slice(-6) ?? [];
-
-  if (error) {
-    return (
-      <main className="dashboard analytics-page">
-        <div className="analytics-hero">
-          <div><span>Insights</span><h2>Business analytics</h2><p role="alert">Analytics could not be loaded from the Vendly API.</p></div>
-        </div>
-      </main>
-    );
-  }
 
   const financials = analytics?.financials ?? {};
   const performance = analytics?.performance ?? {};
@@ -175,17 +176,32 @@ function AnalyticsPage() {
 
   return (
     <main className="dashboard analytics-page">
-      <nav className="analytics-view-tabs" aria-label="Analytics views">
-        <button type="button" className={activeView === "overview" ? "is-active" : ""} onClick={() => setActiveView("overview")}><LayoutDashboard size={16} /><span>Overview</span></button>
-        <button type="button" className={activeView === "ledger" ? "is-active" : ""} onClick={() => setActiveView("ledger")}><ReceiptText size={16} /><span>Transaction ledger</span></button>
-        <button type="button" className={activeView === "cod" ? "is-active" : ""} onClick={() => setActiveView("cod")}><WalletCards size={16} /><span>COD reconciliation</span></button>
-        <button type="button" className={activeView === "dead-stock" ? "is-active" : ""} onClick={() => setActiveView("dead-stock")}><ArchiveX size={16} /><span>Dead stock</span></button>
-        <button type="button" className={activeView === "customers" ? "is-active" : ""} onClick={() => setActiveView("customers")}><UsersRound size={16} /><span>Customer profit</span></button>
-        <button type="button" className={activeView === "channels" ? "is-active" : ""} onClick={() => setActiveView("channels")}><Store size={16} /><span>Sales channels</span></button>
-        <button type="button" className={activeView === "forecast" ? "is-active" : ""} onClick={() => setActiveView("forecast")}><TrendingUp size={16} /><span>Forecast</span></button>
+      <nav ref={tabs} className="analytics-view-tabs" aria-label="Analytics views">
+        {[
+          ["overview", "Overview", LayoutDashboard],
+          ["ledger", "Transaction ledger", ReceiptText],
+          ["cod", "COD reconciliation", WalletCards],
+          ["dead-stock", "Dead stock", ArchiveX],
+          ["customers", "Customer profit", UsersRound],
+          ["channels", "Sales channels", Store],
+          ["forecast", "Forecast", TrendingUp],
+          ["chatbot", "AI Chatbot", Bot],
+        ].filter(([key]) => key === "chatbot" ? canReadChat : canReadSales).map(([key, label, Icon]) => (
+          <button key={key} type="button" className={activeView === key ? "is-active" : ""}
+            aria-pressed={activeView === key}
+            onClick={() => setParams(key === "overview" ? {} : { view: key })}>
+            <Icon size={16} /><span>{label}</span>
+          </button>
+        ))}
       </nav>
 
-      {activeView === "ledger" ? (
+      {activeView === "chatbot" && canReadChat ? (
+        <ChatAnalytics />
+      ) : !canReadSales ? null : error ? (
+        <div className="analytics-hero">
+          <div><span>Insights</span><h2>Business analytics</h2><p role="alert">Analytics could not be loaded from the Vendly API.</p></div>
+        </div>
+      ) : activeView === "ledger" ? (
         <AnalyticsLedger businessId={business?.id} ledger={ledger} isLoading={!ledger && !ledgerError} error={ledgerError} onRefresh={handleRefreshLedger} />
       ) : activeView === "cod" ? (
         <CodReconciliation businessId={business?.id} reconciliation={reconciliation} isLoading={!reconciliation && !reconciliationError} error={reconciliationError} onChange={setReconciliation} />

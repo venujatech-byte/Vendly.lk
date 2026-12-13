@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUpRight, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Bot, CircleDollarSign, Clock3, MessagesSquare, RefreshCw, ShoppingBag, CircleHelp, Store } from "lucide-react";
 import { useAuth } from "../context/authContextValue";
 import { getChatAnalytics } from "../services/messageService";
 import { channels, summarizeChats } from "../services/chatAnalytics";
-import "./ChatAnalyticsPage.css";
+import StatCard from "./StatCard";
+import "./ChatAnalytics.css";
 
 const price = (row, divisor = 1) => !row.turns || !divisor ? "—" :
   row.priced ? "$" + (row.microUSD / 1e6 / divisor).toFixed(6) : "Unavailable";
@@ -20,14 +21,14 @@ function DailyChart({ daily, days }) {
   const spending = measure === "microUSD";
   const label = row => spending ? price(row) : row.turns.toLocaleString() + " replies";
   return (
-    <section>
-      <div className="ca-controls">
-        <h2>Daily activity{!days && " · Last 30 days"}</h2>
+    <article className="analytics-panel">
+      <header>
+        <div><span>{days === 1 ? "Today" : "Last " + (days || 30) + " days"}</span><h3>Daily activity</h3></div>
         <select aria-label="Chart metric" value={measure} onChange={e => setMeasure(e.target.value)}>
           <option value="turns">Bot replies</option>
           <option value="microUSD">Estimated AI spend</option>
         </select>
-      </div>
+      </header>
       {entries.some(([, row]) => row.turns) ? <>
         <div className="ca-bars">
           {entries.map(([day, row]) => (
@@ -43,11 +44,11 @@ function DailyChart({ daily, days }) {
         {spending && entries.some(([, row]) => !row.priced) &&
           <p>? means the provider reported incomplete usage, a call failed or pricing is missing.</p>}
       </> : <p>No dated replies for this period. Earlier chat totals appear under All recorded.</p>}
-    </section>
+    </article>
   );
 }
 
-export default function ChatAnalyticsPage() {
+export default function ChatAnalytics() {
   const { business } = useAuth();
   const id = business?.id;
   const [result, setResult] = useState(null);
@@ -68,20 +69,12 @@ export default function ChatAnalyticsPage() {
   const report = result?.id === id && result?.report;
   const summary = useMemo(() => report && summarizeChats(report, days, channel), [report, days, channel]);
   const reload = <button onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14}/> Refresh</button>;
-  if (!summary) return <main className="chat-analytics">
-    {result?.error ? <section role="alert">Couldn’t load chat analytics. {reload}</section> : <p>Loading chat analytics…</p>}
-  </main>;
+  if (!summary) return <div className="analytics-panel chat-analytics">
+    {result?.error ? <div role="alert">Couldn’t load chat analytics. {reload}</div> : <p>Loading chat analytics…</p>}
+  </div>;
   const { total, byChannel, daily, topics } = summary;
-  const stats = [
-    ["Measured chats", total.chats, total.help + " currently need seller help"],
-    ["Bot replies", total.turns, "95th percentile time · " + latency(total)],
-    ["AI calls", total.calls, total.failed + " failed · " + total.tokens.toLocaleString() + " tokens"],
-    ["Estimated AI spend", price(total), price(total, total.chats) + " per chat"],
-    ["Orders", total.orders, price(total, total.orders) + " per order"],
-    ["Completed checkouts", total.completed + " / " + total.checkouts, "Chats with orders / checkout activity"],
-  ];
   return (
-    <main className="chat-analytics">
+    <section className="chat-analytics" aria-label="AI chatbot analytics">
       <div className="ca-controls">
         <select aria-label="Date range" value={days} onChange={e => setDays(Number(e.target.value))}>
           <option value={0}>All recorded</option><option value={1}>Today</option>
@@ -95,14 +88,30 @@ export default function ChatAnalyticsPage() {
       </div>
       <small>Sri Lanka time · {report.sessions.length} visible conversations{report.truncated &&
         " from the latest " + report.limit + " sessions only"}. Older undated totals appear only under All recorded.</small>
-      <div className="ca-stats">
-        {stats.map(([title, value, note]) => <section key={title}>
-          <small>{title}</small><strong>{value.toLocaleString()}</strong><small>{note}</small>
-        </section>)}
+      <div className="analytics-summary">
+        <StatCard label="Measured chats" value={total.chats.toLocaleString()} icon={MessagesSquare} tone="blue"
+          note={total.help + " currently need seller help"} />
+        <StatCard label="Bot replies" value={total.turns.toLocaleString()} icon={Bot} tone="purple"
+          note={"95th percentile time · " + latency(total)} />
+        <StatCard label="AI calls" value={total.calls.toLocaleString()} icon={Clock3} tone="orange"
+          note={total.failed + " failed · " + total.tokens.toLocaleString() + " tokens"} />
+        <StatCard label="Estimated AI spend" value={price(total)} icon={CircleDollarSign} tone="green"
+          note={price(total, total.chats) + " per chat"} />
       </div>
-      <DailyChart daily={daily} days={days} />
-      <section>
-        <h2>Channel performance</h2>
+      <div className="analytics-grid analytics-grid--bottom">
+        <DailyChart daily={daily} days={days} />
+        <article className="analytics-panel">
+          <header><div><span>Checkout</span><h3>Order performance</h3></div><ShoppingBag /></header>
+          <dl>
+            <div><dt>Chats with checkout activity</dt><dd>{total.checkouts}</dd></div>
+            <div><dt>Chats with completed orders</dt><dd>{total.completed}</dd></div>
+            <div><dt>Orders placed</dt><dd>{total.orders}</dd></div>
+            <div><dt>AI cost per order</dt><dd>{price(total, total.orders)}</dd></div>
+          </dl>
+        </article>
+      </div>
+      <article className="analytics-panel">
+        <header><div><span>Conversations</span><h3>Channel performance</h3></div><Store /></header>
         <div className="ca-scroll">
           <table><thead><tr>{["Channel", "Chats", "Replies", "AI calls", "Failed", "P95 time", "Orders", "Spend"].map(
             label => <th key={label}>{label}</th>)}</tr></thead>
@@ -113,15 +122,15 @@ export default function ChatAnalyticsPage() {
         </div>
         <p>Text model estimates in USD. Missing rates, incomplete usage or failed calls make costs unavailable.
           Reply time samples cover up to 30 recent replies per chat, per day for date filters.</p>
-      </section>
-      <section>
-        <h2>Unanswered product questions</h2>
-        <p>{topics.length ? "Select a topic to open its most recent matching conversation. Counts include up to 20 recent gaps per chat." :
+      </article>
+      <article className="analytics-panel">
+        <header><div><span>Seller follow-up</span><h3>Unanswered product questions</h3></div><CircleHelp /></header>
+        <p>{topics.length ? "Select a topic to open a matching conversation. Counts include up to 20 recent gaps per chat." :
           "No unanswered topics recorded for this selection."}</p>
         {topics.map(({ topic, session, count }) => <Link key={topic} to={"/messages?session=" + encodeURIComponent(session)}>
           {topic}<b>{count}</b><ArrowUpRight size={16}/>
         </Link>)}
-      </section>
-    </main>
+      </article>
+    </section>
   );
 }

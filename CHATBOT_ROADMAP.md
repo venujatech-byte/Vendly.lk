@@ -28,7 +28,7 @@ The inbox groups unanswered topics from loaded chats. Selecting a topic filters 
 
 ### Seller reporting
 
-Open **Chatbot Analytics** at `/chat-analytics` with the same `customers:read` permission as Messages. The page reads reporting fields from the shop’s latest 300 sessions, skips hidden chats and flags a truncated result. Refresh to reload. Date and channel filters run locally. Select an unanswered topic to open a matching conversation in Messages.
+Open **Analytics → AI Chatbot** beside Forecast at `/analytics?view=chatbot` with the same `customers:read` permission as Messages. The page reads reporting fields from the shop’s latest 300 sessions, skips hidden chats and flags a truncated result. Refresh to reload. Date and channel filters run locally. Select an unanswered topic to open a matching conversation in Messages.
 
 **All recorded** includes older conversation totals. Daily figures start when dated recording is deployed. The server assigns each reply and its usage to its completion day in Sri Lanka time. Each session keeps the latest 30 active days and 20 recent unanswered topics. No earlier usage is assigned to a guessed date. A chat that starts checkout one day and completes it the next counts once across the combined period. The seller help count shows current status for the measured chats.
 
