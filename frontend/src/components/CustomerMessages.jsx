@@ -33,6 +33,33 @@ import "./CustomerMessages.css";
 // know what was actually delivered on their behalf.
 const LANGUAGE_NAMES = { en: "English", si: "Sinhala", ta: "Tamil" };
 
+function ShoppingMetrics({ sessions }) {
+  const rows = sessions.map((session) => session.shoppingMetrics).filter(Boolean);
+  if (!rows.length) return null;
+  const total = (key) => rows.reduce((sum, row) => sum + (row[key] || 0), 0);
+  const times = rows.flatMap((row) => row.latencyMs || []).sort((a, b) => a - b);
+  const orders = total("orders");
+  const started = rows.filter((row) => row.checkout).length;
+  const cost = total("microUSD") / 1e6;
+  const priced = !total("unpriced") && !total("failed");
+  return (
+    <details className="customer-messages__metrics">
+      <summary>Chat performance · {rows.length} loaded chats</summary>
+      <dl>
+        <dt>Bot replies</dt><dd>{total("turns")}</dd>
+        <dt>AI calls / failed</dt><dd>{total("calls")} / {total("failed")}</dd>
+        <dt>Reported tokens</dt><dd>{total("tokens").toLocaleString()}</dd>
+        <dt>95th percentile reply time</dt><dd>{times[Math.ceil(times.length * 0.95) - 1]} ms</dd>
+        <dt>Checkouts completed</dt><dd>{rows.filter((row) => row.orders).length} / {started}</dd>
+        <dt>Chats needing seller help</dt><dd>{sessions.filter((s) => s.needsSellerAttention).length}</dd>
+        <dt>AI cost per chat</dt><dd>{priced ? `$${(cost / rows.length).toFixed(4)}` : "Unavailable"}</dd>
+        <dt>AI cost per order</dt><dd>{priced && orders ? `$${(cost / orders).toFixed(4)}` : "Unavailable"}</dd>
+      </dl>
+      <small>Estimated USD for text models only. Timing uses up to 30 recent replies per chat.</small>
+    </details>
+  );
+}
+
 function initials(name) {
   return String(name || "Guest")
     .split(/\s+/)
@@ -360,8 +387,10 @@ export default function CustomerMessages({
 
   const listingGaps = useMemo(() => {
     const counts = new Map();
-    for (const { listingGap } of sessions) {
-      if (listingGap) counts.set(listingGap, (counts.get(listingGap) ?? 0) + 1);
+    for (const { listingGap, listingGaps } of sessions) {
+      for (const gap of listingGaps?.length ? listingGaps : [listingGap]) {
+        if (gap) counts.set(gap, (counts.get(gap) ?? 0) + 1);
+      }
     }
     return [...counts].sort((a, b) => b[1] - a[1]);
   }, [sessions]);
@@ -371,7 +400,7 @@ export default function CustomerMessages({
     if (!value) return sessions;
     return sessions.filter((session) =>
       [session.customer?.name, session.customer?.phoneNumber,
-        session.customer?.whatsappNumber && `+${session.customer.whatsappNumber}`, session.lastMessage, session.listingGap]
+        session.customer?.whatsappNumber && `+${session.customer.whatsappNumber}`, session.lastMessage, session.listingGap, ...(session.listingGaps || [])]
         .some((field) => String(field || "").toLowerCase().includes(value)),
     );
   }, [search, sessions]);
@@ -501,9 +530,11 @@ export default function CustomerMessages({
         </div>
 
         <div className="customer-messages__conversation-list">
+          <ShoppingMetrics sessions={sessions} />
           {listingGaps.length > 0 && (
             <details>
-              <summary>Missing features in loaded chats</summary>
+              <summary>Unanswered product questions</summary>
+              <small>Up to 20 recent gaps per loaded chat. Select a topic to review conversations, then update the product description with verified details.</small>
               {listingGaps.map(([gap, count]) => (
                 <button key={gap} type="button" className="customer-messages__conversation" onClick={() => setSearch(gap)}>
                   {gap} ({count})

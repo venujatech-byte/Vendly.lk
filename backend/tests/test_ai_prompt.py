@@ -449,3 +449,13 @@ def test_classification_hints_help_interpretation_but_cannot_be_cited(monkeypatc
         g.shopping_search = (question, "RGB backlight colour control")
         assert ai_service.generate_product_answer(question, product, "si") is None
         assert "RGB backlight colour control" not in product_prompt("Price?", product)
+
+
+def test_missing_usage_and_invalid_pricing_cannot_report_a_free_call():
+    from app.services.ai_service import record_usage
+
+    stats = {"tokens": 0, "unpriced": 0, "microUSD": 0}
+    record_usage(stats, {}, "example", "model", {})
+    record_usage(stats, {"usage": {"prompt_tokens": 3, "completion_tokens": 1}},
+                 "example", "model", {"SHOPPING_RATES": '{"example/model":[-1,2]}'})
+    assert stats == {"tokens": 4, "unpriced": 2, "microUSD": 0}

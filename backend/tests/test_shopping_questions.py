@@ -829,6 +829,8 @@ def test_checkout_product_interruptions_do_not_become_contact_details(chat, shop
         reply = chat.say(q)
         assert fact in reply["message"] and chat.state == "collecting-address"
         assert chat.session["customerDraft"] == {"name": "Test customer"} and chat.cart == cart
+    chat.say("hari order eka continue karamu")
+    assert chat.state == "collecting-address" and chat.session["customerDraft"] == {"name": "Test customer"}
     chat.say("12 Lake Road")
     assert chat.state == "collecting-district"
 
@@ -846,3 +848,26 @@ def test_remove_budget_before_recommending(chat, shop):
     reply = chat.say("ganan ganak na hodama eka denna")
     assert [p["id"] for p in reply["products"]] == ["Echo Pro"]
     assert not chat.cart
+
+
+def test_usage_and_knowledge_gaps_are_bounded_and_exclude_private_text(chat, shop, monkeypatch):
+    from flask import Flask
+    from test_chat_conversation import REAL_STOREFRONT_INTENT
+    import httpx
+
+    app = Flask(__name__)
+    app.config.update(AI_PROVIDER="groq", AI_API_KEY="fake", AI_MODEL="pilot", AI_TIMEOUT_SECONDS=3,
+                      SHOPPING_RATES='{"groq/pilot":[1,2]}')
+    monkeypatch.setattr(service, "storefront_intent", REAL_STOREFRONT_INTENT)
+    def model(*args, **kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", "https://example.test"), json={
+            "choices": [{"message": {"content": '{"intent":"product_question","language":"en"}'}}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 5}})
+    monkeypatch.setattr(ai_service.httpx, "post", model)
+    chat.session.update(listingGaps=["old"] * 20, shoppingMetrics={"latencyMs": [10] * 30})
+    with app.test_request_context():
+        chat.say("Does Echo Lite have GPS? private-test")
+    metrics = chat.session["shoppingMetrics"]
+    assert metrics["tokens"] == 35 and metrics["microUSD"] == 40 and len(metrics["latencyMs"]) == 30
+    assert chat.session["listingGaps"][-1] == "Echo Lite · gps" and len(chat.session["listingGaps"]) == 20
+    assert "private-test" not in str(metrics) + str(chat.session["listingGaps"])

@@ -2967,11 +2967,7 @@ def get_public_chat_messages(database, session_id, provided_token, limit=10, bef
     }
 
 
-# How much of the conversation the model is shown. Sent as real chat turns, so
-# this is the same thing ChatGPT does - twelve covers a browse, a couple of
-# questions and a follow-up without the oldest topic outweighing the current
-# one. Roughly 700 tokens at the cap, which the small classification model
-# absorbs cheaply.
+# Stored history. The provider copy is filtered and capped separately.
 CONVERSATION_MEMORY_TURNS = 12
 
 # Long enough for a real question or a short answer. A full product answer is
@@ -3332,6 +3328,21 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "state": session.get("state", "browsing"),
             "aiPaused": True,
         }
+    started = monotonic()
+    usage = {"calls": 0, "failed": 0, "tokens": 0, "microUSD": 0, "unpriced": 0}
+    if has_request_context():
+        g.shopping_usage = usage
+
+    def turn_metrics(action):
+        previous = session.get("shoppingMetrics") or {}
+        return {
+            **{key: previous.get(key, 0) + value for key, value in usage.items()},
+            "turns": previous.get("turns", 0) + 1,
+            "orders": previous.get("orders", 0) + int(action == "order-confirmed"),
+            "checkout": previous.get("checkout", False) or action in {"collect-name", "order-confirmed"},
+            "latencyMs": [*previous.get("latencyMs", [])[-29:], round((monotonic() - started) * 1000)],
+        }
+
     catalog = session_catalog(database, session)
     products = catalog["products"]
     product_code = payload.get("productCode") if session.get("sharedConversation") else None
@@ -3400,7 +3411,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         r"(?:kalin (?:pennapu|penwapu)|the) (black|white|blue|red|pink|green) (?:eka|one (?:from )?(?:earlier|before))[?.! ]*",
         lowered_message,
     )
-    if len(shown_ids) == 1 and previous_ids and (refers_to_shown_products(message) or earlier_colour or "mekai ara ekai" in lowered_message):
+    single_reference = bool((len(shown_ids) == 1 or session.get("detailProductId"))
+                            and re.match(r"(?:இதில்|මේකෙන්|meken)(?:\s|$)", lowered_message))
+    if len(shown_ids) == 1 and previous_ids and not single_reference and (
+        refers_to_shown_products(message) or earlier_colour or "mekai ara ekai" in lowered_message
+    ):
         shown_ids = previous_ids
     shown_products = products_by_ids(products, shown_ids)
     followup = current_state == "browsing" and not (overview_id or whatsapp_button) and bool(shown_products or session.get("selectedProductId"))
@@ -3498,6 +3513,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     selection_ids = None
     next_alternative_search = None
+    listing_gap = None
 
     def respond(
         response_message,
@@ -3607,6 +3623,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "language": language,
         }
 
+        changes["shoppingMetrics"] = turn_metrics(action)
+        if listing_gap:
+            changes["listingGap"] = listing_gap
+            changes["listingGaps"] = [*session.get("listingGaps", [])[-19:], listing_gap]
         if next_alternative_search or session.get("alternativeSearch"):
             changes["alternativeSearch"] = next_alternative_search
         if selected_product_id != "unchanged":
@@ -3821,14 +3841,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         ):
             return product_overview(focused_item)
     named_scope = corrected_category or find_category_request(catalogue_query, products, require_cue=False)
-    points_to_list = refers_to_shown_products(message)
+    points_to_list = not single_reference and refers_to_shown_products(message)
     ordinal = SHOWN_ORDINAL.match(lowered_message)
     named_items = []
     if shown_ids and (points_to_list or ordinal) and not whatsapp_button:
         model_query = catalogue_query
         for pattern in (*noise_features.values(), WATER_RESISTANCE):
             model_query = pattern.sub(" ", model_query)
-        named_items = products_the_customer_named(model_query, products)
+        named_items = exact_product_mentions(model_query, products) if ordinal else products_the_customer_named(model_query, products)
     new_target = corrected_category or (
         named_scope and not any(item.get("categoryName") == named_scope for item in shown_products)
     ) or any(item["id"] not in shown_ids for item in named_items)
@@ -3844,7 +3864,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if (focused_item and current_state == "browsing" and not whatsapp_button
             and not (named_scope or ordinal or points_to_list or shopping_budget)
             and not exact_product_mentions(message, products)
-            and (re.search(r"\b(?:it|this|meka|meke|eken|idhu|ithu)\b|මේක|இது", lowered_message)
+            and (single_reference or re.search(r"\b(?:it|this|meka|meke|eken|idhu|ithu)\b|මේක|இது", lowered_message)
                  or re.fullmatch(r"(?:fast[- ]charg(?:ing|e)|water[- ]resistan(?:t|ce)|waterproof|anc|enc|battery life|playback|warranty|price|stock)[?!. ]*", lowered_message))):
         referenced_product = focused_item
         use_shown_scope = False
@@ -4072,6 +4092,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     # A checkout interruption can contain contact details. Resolve locally and keep the draft.
     if cart_summary and current_state in WHATSAPP_CART_EDIT_STATES | {"awaiting-confirmation"} and not whatsapp_button:
+        if re.fullmatch(
+            r"(?:(?:ok|hari)[, ]+)?(?:(?:order eka|checkout eka) )?(?:continue|resume)"
+            r"(?: karamu| karanna| checkout| my order| with my order)?[!. ]*|ඇණවුම දිගටම කරමු|ஆர்டரைத் தொடரவும்",
+            lowered_message,
+        ):
+            text = conversation_text(current_state, shopping_reply_language(language, message))
+            return respond(text, "conversation", is_translated=True)
         topic = match_store_policy_question(lowered_message)
         if not topic and is_delivery_time_question(message):
             topic = "deliveryTime"
@@ -4081,9 +4108,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             spec_patterns.append(BATTERY_RUNTIME)
         if re.search(r"\b(?:battery capacity|capacity|mah)\b", lowered_message):
             spec_patterns.append(re.compile(r"\d[\d,]*\s*mAh\b", re.I))
-        if re.search(r"\b(?:charging|bluetooth|codec|gps|display)\b", lowered_message):
-            spec_patterns.extend(re.compile(rf"\b{word}\b", re.I)
-                                 for word in re.findall(r"\b(?:charging|bluetooth|codec|gps|display)\b", lowered_message))
+        spec_patterns.extend(re.compile(rf"\b{word}\b", re.I)
+                             for word in re.findall(r"\b(?:charging|bluetooth|codec|gps|display)\b", lowered_message))
         spec_question = spec_patterns and re.search(
             r"[?？]|\b(?:does|what|how|is it|thiyenawada|kochchara|kiyada|puluwanda|irukka)\b|තියෙන|කීය|இருக்கா", lowered_message)
         if topic or warranty or spec_question:
@@ -4983,7 +5009,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     # "Receiver eka koheda?" can ask where a part sits inside a named model.
     if (is_location_question(message) or intent_is("location_question")) and not (
-        exact_product_mentions(message, products)
+        (referenced_product or exact_product_mentions(message, products))
         and not re.search(r"\b(?:shop|store|showroom|pickup|pick up|address)\b|කඩේ|සාප්පුව|கடை", lowered_message)
     ):
         return respond(
@@ -5703,6 +5729,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     "status": "completed",
                     "cart": [],
                     "language": language,
+                    "shoppingMetrics": turn_metrics("order-confirmed"),
                     "selectedProductId": firestore.DELETE_FIELD,
                     "updatedAt": firestore.SERVER_TIMESTAMP,
                 },
@@ -5892,6 +5919,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             )
 
     def unavailable_feature(terms, category):
+        nonlocal listing_gap
         reply_language = shopping_reply_language(language, message)
         key = "feature-unavailable"
         if set(terms) == {"sim"} and normalized_phrase(str(category)).startswith("smartwatch"):
@@ -5905,8 +5933,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                      "businessId": session["businessId"], "proactive": True,
                      "ceilingMinor": budget_ceiling(shopping_budget) if shopping_budget else None,
                      "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20)}
-            session_snapshot.reference.update({"availabilityOffer": offer,
-                                               "listingGap": f"{category} · {', '.join(filters)}"})
+            session_snapshot.reference.update({"availabilityOffer": offer})
+            listing_gap = f"{category} · {', '.join(filters)}"
             text += "\n" + conversation_text("stock-invite", reply_language)
         notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
         return respond(text, "conversation", is_translated=True)
@@ -6875,6 +6903,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 if months and months > 0:
                     response_message = conversation_text("warranty", reply_language, months=months)
                     answer_is_uncertain = False
+        if answer_is_uncertain:
+            # Group by catalogue data only. Never store the shopper's raw question as a dashboard label.
+            topics = [key for key, pattern in FEATURE_PATTERNS.items() if pattern.search(message)]
+            topics.extend(sorted(keywords & {"warranty", "playback", "battery", "charging", "bluetooth",
+                                            "codec", "gps", "display", "compatibility", "material", "size"}))
+            listing_gap = f"{selected_product['name']} · {', '.join(topics[:3]) or 'Other product details'}"
         if is_meta_chat and answer_is_uncertain:
             response_message += f"\n\n{conversation_text('ask-seller', reply_language)}"
         elif answer_is_uncertain:
@@ -7171,7 +7205,7 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
         session_snapshot.reference.update({"photoSearchUntil": None})
         label = read_product_label(shopping_photo(data_url))
         scope = session_catalog(database, session)["products"]
-        matches = (exact_product_mentions(label, scope) or products_named_in(label, scope)) if label else []
+        matches = (exact_product_mentions(label, scope) or find_matching_products(label, scope)) if label and not label.isdecimal() else []
         cards = matches[:5]
         prompt = "Are any of these the model you meant?" if cards else "Please type the brand and model to narrow it down."
         language = session.get("language", "en")
@@ -7179,8 +7213,14 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
         if cards:
             text += "\n" + "\n".join(f"{i}. {item['name']} – {money_text(item['sellingPriceMinor'])}"
                                       for i, item in enumerate(cards, 1))
+        updates = {}
+        if cards:
+            ids = [item["id"] for item in cards]
+            updates = {"lastShownProductIds": ids, "seenProductIds": ids, "previousShownProductIds": [],
+                       "selectionIds": ids, "lastCategoryShown": shared_category_name(cards),
+                       "selectedProductId": None, "detailProductId": None, "whatsappPreferences": {}}
         save_chat_message(session_snapshot.reference, "assistant", text, {"products": cards},
-                          session_updates={"lastShownProductIds": [item["id"] for item in cards]})
+                          session_updates=updates)
         return {"message": text, "products": cards, "state": "browsing", "action": "show-category",
                 "language": language, "photoSearch": True}
 

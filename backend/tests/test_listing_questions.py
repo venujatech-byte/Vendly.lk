@@ -97,3 +97,44 @@ def test_incomplete_evidence_does_not_turn_into_a_denial(chat, monkeypatch, ques
     assert answer not in reply["message"]
     assert "White backlight has three brightness levels." in reply["message"]
     assert "balala kiyannam" in reply["message"] or "I’ll check" in reply["message"]
+
+
+def contextual_questions():
+    """Related follow-ups use the same facts but change how the product is identified."""
+    for i, (name, language, question, fact) in enumerate(EXAMPLES):
+        other = next(item["id"] for item in LISTINGS if item["id"] != name)
+        for context, prefix in (
+            ("second", ("Second one", "deweni eka", "දෙවෙනි එක", "இரண்டாவது பொருள்")),
+            ("focused", ("For this one", "meke", "මේකේ", "இதில்")),
+            ("third", ("Third one", "thunweni eka", "තුන්වෙනි එක", "மூன்றாவது பொருள்")),
+        ):
+            suffix = question[len(name):].lstrip(" -")
+            if suffix.startswith("eke "):
+                suffix = suffix[4:]
+            intro = prefix[i % 4]
+            if context == "focused":
+                suffix = suffix.removeprefix("இல் ").removeprefix("එකේ ")
+            yield name, language, f"{intro} {suffix}", fact, context, other
+
+
+FOLLOWUPS = list(contextual_questions())
+
+
+def test_followup_scenarios_are_distinct():
+    assert len({(name, q) for name, _, q, *_ in FOLLOWUPS}) == 1560
+
+
+@pytest.mark.parametrize("channel", ["website", "whatsapp", "messenger"])
+@pytest.mark.parametrize("case", range(len(FOLLOWUPS)) if os.getenv("VENDLY_CHAT_FOLLOWUPS") else [0, 4, 8, 11])
+def test_contextual_question(chat, monkeypatch, channel, case):
+    name, language, question, fact, context, other = FOLLOWUPS[case]
+    chat.session.update(channel=channel, language=language, selectedProductId=other)
+    if context == "focused":
+        chat.session.update(detailProductId=name, selectedProductId=name, lastShownProductIds=[name])
+    else:
+        chat.session["lastShownProductIds"] = [other, name] if context == "second" else [other, "removed", name]
+    monkeypatch.setattr(service, "session_catalog", lambda *_: {"business": {"name": "Test Shop"}, "products": LISTINGS})
+    reply = chat.say(question)
+    assert reply["action"] == "product-answer" and reply["product"]["id"] == name, (question, reply["message"])
+    assert fact in reply["message"] and reply["language"] == language, (question, reply["message"])
+    assert not chat.cart and chat.state == "browsing"

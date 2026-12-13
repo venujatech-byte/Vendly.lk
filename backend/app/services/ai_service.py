@@ -1,4 +1,5 @@
 import json
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -461,6 +462,24 @@ def history_messages(history):
     ]
 
 
+def record_usage(stats, data, provider, model, settings):
+    # Missing usage or prices must never look like a free call.
+    usage = data.get("usage") or {}
+    try:
+        incoming, outgoing = usage["prompt_tokens"], usage["completion_tokens"]
+        if any(type(count) is not int or not 0 <= count <= 100_000_000 for count in (incoming, outgoing)):
+            raise ValueError
+        stats["tokens"] += incoming + outgoing
+        rates = json.loads(settings.get("SHOPPING_RATES", "{}"))[f"{provider}/{model}"]
+        if not isinstance(rates, list) or len(rates) != 2 or not all(
+            type(rate) in (int, float) and math.isfinite(rate) and 0 <= rate <= 1_000_000 for rate in rates
+        ):
+            raise ValueError
+        stats["microUSD"] += incoming * rates[0] + outgoing * rates[1]
+    except (KeyError, ValueError, TypeError, OverflowError):
+        stats["unpriced"] += 1
+
+
 def generate_openai_compatible_answer(
     prompt,
     provider,
@@ -502,6 +521,10 @@ def generate_openai_compatible_answer(
             base_url = base_url[: -len(suffix)]
             break
 
+    stats = getattr(g, "shopping_usage", None) if has_request_context() else None
+    if stats is not None:
+        stats["calls"] += 1
+        stats["failed"] += 1
     response = httpx.post(
         f"{base_url}/chat/completions",
         headers={
@@ -538,7 +561,11 @@ def generate_openai_compatible_answer(
     )
     response.raise_for_status()
     data = response.json()
-    return data["choices"][0]["message"]["content"].strip()
+    answer = data["choices"][0]["message"]["content"].strip()
+    if stats is not None:
+        stats["failed"] -= 1
+        record_usage(stats, data, provider, model, settings)
+    return answer
 
 
 def read_product_label(image):

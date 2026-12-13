@@ -1139,3 +1139,19 @@ def test_voice_notes_preview_before_any_action(pilot, monkeypatch, channel):
     transcribe.assert_called_once()
     assert "Send message" in str(sent.call_args.kwargs["json"])
     router.assert_not_called()
+
+
+def test_discard_voice_preview_never_reaches_checkout(pilot, monkeypatch):
+    app, store, sent = pilot
+    app.config["SHOPPING_VOICE_ENABLED"] = True
+    router = Mock()
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", router)
+    monkeypatch.setattr(whatsapp_service, "_download_image", lambda *a, **kw: ("audio/ogg", b"OggS"))
+    monkeypatch.setattr(whatsapp_service, "transcribe_business_assistant_audio", lambda *a, **kw: {"text": "order 2"})
+    client = app.test_client()
+    assert webhook(client, audio={"id": "123"}).status_code == 200
+    buttons = sent.call_args.kwargs["json"]["interactive"]["action"]["buttons"]
+    discard = next(b["reply"] for b in buttons if b["reply"]["title"] == "Discard")
+    assert webhook(client, message_id="discard", interactive={"type": "button_reply", "button_reply": discard}).status_code == 200
+    assert "discarded" in str(sent.call_args.kwargs["json"])
+    router.assert_not_called()

@@ -208,8 +208,10 @@ def _reply(database, settings, sender_ref, business_id, message):
         if not action:
             return {"fallback": "That choice has expired. Use your latest options or type what you would like.",
                     "preserveMenu": True}
+        if action.get("discardVoice"):
+            return "Voice preview discarded. You can type your question or record it again."
         if action.get("voicePreview"):
-            if session.get("state") != "browsing":
+            if not current_app.config.get("SHOPPING_VOICE_ENABLED") or session.get("state") != "browsing":
                 return "Please type your question after checkout."
             raw_body = action["text"]
             action = {}
@@ -233,6 +235,7 @@ def _reply(database, settings, sender_ref, business_id, message):
             return "Please send a shorter product question."
         return _buttons(f"I heard “{transcript}”. Send this message?", [
             ("Send message", {"text": transcript, "voicePreview": True}),
+            ("Discard", {"discardVoice": True}),
         ], fallback="Please type your product question.")
     elif kind == "image":
         if session.get("state") == "completed" and session.get("orderId"):
@@ -563,8 +566,9 @@ def handle_meta_message_event(database, settings, message, business_id):
             batch.update(event_ref, {"state": "ready", "reply": reply})
             if not isinstance(reply, dict) or not reply.get("preserveMenu"):
                 menu = reply.get("menu", {}) if isinstance(reply, dict) else {}
+                minutes = 2 if any(choice.get("voicePreview") for choice in menu.values()) else 20
                 batch.update(sender_ref, {"menu": menu,
-                                          "menuExpiresAt": datetime.now(timezone.utc) + timedelta(minutes=20) if menu else None})
+                                          "menuExpiresAt": datetime.now(timezone.utc) + timedelta(minutes=minutes) if menu else None})
             batch.commit()
         if reply is not None:
             # A seller may pause the conversation while a reply is being prepared or retried.
