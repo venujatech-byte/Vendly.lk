@@ -262,7 +262,7 @@ function OverviewPage() {
       </section>
 
       <section className="overview-layout overview-layout--lower" aria-label="Recent orders and inventory insights">
-        <ScrollReveal as="article" position={9} className="overview-panel overview-panel--orders">
+        <ScrollReveal as="article" effect="quickFade" lead={150} position={9} className="overview-panel overview-panel--orders">
           <header className="overview-panel__header">
             <div>
               <h3>Recent orders</h3>
@@ -285,7 +285,7 @@ function OverviewPage() {
           </div>
         </ScrollReveal>
 
-        <ScrollReveal as="article" position={9.5} className="overview-panel overview-panel--products">
+        <ScrollReveal as="article" effect="quickFade" lead={150} position={9.5} className="overview-panel overview-panel--products">
           <header className="overview-panel__header">
             <div>
               <h3>Top products</h3>
@@ -308,6 +308,9 @@ function OverviewPage() {
                           src={product.imageUrl}
                           alt={product.name}
                           loading="lazy"
+                          decoding="async"
+                          width={44}
+                          height={44}
                           onError={(e) => {
                             e.currentTarget.style.display = "none";
                             const fallback = e.currentTarget.parentElement?.querySelector(".overview-top-product-fallback");

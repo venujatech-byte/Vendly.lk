@@ -31,6 +31,7 @@ export function useMotionEnabled() {
 
 const effects = {
   fade: { opacity: 0 },
+  quickFade: { opacity: 0 },
   drop: { opacity: 0, y: -15 },
   pop: { opacity: 0, scale: 0.975, y: 6 },
   menu: { opacity: 0, y: -5, scale: 0.99 },
@@ -38,19 +39,23 @@ const effects = {
   sidebar: { opacity: 0, x: -10 },
 };
 const ease = [0.22, 0.72, 0.22, 1];
-const duration = { fade: 0.44, drop: 0.64, sidebar: 0.58, menu: 0.27, message: 0.32, pop: 0.4 };
+const duration = { quickFade: 0.26, fade: 0.44, drop: 0.64, sidebar: 0.58, menu: 0.27, message: 0.32, pop: 0.4 };
 
 // Keep content mounted so layout, focus and scroll positions stay stable.
 // Sections reached later skip the page's initial stagger. Their charts wait too.
-export function ScrollReveal({ children, ...props }) {
+export function ScrollReveal({ children, lead = 0, ...props }) {
   const enabled = useMotionEnabled();
   const [started] = useState(() => performance.now());
   const [state, setState] = useState("waiting");
   const phase = enabled && globalThis.IntersectionObserver ? state : "visible";
   return (
     <SectionState.Provider value={phase}>
-      <Reveal {...props} viewport={{ once: true, amount: "some" }}
-        onViewportEnter={() => setState(performance.now() - started > 300 ? "scrolled" : "visible")}
+      <Reveal {...props} viewport={{ once: true, amount: "some", margin: `0px 0px ${lead}px 0px` }}
+        onViewportEnter={entry => {
+          // Panels just below the fold should never wait for the page stagger.
+          const belowFold = lead > 0 && entry.boundingClientRect.top >= window.innerHeight;
+          setState(belowFold || performance.now() - started > 300 ? "scrolled" : "visible");
+        }}
         onFocusCapture={() => setState("scrolled")}>
         {children}
       </Reveal>

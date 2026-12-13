@@ -1,3 +1,14 @@
+/* Keep the sticky header independent of the panels scrolling beneath it. */
+.app--overview {
+  background-attachment: scroll;
+}
+
+.app--overview .header {
+  background-color: var(--color-background);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 .overview-page {
   display: grid;
   gap: 30px;

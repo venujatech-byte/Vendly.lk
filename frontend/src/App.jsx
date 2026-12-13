@@ -265,7 +265,7 @@ function AppRoutes({ animationsEnabled, onToggleAnimations }) {
       path="/*"
       element={
         <ProtectedRoute>
-          <div className="app">
+          <div className={location.pathname === "/" ? "app app--overview" : "app"}>
             <Sidebar
               isCollapsed={isSidebarCollapsed}
               onOpenProfile={() => setIsProfileModalOpen(true)}
