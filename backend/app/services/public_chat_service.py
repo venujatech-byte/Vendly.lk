@@ -6051,6 +6051,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                                    *(ai_intent.get("requiredFeatures") or [])]))
         ceiling = budget_ceiling(shopping_budget) if shopping_budget else (
             preferences["ceilingMinor"] if category == preferences["budgetCategory"] else None)
+        budget = budget_amount(shopping_budget) if shopping_budget else (
+            preferences["budget"] if category == preferences["budgetCategory"] else None)
+        preferences.update(features=terms, budgetCategory=category, ceilingMinor=ceiling,
+                           budget=budget, needsBudget=False)
         eligible = [p for p in products_with_features(candidates, terms)
                     if 0 < p.get("sellingPriceMinor", 0) and (ceiling is None or p["sellingPriceMinor"] <= ceiling)
                     and (p.get("availableStock", 0) > 0 or any(v.get("availableStock", 0) > 0 for v in p.get("variants", [])))]
@@ -6060,6 +6064,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 return respond(conversation_text("filtered-missing", reply_language), "conversation", is_translated=True)
             return unavailable_feature(terms, category)
         cheapest = min(eligible, key=lambda p: p["sellingPriceMinor"])
+        preferences["budgetCategory"] = cheapest.get("categoryName") or category
         text = conversation_text("cheapest-feature", reply_language, feature=", ".join(noise_features),
                                  product=cheapest["name"], amount=money_text(cheapest["sellingPriceMinor"]))
         return respond(text, "show-category", response_products=[cheapest],
@@ -6766,8 +6771,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 (item for item in alternatives if prices and 0 < item.get("sellingPriceMinor", 0) < min(prices)),
                 key=lambda item: item["sellingPriceMinor"],
             )
-            if cheaper and preferences["budgetCategory"] == category and preferences["features"]:
+            if preferences["budgetCategory"] == category and preferences["features"]:
                 cheaper = products_with_features(cheaper, preferences["features"])
+                if not cheaper and cheaper_request:
+                    labels = ", ".join(term.upper() if term.upper() in NOISE_FEATURES else term
+                                       for term in preferences["features"])
+                    text = conversation_text("no-cheaper-match", shopping_reply_language(language, message),
+                                             features=labels)
+                    return respond(text, "conversation", is_translated=True)
             if cheaper:
                 previous = [item for item in cheaper if item["id"] in previous_ids]
                 cheaper = previous or cheaper

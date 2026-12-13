@@ -947,3 +947,23 @@ def test_capacity_comparison_remembers_single_search_result(chat, banks):
     reply = chat.say("mata 30000 ekei 20000 ekei comparison ekak ewanna puluwanda")
     assert [p["id"] for p in reply["products"]] == ["Pocket Plus", "Pocket Max"]
     assert "22.5W" in reply["message"] and not chat.cart
+
+
+def test_cheapest_anc_keeps_feature_on_price_followups(chat, shop):
+    chat.session.update(lastShownProductIds=["Echo Lite"], lastCategoryShown="Earbuds")
+    reply = chat.say("mata ganan aduma anc thiyena ekak ewanna")
+    assert [p["id"] for p in reply["products"]] == ["Echo Pro"]
+    cheaper = chat.say("mita vada ganan adu ekak")
+    assert "ANC" in cheaper["message"] and not cheaper.get("products")
+    assert not chat.say("3000 wenakan balanna").get("products")
+    assert [p["id"] for p in chat.say("5000 wenakan balanna")["products"]] == ["Echo Pro"]
+    assert len(chat.say("show power banks")["products"]) == 3
+    assert not chat.cart
+
+
+def test_more_after_cheapest_anc_respects_price_and_feature(chat, shop):
+    shop[2]["description"] = "ANC for music."
+    reply = chat.say("cheapest earbuds with ANC below Rs 4000")
+    assert [p["id"] for p in reply["products"]] == ["Echo Mini"]
+    assert not chat.say("show more").get("products")
+    assert not chat.cart

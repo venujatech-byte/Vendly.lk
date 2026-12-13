@@ -86,6 +86,11 @@ CONVERSATION_TEXT = {
         "උඩින් පෙන්නපු products වල ඒක තහවුරු කරන්න බැහැ. වෙන options බලමුද?",
         "மேலே காட்டிய பொருட்களில் அதை உறுதிப்படுத்த முடியவில்லை. வேறு தேர்வுகளைப் பார்க்கலாமா?",
     ),
+    "no-cheaper-match": (
+        "I couldn’t find a cheaper model with {features} in stock.",
+        "{features} තියෙන මීට වඩා අඩු මිලට වෙන මොඩල් එකක් දැනට නැහැ.",
+        "{features} உள்ள மாடல்களில் இதைவிடக் குறைந்த விலையில் இப்போது கையிருப்பில் இல்லை.",
+    ),
     "no-other-options": (
         "I couldn't find another matching item in stock. What other features would work for you?",
         "ගැළපෙන වෙනත් භාණ්ඩයක් දැනට නැහැ. වෙන මොන features ද බලන්නේ?",
@@ -280,6 +285,7 @@ ROMANIZED_SHOP_TEXT = {
     "sim-watch-unavailable": "Danata api laga SIM danna puluwan smartwatch ekak na. Awoth man oyata danwannam.",
     "shown-unconfirmed": "Me tika baluwama eka hariyatama kiyanna ba. Wena options balamuda?",
     "other-options": "Me options tikath balanna. Monawada wadipura danaganna one?",
+    "no-cheaper-match": "{features} thiyena meeta wada ganan adu model ekak danata na.",
     "no-other-options": "Danata galapena wena model ekak na. Wena mona features da balanne?",
     "delivery-rates": "{courier} haraha {district} walata palaweni 1 kg ekata {first}. Ita wada wadi wena hama kg ekatama {extra} gane ekathu wenawa.",
     "delivery-time": "Samanyayen working days {days}k wage yanawa.",
