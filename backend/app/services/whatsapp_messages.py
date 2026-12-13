@@ -147,9 +147,9 @@ CONVERSATION_TEXT = {
         "இந்த நிபந்தனைகளுக்குப் பொருத்தமானது கிடைக்கவில்லை. வேறு பார்க்கலாமா?",
     ),
     "compare-bank": (
-        "Which {capacity} power bank should I use for the comparison?",
-        "සසඳන්න ඕනේ {capacity} power bank එක මොකක්ද?",
-        "எந்த {capacity} பவர் பேங்கை ஒப்பிட வேண்டும்?",
+        "Which {capacity} power bank should I use for the comparison? Choose a model or reply with its number (1–{count}).",
+        "සසඳන්න ඕනේ {capacity} power bank එක මොකක්ද? එකක් තෝරන්න හෝ අංකය එවන්න (1–{count}).",
+        "எந்த {capacity} பவர் பேங்கை ஒப்பிட வேண்டும்? மாடலைத் தேர்ந்தெடுக்கவும் அல்லது அதன் எண்ணை அனுப்பவும் (1–{count}).",
     ),
     "missing-bank": (
         "I couldn’t find a {capacity} power bank. Can you send the model name?",
@@ -298,7 +298,7 @@ ROMANIZED_SHOP_TEXT = {
     "confirmed-feature": "Ow, {product} eke {feature} thiyenawa. {fact}",
     "cheapest-feature": "{feature} thiyena ganan aduma eka {product}. Price eka {amount}.",
     "filtered-missing": "Oya widihata galapena ekak hambune na. Wena options balamuda?",
-    "compare-bank": "Compare karanna one mona {capacity} power bank ekada?",
+    "compare-bank": "Compare karanna one mona {capacity} power bank ekada? Model eka thoranna, nathnam number eka ewanna (1–{count}).",
     "missing-bank": "{capacity} power bank ekak hoyaganna bari una. Model eka kiyanna puluwanda?",
     "feature-matches": "Me models wala {feature} thiyenawa.",
     "power-compare": "Wadima output eka {product} eke ({watts}). Speed eka phone ekai cable ekai anuwa wenas wenawa.",

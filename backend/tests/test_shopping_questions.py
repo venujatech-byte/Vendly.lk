@@ -1009,3 +1009,53 @@ def test_comparison_tap_rechecks_choice_and_catalogue(chat, banks, reason):
     else:
         assert reply["action"] == "show-product"
     assert not chat.cart and not chat.session.get("pendingCapacityComparison")
+
+
+@pytest.mark.parametrize("choice", ["2", "2nd", "second one", "deweni eka", "දෙවෙනි එක", "இரண்டாவது"])
+def test_comparison_position_uses_offered_order(chat, banks, shop, choice, monkeypatch):
+    banks[0].update(name="Xiaomi 30000mAh", description="30,000 mAh.")
+    chat.session.update(lastShownProductIds=["Pocket Max"], lastCategoryShown="PowerBanks")
+    prompt = chat.say("compare 30000 and 20000")
+    assert [p["id"] for p in prompt["products"]] == ["Pocket Go", "Pocket Plus"]
+    shop.reverse()
+    monkeypatch.setattr(service, "storefront_intent", lambda *args: pytest.fail("local choice"))
+    reply = chat.say(choice)
+    assert [p["id"] for p in reply["products"]] == ["Pocket Plus", "Pocket Max"]
+    assert not chat.cart and not chat.session.get("pendingCapacityComparison")
+
+
+def test_comparison_retry_after_invalid_position(chat, banks):
+    banks[0].update(name="Xiaomi 30000mAh", description="30,000 mAh.")
+    chat.session.update(lastShownProductIds=["Pocket Max"], lastCategoryShown="PowerBanks")
+    chat.say("compare 30000 and 20000")
+    assert chat.say("3")["action"] == "choose-comparison"
+    reply = chat.say("1")
+    assert [p["id"] for p in reply["products"]] == ["Pocket Go", "Pocket Max"]
+    assert not chat.cart
+
+
+def test_comparison_does_not_reuse_listing_for_other_capacity(chat, banks):
+    banks[1]["description"] += " Also available as a 20,000mAh model."
+    chat.session.update(lastShownProductIds=["Pocket Plus"], lastCategoryShown="PowerBanks")
+    reply = chat.say("compare 30000 and 20000")
+    assert reply["action"] == "choose-comparison"
+    assert {p["id"] for p in reply["products"]} == {"Pocket Go", "Pocket Max"}
+
+
+def test_explicit_purchase_interrupts_pending_comparison(chat, banks):
+    banks[0].update(name="Xiaomi 30000mAh", description="30,000 mAh.")
+    chat.session.update(lastShownProductIds=["Pocket Max"], lastCategoryShown="PowerBanks")
+    chat.say("compare 30000 and 20000")
+    reply = chat.say("I want to order " + banks[1]["name"], intent="start_order")
+    assert reply["action"] == "collect-item-quantity", reply["message"]
+    assert not chat.session.get("pendingCapacityComparison")
+
+
+def test_comparison_removed_option_never_shifts_to_another_model(chat, banks, shop):
+    banks[0].update(name="Xiaomi 30000mAh", description="30,000 mAh.")
+    chat.session.update(lastShownProductIds=["Pocket Max"], lastCategoryShown="PowerBanks")
+    assert "1–2" in chat.say("compare 30000 and 20000")["message"]
+    shop.remove(banks[0])
+    reply = chat.say("1")
+    assert not reply["products"] and not chat.cart
+    assert not chat.session.get("pendingCapacityComparison")
