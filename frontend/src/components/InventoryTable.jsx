@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { Reveal, ScrollReveal } from "./Motion";
 // React tools manage repeated table rows and interactive component state.
 import { Fragment, useState } from "react";
 import {
@@ -323,7 +323,7 @@ function InventoryTable({
   }
 
   return (
-    <Reveal as="section" position={4}
+    <ScrollReveal as="section" position={4}
       className="orders-table-section inventory-table-section"
       aria-label="Inventory products"
     >
@@ -586,7 +586,7 @@ function InventoryTable({
       </div>
 
       <TablePagination pagination={pagination} label="products" />
-    </Reveal>
+    </ScrollReveal>
   );
 }
 

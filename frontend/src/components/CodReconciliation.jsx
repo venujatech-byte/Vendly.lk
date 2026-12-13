@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { Reveal, ScrollReveal } from "./Motion";
 import {
   AlertTriangle,
   Banknote,
@@ -361,7 +361,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
         />
       </div>
 
-      <Reveal as="section" position={4} className="orders-table-section cod-reconciliation__table-card">
+      <ScrollReveal as="section" position={4} className="orders-table-section cod-reconciliation__table-card">
         <div className="orders-table__filters-wrapper">
           <Reveal as="section" position={4.5} className="cod-reconciliation__filters filter-panel" aria-label="COD reconciliation filters">
             <button
@@ -595,7 +595,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
           </table>
           {!isLoading && <TablePagination pagination={pagination} label="COD orders" />}
         </div>
-      </Reveal>
+      </ScrollReveal>
 
       {/* Single Order Settlement Modal */}
       {editing && createPortal(

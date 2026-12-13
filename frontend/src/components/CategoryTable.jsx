@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { Reveal, ScrollReveal } from "./Motion";
 import { Fragment, useState } from "react";
 import {
   ChevronDown,
@@ -168,7 +168,7 @@ function CategoryTable({ categories: categoryRecords = [], products = [], onEdit
   }
 
   return (
-    <Reveal as="section" position={4}
+    <ScrollReveal as="section" position={4}
       className="orders-table-section category-table-section"
       aria-label="Product categories"
     >
@@ -305,7 +305,7 @@ function CategoryTable({ categories: categoryRecords = [], products = [], onEdit
       </div>
 
       <TablePagination pagination={pagination} label="categories" />
-    </Reveal>
+    </ScrollReveal>
   );
 }
 

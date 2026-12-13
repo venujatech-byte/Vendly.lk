@@ -1,4 +1,4 @@
-import { Reveal } from "../components/Motion";
+import { Reveal, ScrollReveal } from "../components/Motion";
 import { escapeCsvCell } from "../utils/csv.js";
 import { Activity, Building2, Download, Gauge, MessageSquare, Package, RefreshCw, Search, ShoppingCart, UserRound, Wifi, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -129,7 +129,7 @@ function PlatformAdminPage() {
             <StatCard position={5} label="Customers" value={summary.customers ?? 0} icon={UserRound} tone="indigo" />
           </section>
 
-          <Reveal as="section" position={6} className="platform-admin-page__table-card">
+          <ScrollReveal as="section" position={6} className="platform-admin-page__table-card">
             <header>
               <div><h2>Registered sellers</h2><p>{isLoading ? "Loading sellers…" : `${visibleSellers.length} of ${(dashboard?.sellers ?? []).length} loaded sellers shown`}</p></div>
               <button className="platform-admin-page__export" type="button" onClick={loadDashboard} disabled={isRefreshing}><RefreshCw size={15} /> {isRefreshing ? "Refreshing" : "Refresh"}</button><button className="platform-admin-page__export" type="button" onClick={exportVisibleSellers} disabled={!visibleSellers.length}><Download size={15} /> Export CSV</button>
@@ -158,7 +158,7 @@ function PlatformAdminPage() {
               </table>
             </div>
             {dashboard?.hasMore ? <button className="platform-admin-page__more" type="button" onClick={loadMore} disabled={isLoadingMore}>{isLoadingMore ? "Loading…" : "Load more sellers"}</button> : null}
-          </Reveal>
+          </ScrollReveal>
         </>
       )}
       {isLoadingSeller ? <p className="platform-admin-page__server-note">Loading seller details…</p> : null}

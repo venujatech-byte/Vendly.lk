@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { Reveal, ScrollReveal } from "./Motion";
 import {
   BadgeDollarSign,
   ChevronDown,
@@ -70,7 +70,7 @@ function CustomerProfitability({ report, isLoading }) {
         <StatCard position={3} label="High return" value={String(summary.highReturnCustomerCount ?? 0)} icon={TriangleAlert} tone="orange" />
       </div>
 
-      <Reveal as="section" position={4} className="orders-table-section customer-profitability__table-card">
+      <ScrollReveal as="section" position={4} className="orders-table-section customer-profitability__table-card">
         <div className="orders-table__filters-wrapper">
           <Reveal as="section" position={4.5} className="filter-panel" aria-label="Customer profitability filters">
             <button
@@ -168,7 +168,7 @@ function CustomerProfitability({ report, isLoading }) {
         </table>
         {!isLoading && <TablePagination pagination={pagination} label="customers" />}
         </div>
-      </Reveal>
+      </ScrollReveal>
     </Reveal>
   );
 }

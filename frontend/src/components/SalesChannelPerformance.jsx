@@ -1,4 +1,4 @@
-import { ChartBar, ProgressBar, Reveal } from "./Motion";
+import { ChartBar, ProgressBar, Reveal, ScrollReveal } from "./Motion";
 import {
   BadgeDollarSign,
   CircleDollarSign,
@@ -43,7 +43,7 @@ function SalesChannelPerformance({ report, isLoading }) {
         <div className="sales-channel-report__empty">Loading sales-channel performance...</div>
       ) : (
         <>
-          <Reveal as="section" position={4} className="sales-channel-report__channels" aria-label="Sales channel comparison">
+          <ScrollReveal as="section" position={4} className="sales-channel-report__channels" aria-label="Sales channel comparison">
             {channels.map((channel) => {
               const Icon = channel.id === "online" ? Globe2 : Store;
               const share = totalRevenue ? Math.round((channel.productRevenueMinor / totalRevenue) * 100) : 0;
@@ -69,9 +69,9 @@ function SalesChannelPerformance({ report, isLoading }) {
                 </article>
               );
             })}
-          </Reveal>
+          </ScrollReveal>
 
-          <Reveal as="section" position={6} className="sales-channel-report__trend" aria-labelledby="sales-channel-trend-title">
+          <ScrollReveal as="section" position={6} className="sales-channel-report__trend" aria-labelledby="sales-channel-trend-title">
             <header>
               <div><span>Last six months</span><h4 id="sales-channel-trend-title">Revenue by channel</h4></div>
               <div className="sales-channel-report__legend"><span className="is-online">Online orders</span><span className="is-shop">Physical shop</span></div>
@@ -91,7 +91,7 @@ function SalesChannelPerformance({ report, isLoading }) {
                 );
               })}
             </div>
-          </Reveal>
+          </ScrollReveal>
         </>
       )}
     </Reveal>

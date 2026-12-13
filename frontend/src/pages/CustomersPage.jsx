@@ -1,4 +1,4 @@
-import { PressButton, Reveal } from "../components/Motion";
+import { PressButton, Reveal, ScrollReveal } from "../components/Motion";
 import { Fragment, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
@@ -413,7 +413,7 @@ function CustomersPage() {
             </p>
           )}
 
-          <Reveal as="section" position={4} className="customer-table-card orders-table-section" aria-label="Customers list">
+          <ScrollReveal as="section" position={4} className="customer-table-card orders-table-section" aria-label="Customers list">
             <div className="orders-table__filters-wrapper">
               <Reveal as="section" position={4.5} className="customers-filters filter-panel" aria-label="Customer filters">
                 <button
@@ -602,7 +602,7 @@ function CustomersPage() {
             <TablePagination pagination={customerPagination} label="customers" variant="customers" />
           </>
         )}
-        </Reveal>
+        </ScrollReveal>
       </>
       ) : activeCustomerTab === "fraud" ? (
         <>
@@ -734,7 +734,7 @@ function ReviewsTable({ reviews, isLoading, onModerate }) {
   }
 
   return (
-    <Reveal as="section" position={4} className="customer-table-card" aria-label="Customer reviews list">
+    <ScrollReveal as="section" position={4} className="customer-table-card" aria-label="Customer reviews list">
       <div className="customer-table-scroll">
         <table className="management-table customer-reviews-table">
           <thead>
@@ -805,7 +805,7 @@ function ReviewsTable({ reviews, isLoading, onModerate }) {
         </table>
       </div>
       <TablePagination pagination={pagination} label="reviews" variant="customers" />
-    </Reveal>
+    </ScrollReveal>
   );
 }
 
@@ -900,7 +900,7 @@ function FraudTable({ customers, isLoading, filterControls, onChangeRisk, onRemo
   const pagination = useTablePagination(sorting.sortedItems);
 
   return (
-    <Reveal as="section" position={4} className="customer-table-card orders-table-section" aria-label="Fraud reports list">
+    <ScrollReveal as="section" position={4} className="customer-table-card orders-table-section" aria-label="Fraud reports list">
       {filterControls && (
         <div className="orders-table__filters-wrapper">
           {filterControls}
@@ -984,7 +984,7 @@ function FraudTable({ customers, isLoading, filterControls, onChangeRisk, onRemo
         </table>
       </div>
       <TablePagination pagination={pagination} label="reports" variant="customers" />
-    </Reveal>
+    </ScrollReveal>
   );
 }
 

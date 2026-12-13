@@ -1,4 +1,4 @@
-import { ChartBar, Reveal } from "./Motion";
+import { ChartBar, Reveal, ScrollReveal } from "./Motion";
 import {
   CalendarRange,
   CircleGauge,
@@ -69,7 +69,7 @@ function SalesForecast({ report, isLoading, onSaveTarget, canManageTarget = fals
         <div className="sales-forecast__empty">Loading sales forecast...</div>
       ) : (
         <div className="sales-forecast__grid">
-          <Reveal as="article" position={4} className="sales-forecast__chart">
+          <ScrollReveal as="article" position={4} className="sales-forecast__chart">
             <header>
               <div><span>Seven-month view</span><h4>Recognized revenue history</h4></div>
               <span className={`sales-forecast__trend ${trendIsNegative ? "is-negative" : ""}`}><TrendIcon size={14} />{summary.trendPercent ?? 0}%</span>
@@ -83,9 +83,9 @@ function SalesForecast({ report, isLoading, onSaveTarget, canManageTarget = fals
                 </div>
               ))}
             </div>
-          </Reveal>
+          </ScrollReveal>
 
-          <Reveal as="aside" position={4.5} className="sales-forecast__explanation">
+          <ScrollReveal as="aside" position={4.5} className="sales-forecast__explanation">
             <div className="sales-forecast__confidence"><CircleGauge size={18} /><span><small>Forecast confidence</small><strong className={`is-${summary.confidence ?? "low"}`}>{summary.confidence ?? "Low"}</strong></span></div>
             <dl>
               <div><dt>Target progress</dt><dd>{summary.targetProgressPercent ?? 0}%</dd></div>
@@ -107,7 +107,7 @@ function SalesForecast({ report, isLoading, onSaveTarget, canManageTarget = fals
             ) : null}
             <p>{report?.method}</p>
             <small className="sales-forecast__notice">Planning estimate only. Promotions, stock availability, seasonality and unusual sales can change the actual result.</small>
-          </Reveal>
+          </ScrollReveal>
         </div>
       )}
     </Reveal>

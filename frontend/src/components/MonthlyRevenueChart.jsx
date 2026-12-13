@@ -63,7 +63,7 @@ function getSmoothSplinePath(points) {
 
 export default function MonthlyRevenueChart({ data = [] }) {
   const revealId = useId();
-  const { enabled, transition } = useChartMotion(0, 0.48);
+  const { enabled, waiting, transition } = useChartMotion(0, 0.48);
   const [hoveredIndex, setHoveredIndex] = useState(null);
 
   const totalRevenueMinor = useMemo(() => {
@@ -137,7 +137,7 @@ export default function MonthlyRevenueChart({ data = [] }) {
             {/* One moving edge keeps the fill, curve and points together. */}
             <clipPath id={revealId}>
               <m.rect x={0} y={0} height={height} initial={enabled ? { width: 0 } : false}
-                animate={{ width }} transition={{ ...transition, duration: enabled ? 1.28 : 0, ease: [0.3, 0.1, 0.25, 1] }} />
+                animate={{ width: waiting ? 0 : width }} transition={{ ...transition, duration: enabled ? 1.28 : 0, ease: [0.3, 0.1, 0.25, 1] }} />
             </clipPath>
             <linearGradient id="monthlyRevenueAreaGrad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.38" />

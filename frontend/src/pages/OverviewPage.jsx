@@ -1,4 +1,4 @@
-import { Reveal } from "../components/Motion";
+import { Reveal, ScrollReveal } from "../components/Motion";
 import {
   ArrowRight,
   BarChart2,
@@ -223,7 +223,7 @@ function OverviewPage() {
       </section>
 
       <section className="overview-layout" aria-label="Business actions and performance">
-        <Reveal as="article" position={7} className="overview-panel overview-panel--work">
+        <ScrollReveal as="article" position={7} className="overview-panel overview-panel--work">
           <header className="overview-panel__header">
             <div>
               <h3>Today&apos;s work centre</h3>
@@ -240,9 +240,9 @@ function OverviewPage() {
               </Link>
             ))}
           </div>
-        </Reveal>
+        </ScrollReveal>
 
-        <Reveal as="article" position={7.5} className="overview-panel overview-panel--performance">
+        <ScrollReveal as="article" position={7.5} className="overview-panel overview-panel--performance">
           <header className="overview-panel__header">
             <div>
               <h3>Business performance</h3>
@@ -255,11 +255,11 @@ function OverviewPage() {
             <div><WalletCards /><span>Average order</span><strong>{formatAnalyticsMoney(financials.averageOrderValueMinor)}</strong></div>
             <div><Users /><span>Customers</span><strong>{analytics?.customers?.total ?? 0}</strong></div>
           </div>
-        </Reveal>
+        </ScrollReveal>
       </section>
 
       <section className="overview-layout overview-layout--lower" aria-label="Recent orders and inventory insights">
-        <Reveal as="article" position={9} className="overview-panel overview-panel--orders">
+        <ScrollReveal as="article" position={9} className="overview-panel overview-panel--orders">
           <header className="overview-panel__header">
             <div>
               <h3>Recent orders</h3>
@@ -280,9 +280,9 @@ function OverviewPage() {
               ))
             )}
           </div>
-        </Reveal>
+        </ScrollReveal>
 
-        <Reveal as="article" position={9.5} className="overview-panel overview-panel--products">
+        <ScrollReveal as="article" position={9.5} className="overview-panel overview-panel--products">
           <header className="overview-panel__header">
             <div>
               <h3>Top products</h3>
@@ -332,7 +332,7 @@ function OverviewPage() {
               })
             )}
           </div>
-        </Reveal>
+        </ScrollReveal>
       </section>
     </Reveal>
   );

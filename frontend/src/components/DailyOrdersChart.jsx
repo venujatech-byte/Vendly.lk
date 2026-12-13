@@ -45,7 +45,7 @@ function formatShortDate(dateString) {
 }
 
 export default function DailyOrdersChart({ data = [] }) {
-  const { enabled, transition } = useChartMotion();
+  const { enabled, waiting, transition } = useChartMotion();
   const [hoveredIndex, setHoveredIndex] = useState(null);
 
   const totalOrders = useMemo(() => {
@@ -184,7 +184,7 @@ export default function DailyOrdersChart({ data = [] }) {
                 {item.count > 0 && (
                   <m.rect
                     initial={enabled ? { height: 0, attrY: padTop + chartHeight } : false}
-                    animate={{ height: barHeight, attrY: barY }}
+                    animate={{ height: waiting ? 0 : barHeight, attrY: waiting ? padTop + chartHeight : barY }}
                     transition={{ ...transition, delay: transition.delay ? transition.delay + index * 0.055 : 0 }}
                     x={barX}
                     width={barWidth}

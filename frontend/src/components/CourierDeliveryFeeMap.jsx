@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { Reveal, ScrollReveal } from "./Motion";
 import { useEffect, useMemo, useState } from "react";
 import { MapPinned, Truck } from "lucide-react";
 
@@ -172,7 +172,7 @@ function CourierDeliveryFeeMap({ couriers }) {
       </Reveal>
 
       <div className="courier-fee-map__body">
-        <Reveal position={7} className="courier-fee-map__visual-card">
+        <ScrollReveal position={7} className="courier-fee-map__visual-card">
           <div className="courier-fee-map__selected-summary">
             <span>{selectedCourier?.name ?? "Select a courier"}</span>
             <strong>{districtLabel}: {money(districtFee(selectedCourier, selectedDistrict))}</strong>
@@ -190,9 +190,9 @@ function CourierDeliveryFeeMap({ couriers }) {
             <i aria-hidden="true" />
             <span>Higher fee</span>
           </div>
-        </Reveal>
+        </ScrollReveal>
 
-        <Reveal as="aside" position={8} className="courier-fee-map__comparison">
+        <ScrollReveal as="aside" position={8} className="courier-fee-map__comparison">
           <div className="courier-fee-map__comparison-heading">
             <div>
               <span>Selected district</span>
@@ -245,7 +245,7 @@ function CourierDeliveryFeeMap({ couriers }) {
             <span className="courier-fee-map__note-dot" aria-hidden="true" />
             A “common fee” is the courier’s fallback first-1 kg price when that district has no custom price.
           </div>
-        </Reveal>
+        </ScrollReveal>
       </div>
     </section>
   );

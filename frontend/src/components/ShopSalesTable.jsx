@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { ScrollReveal } from "./Motion";
 import { Fragment, useState } from "react";
 import { ChevronDown, ChevronRight, Package, Printer, ShieldCheck, Trash2 } from "lucide-react";
 import ActionMenu from "./ActionMenu";
@@ -19,7 +19,7 @@ export default function ShopSalesTable({ sales, filterControls, onPrint, onWarra
   const [expanded, setExpanded] = useState(null);
   const sorting = useTableSort(sales, shopSaleSortAccessors);
   const pagination = useTablePagination(sorting.sortedItems);
-  return <Reveal as="section" position={4} className="orders-table-section shop-sales-table">
+  return <ScrollReveal as="section" position={4} className="orders-table-section shop-sales-table">
     {filterControls && <div className="orders-table__filters-wrapper">{filterControls}</div>}
     <div className="orders-table__scroll"><table className="orders-table"><thead><tr>
       <th></th><SortableHeader columnKey="sale" label="Sale number" sorting={sorting} /><SortableHeader columnKey="items" label="Items" sorting={sorting} /><SortableHeader columnKey="total" label="Total" sorting={sorting} /><SortableHeader columnKey="date" label="Date" sorting={sorting} /><th>Actions</th>
@@ -40,5 +40,5 @@ export default function ShopSalesTable({ sales, filterControls, onPrint, onWarra
       {!sales.length && <tr><td colSpan={6}>No physical-shop sales found.</td></tr>}
     </tbody></table></div>
     <TablePagination pagination={pagination} label="shop sales" />
-  </Reveal>;
+  </ScrollReveal>;
 }

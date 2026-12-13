@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { Reveal, ScrollReveal } from "./Motion";
 import {
   BanknoteArrowDown,
   BanknoteArrowUp,
@@ -126,7 +126,7 @@ function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
         <StatCard position={3} label="Net movement" value={formatAnalyticsMoney(filteredSummary.netMinor)} icon={WalletCards} tone="purple" />
       </div>
 
-      <Reveal as="section" position={4} className="orders-table-section analytics-ledger__table-card">
+      <ScrollReveal as="section" position={4} className="orders-table-section analytics-ledger__table-card">
         <div className="orders-table__filters-wrapper">
           <Reveal as="section" position={4.5} className="analytics-ledger__filters filter-panel" aria-label="Ledger filters">
             <button
@@ -251,7 +251,7 @@ function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
         </table>
         {!isLoading && <TablePagination pagination={pagination} label="transactions" />}
         </div>
-      </Reveal>
+      </ScrollReveal>
 
       <p className="analytics-ledger__note">This activity ledger is derived from Vendly sales, warranty and stock-in records. It is not a bank statement or a double-entry accounting report.</p>
 

@@ -1,4 +1,4 @@
-import { Reveal } from "../components/Motion";
+import { Reveal, ScrollReveal } from "../components/Motion";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   CircleCheckBig,
@@ -261,7 +261,7 @@ function CouriersPage() {
 
       {!isLoading && <CourierDeliveryFeeMap couriers={couriers} />}
 
-      <Reveal as="section" position={4} className="orders-table-section courier-table-card">
+      <ScrollReveal as="section" position={4} className="orders-table-section courier-table-card">
         <div className="orders-table__filters-wrapper">
           <Reveal position={4.5} className="filter-panel courier-table__toolbar" style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
             <div className="filter-panel__extra-actions" style={{ marginLeft: "auto" }}>
@@ -378,7 +378,7 @@ function CouriersPage() {
       <TablePagination pagination={pagination} label="couriers" />
     </>
   )}
-      </Reveal>
+      </ScrollReveal>
 
       {errorMessage && <p className="management-page__notice" role="alert">{errorMessage}</p>}
 

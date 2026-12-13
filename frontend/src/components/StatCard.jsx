@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { ScrollReveal } from "./Motion";
 import { ArrowBigDown, ArrowBigUp } from "lucide-react";
 import "./StatCard.css";
 
@@ -23,7 +23,7 @@ function StatCard({
     (typeof trend === "string" && trend.trim().startsWith("-"));
 
   return (
-    <Reveal as={CardElement} position={1 + position * 0.65}
+    <ScrollReveal as={CardElement} position={1 + position * 0.65}
       className={`stat-card stat-card--${tone} ${onClick ? "stat-card--interactive" : ""} ${
         isActive ? "stat-card--active" : ""
       } ${trend || note ? "stat-card--has-footer" : ""} ${className}`}
@@ -66,7 +66,7 @@ function StatCard({
           )}
         </div>
       )}
-    </Reveal>
+    </ScrollReveal>
   );
 }
 

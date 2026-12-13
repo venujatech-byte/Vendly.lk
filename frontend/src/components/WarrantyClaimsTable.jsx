@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { ScrollReveal } from "./Motion";
 import { Package } from "lucide-react";
 import TablePagination from "./TablePagination";
 import SortableHeader from "./SortableHeader";
@@ -32,7 +32,7 @@ export default function WarrantyClaimsTable({ claims = [] }) {
   const pagination = useTablePagination(sorting.sortedItems);
 
   return (
-    <Reveal as="section" position={4} className="orders-table-section warranty-table">
+    <ScrollReveal as="section" position={4} className="orders-table-section warranty-table">
       <div className="orders-table__scroll">
         <table className="orders-table">
           <thead>
@@ -57,6 +57,6 @@ export default function WarrantyClaimsTable({ claims = [] }) {
         </table>
       </div>
       <TablePagination pagination={pagination} label="warranty claims" />
-    </Reveal>
+    </ScrollReveal>
   );
 }

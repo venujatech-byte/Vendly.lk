@@ -1,4 +1,4 @@
-import { ChartBar, Reveal } from "./Motion";
+import { ChartBar, Reveal, ScrollReveal } from "./Motion";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Bot, CircleDollarSign, Clock3, MessagesSquare, RefreshCw, ShoppingBag, CircleHelp, Store } from "lucide-react";
@@ -22,7 +22,7 @@ function DailyChart({ daily, days }) {
   const spending = measure === "microUSD";
   const label = row => spending ? price(row) : row.turns.toLocaleString() + " replies";
   return (
-    <Reveal as="article" position={4} className="analytics-panel">
+    <ScrollReveal as="article" position={4} className="analytics-panel">
       <header>
         <div><span>{days === 1 ? "Today" : "Last " + (days || 30) + " days"}</span><h3>Daily activity</h3></div>
         <select aria-label="Chart metric" value={measure} onChange={e => setMeasure(e.target.value)}>
@@ -45,7 +45,7 @@ function DailyChart({ daily, days }) {
         {spending && entries.some(([, row]) => !row.priced) &&
           <p>? means the provider reported incomplete usage, a call failed or pricing is missing.</p>}
       </> : <p>No dated replies for this period. Earlier chat totals appear under All recorded.</p>}
-    </Reveal>
+    </ScrollReveal>
   );
 }
 
@@ -101,7 +101,7 @@ export default function ChatAnalytics() {
       </div>
       <div className="analytics-grid analytics-grid--bottom">
         <DailyChart daily={daily} days={days} />
-        <Reveal as="article" position={4.5} className="analytics-panel">
+        <ScrollReveal as="article" position={4.5} className="analytics-panel">
           <header><div><span>Checkout</span><h3>Order performance</h3></div><ShoppingBag /></header>
           <dl>
             <div><dt>Chats with checkout activity</dt><dd>{total.checkouts}</dd></div>
@@ -109,9 +109,9 @@ export default function ChatAnalytics() {
             <div><dt>Orders placed</dt><dd>{total.orders}</dd></div>
             <div><dt>AI cost per order</dt><dd>{price(total, total.orders)}</dd></div>
           </dl>
-        </Reveal>
+        </ScrollReveal>
       </div>
-      <Reveal as="article" position={6} className="analytics-panel">
+      <ScrollReveal as="article" position={6} className="analytics-panel">
         <header><div><span>Conversations</span><h3>Channel performance</h3></div><Store /></header>
         <div className="ca-scroll">
           <table><thead><tr>{["Channel", "Chats", "Replies", "AI calls", "Failed", "P95 time", "Orders", "Spend"].map(
@@ -123,15 +123,15 @@ export default function ChatAnalytics() {
         </div>
         <p>Text model estimates in USD. Missing rates, incomplete usage or failed calls make costs unavailable.
           Reply time samples cover up to 30 recent replies per chat, per day for date filters.</p>
-      </Reveal>
-      <Reveal as="article" position={8} className="analytics-panel">
+      </ScrollReveal>
+      <ScrollReveal as="article" position={8} className="analytics-panel">
         <header><div><span>Seller follow-up</span><h3>Unanswered product questions</h3></div><CircleHelp /></header>
         <p>{topics.length ? "Select a topic to open a matching conversation. Counts include up to 20 recent gaps per chat." :
           "No unanswered topics recorded for this selection."}</p>
         {topics.map(({ topic, session, count }) => <Link key={topic} to={"/messages?session=" + encodeURIComponent(session)}>
           {topic}<b>{count}</b><ArrowUpRight size={16}/>
         </Link>)}
-      </Reveal>
+      </ScrollReveal>
     </Reveal>
   );
 }

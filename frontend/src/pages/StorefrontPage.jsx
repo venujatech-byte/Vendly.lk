@@ -1,4 +1,4 @@
-import { PressButton, Reveal } from "../components/Motion";
+import { PressButton, Reveal, ScrollReveal } from "../components/Motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
@@ -2662,7 +2662,7 @@ function ProductCard({
   const isOutOfStock = !isAvailable(product);
 
   return (
-    <Reveal as="article" lift dimmed={isOutOfStock} position={3 + position * 0.55} play={position < 12} className={`storefront-product-card ${isOutOfStock ? "is-out-of-stock" : ""}`}>
+    <ScrollReveal as="article" lift dimmed={isOutOfStock} position={3 + position * 0.55} className={`storefront-product-card ${isOutOfStock ? "is-out-of-stock" : ""}`}>
       <div className="storefront-product-card__media">
         <button
           type="button"
@@ -2768,7 +2768,7 @@ function ProductCard({
           </button>
         </div>
       </div>
-    </Reveal>
+    </ScrollReveal>
   );
 }
 
@@ -3959,13 +3959,13 @@ function ContactView({ business, chatLanguage, copiedField, onCopyContact }) {
         />
       </Reveal>
 
-      <Reveal as="section" position={4} className="storefront-contact-note">
+      <ScrollReveal as="section" position={4} className="storefront-contact-note">
         <Building2 size={22} />
         <div>
           <strong>{business.name}</strong>
           <span>{text.poweredBy}</span>
         </div>
-      </Reveal>
+      </ScrollReveal>
     </Reveal>
   );
 }

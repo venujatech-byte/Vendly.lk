@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { Reveal, ScrollReveal } from "./Motion";
 // React state controls selected and expanded order rows.
 import { Fragment, useState } from "react";
 import OrderDetails from "./OrderDetails";
@@ -197,7 +197,7 @@ function OrderTable({
   }
 
   return (
-    <Reveal as="section" position={4} className="orders-table-section" aria-label="Orders list">
+    <ScrollReveal as="section" position={4} className="orders-table-section" aria-label="Orders list">
       {filterControls && (
         <div className="orders-table__filters-wrapper">
           {filterControls}
@@ -490,7 +490,7 @@ function OrderTable({
       </div>
 
       <TablePagination pagination={pagination} label="orders" />
-    </Reveal>
+    </ScrollReveal>
   );
 }
 

@@ -1,4 +1,4 @@
-import { Reveal } from "./Motion";
+import { Reveal, ScrollReveal } from "./Motion";
 import { ArchiveX, Boxes, ChevronDown, CircleDollarSign, Funnel, PackageSearch, RotateCcw, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
@@ -43,7 +43,7 @@ function DeadStockReport({ report, isLoading }) {
         <StatCard position={3} label="Never sold" value={String(summary.neverSoldCount ?? 0)} icon={PackageSearch} tone="purple" />
       </div>
 
-      <Reveal as="section" position={4} className="orders-table-section dead-stock__table-card">
+      <ScrollReveal as="section" position={4} className="orders-table-section dead-stock__table-card">
         <div className="orders-table__filters-wrapper">
           <Reveal as="section" position={4.5} className="filter-panel" aria-label="Dead-stock filters">
             <button
@@ -132,7 +132,7 @@ function DeadStockReport({ report, isLoading }) {
           </table>
           {!isLoading && <TablePagination pagination={pagination} label="dead-stock products" />}
         </div>
-      </Reveal>
+      </ScrollReveal>
     </Reveal>
   );
 }
