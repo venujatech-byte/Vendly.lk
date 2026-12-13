@@ -8,6 +8,7 @@ from app.core.errors import ApiError
 from app.core.serialization import serialize_snapshot
 from app.services.analytics_service import stream_report_snapshots
 from app.services.cache_revision_service import mark_cache_changed
+from app.services.shopping_vectors import refresh_listing
 from app.services.business_service import generate_short_code
 from app.services.inventory_batches import (
     add_fifo_batch,
@@ -518,7 +519,9 @@ def create_product(database, business_id, uid, payload):
         mark_cache_changed(database, business_id, "products", current_transaction)
 
     create_in_transaction(transaction)
-    return get_product(database, business_id, product_reference.id)
+    saved = get_product(database, business_id, product_reference.id)
+    refresh_listing(database, business_id, saved)
+    return saved
 
 
 def update_product(database, business_id, product_id, payload):
@@ -800,7 +803,9 @@ def update_product(database, business_id, product_id, payload):
                 current_transaction.update(variant.reference, variant_changes)
 
     update_in_transaction(database.transaction())
-    return get_product(database, business_id, product_id)
+    saved = get_product(database, business_id, product_id)
+    refresh_listing(database, business_id, saved)
+    return saved
 
 
 def adjust_variant_stock(

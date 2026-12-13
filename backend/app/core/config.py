@@ -37,6 +37,8 @@ class Settings:
     ai_api_base_url: str | None
     # A cheaper model for the mechanical calls that run on every message.
     ai_fast_model: str | None
+    shopping_rates: str
+    shopping_vector_auto_refresh: bool
     shopping_vector_shop: str
     shopping_embedding_url: str
     shopping_embedding_model: str
@@ -105,6 +107,8 @@ class Settings:
             ai_api_key=os.getenv("AI_API_KEY") or None,
             ai_model=os.getenv("AI_MODEL") or None,
             ai_api_base_url=os.getenv("AI_API_BASE_URL") or None,
+            shopping_rates=os.getenv("SHOPPING_RATES", "{}"),
+            shopping_vector_auto_refresh=parse_boolean(os.getenv("SHOPPING_VECTOR_AUTO_REFRESH")),
             shopping_vector_shop=os.getenv("SHOPPING_VECTOR_SHOP", "").strip(),
             shopping_embedding_url=os.getenv("SHOPPING_EMBEDDING_URL", "").strip(),
             shopping_embedding_model=os.getenv("SHOPPING_EMBEDDING_MODEL", "").strip(),

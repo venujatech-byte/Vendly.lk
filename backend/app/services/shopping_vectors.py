@@ -76,3 +76,27 @@ def vector_ranks(collection, products, hints):
     except (GoogleAPICallError, RetryError, httpx.HTTPError, KeyError, ValueError, TypeError, OverflowError):
         current_app.logger.warning("Vector search unavailable, using listing text")
         return {}
+
+
+def refresh_listing(database, business_id, product):
+    """Run outside the product transaction so provider outages never roll back a sale."""
+    from flask import has_app_context
+
+    if not has_app_context() or not current_app.config.get("SHOPPING_VECTOR_AUTO_REFRESH"):
+        return
+    if not business_id or current_app.config.get("SHOPPING_VECTOR_SHOP") != business_id:
+        return
+    try:
+        business = database.collection("businesses").document(business_id)
+        target = business.collection("shoppingVectors").document(product["id"])
+        if product.get("status") != "active":
+            target.delete()
+            return
+        text = listing_text(product)
+        digest = revision(current_app.config["SHOPPING_EMBEDDING_MODEL"], text)
+        if (target.get(field_paths=["revision"]).to_dict() or {}).get("revision") == digest:
+            return
+        vector, = embeddings([text])
+        target.set({"revision": digest, "embedding": vector})
+    except (GoogleAPICallError, RetryError, httpx.HTTPError, KeyError, ValueError, TypeError, OverflowError):
+        current_app.logger.warning("Listing saved without vector refresh. Run index_shopping_vectors to reconcile.")

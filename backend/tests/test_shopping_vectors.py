@@ -36,3 +36,28 @@ def test_vector_candidates_respect_scope_and_revision_and_fail_closed(monkeypatc
         assert not vectors.vector_ranks(collection, products, "travel charger")
         provider.side_effect = httpx.TimeoutException("offline")
         assert ai_service._catalogue_rows("query", products)[0]["productId"] == "0"
+
+
+def test_refresh_only_changed_active_pilot_listings(monkeypatch):
+    app = Flask(__name__)
+    app.config.update(SHOPPING_VECTOR_SHOP="shop", SHOPPING_EMBEDDING_MODEL="m")
+    db = Mock()
+    target = db.collection.return_value.document.return_value.collection.return_value.document.return_value
+    provider = Mock(return_value=[[1, 2]])
+    monkeypatch.setattr(vectors, "embeddings", provider)
+    product = {"id": "a", "name": "Blue", "status": "active", "costPriceMinor": 555}
+    with app.app_context():
+        vectors.refresh_listing(db, "shop", product)
+        app.config["SHOPPING_VECTOR_AUTO_REFRESH"] = True
+        vectors.refresh_listing(db, "other", product)
+        db.collection.assert_not_called()
+        target.get.return_value.to_dict.return_value = None
+        vectors.refresh_listing(db, "shop", product)
+        target.get.return_value.to_dict.return_value = target.set.call_args.args[0]
+        vectors.refresh_listing(db, "shop", product)
+        provider.assert_called_once_with(["Blue"])
+        provider.side_effect = httpx.TimeoutException("offline")
+        vectors.refresh_listing(db, "shop", dict(product, name="Changed"))
+        target.set.assert_called_once()
+        vectors.refresh_listing(db, "shop", dict(product, status="archived"))
+        target.delete.assert_called_once()
