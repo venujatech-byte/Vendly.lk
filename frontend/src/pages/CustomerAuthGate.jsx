@@ -1,3 +1,4 @@
+import { PressButton, Reveal } from "../components/Motion";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
@@ -201,7 +202,7 @@ function CustomerAuthGate({ linkType }) {
       <div className="customer-auth-gate__ambient customer-auth-gate__ambient--2" aria-hidden="true" />
 
       {/* Main Side-by-Side Split Container */}
-      <div className="customer-auth-layout-card">
+      <Reveal className="customer-auth-layout-card">
         {/* Left Column: Store Branding & Customer Benefits */}
         <section className="customer-brand-panel" aria-label="Store information and customer perks">
           <div className="customer-brand-panel__header">
@@ -279,7 +280,7 @@ function CustomerAuthGate({ linkType }) {
           {/* Mode Switcher Tabs */}
           {!isForgot ? (
             <div className="customer-form-panel__tabs" role="tablist">
-              <button
+              <PressButton
                 type="button"
                 role="tab"
                 aria-selected={mode === "login"}
@@ -288,8 +289,8 @@ function CustomerAuthGate({ linkType }) {
               >
                 <LogIn size={15} aria-hidden="true" />
                 <span>Sign In</span>
-              </button>
-              <button
+              </PressButton>
+              <PressButton
                 type="button"
                 role="tab"
                 aria-selected={mode === "register"}
@@ -298,7 +299,7 @@ function CustomerAuthGate({ linkType }) {
               >
                 <UserPlus size={15} aria-hidden="true" />
                 <span>Create Account</span>
-              </button>
+              </PressButton>
             </div>
           ) : (
             <button
@@ -313,17 +314,17 @@ function CustomerAuthGate({ linkType }) {
 
           {/* Status Alerts */}
           {error && (
-            <div className="customer-form-panel__alert customer-form-panel__alert--error" role="alert">
+            <Reveal effect="menu" className="customer-form-panel__alert customer-form-panel__alert--error" role="alert">
               <AlertCircle size={17} className="customer-form-panel__alert-icon" />
               <span>{error}</span>
-            </div>
+            </Reveal>
           )}
 
           {success && (
-            <div className="customer-form-panel__alert customer-form-panel__alert--success" role="status">
+            <Reveal effect="menu" className="customer-form-panel__alert customer-form-panel__alert--success" role="status">
               <CheckCircle2 size={17} className="customer-form-panel__alert-icon" />
               <span>{success}</span>
-            </div>
+            </Reveal>
           )}
 
           {/* Email / Password Form */}
@@ -466,7 +467,7 @@ function CustomerAuthGate({ linkType }) {
               </div>
             )}
 
-            <button className="customer-form-panel__submit-btn" disabled={busy} type="submit">
+            <PressButton className="customer-form-panel__submit-btn" disabled={busy} type="submit">
               {busy ? (
                 <>
                   <Loader2 size={17} className="customer-form-panel__spinner" />
@@ -488,7 +489,7 @@ function CustomerAuthGate({ linkType }) {
                   <span>Sign In</span>
                 </>
               )}
-            </button>
+            </PressButton>
           </form>
 
           {/* Social & Guest Fast-Track Actions */}
@@ -526,7 +527,7 @@ function CustomerAuthGate({ linkType }) {
             </>
           )}
         </section>
-      </div>
+      </Reveal>
 
       <EmailVerificationPromptModal
         isOpen={verificationModal.isOpen}

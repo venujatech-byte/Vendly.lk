@@ -16,8 +16,6 @@
   color: var(--color-text);
   background: var(--color-surface);
 
-  animation: order-details-open 500ms ease-out;
-
   margin-top: 5px;
 }
 
@@ -296,17 +294,6 @@ html[data-theme="dark"] .order-details__warning {
 }
 
 /* Opening animation for the expanded panel. */
-@keyframes order-details-open {
-  from {
-    opacity: 0;
-    transform: translateY(-7px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
 
 /* Dark-theme expanded order panel. */
 html[data-theme="dark"] .order-details {

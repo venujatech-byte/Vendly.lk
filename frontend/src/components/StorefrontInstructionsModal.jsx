@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useState } from "react";
 import {
   ArrowRight,
@@ -43,12 +44,12 @@ function StorefrontInstructionsModal({
   }
 
   return (
-    <div
+    <Reveal effect="fade"
       className="sf-instructions-backdrop"
       role="presentation"
       onMouseDown={(e) => e.target === e.currentTarget && handleDismiss()}
     >
-      <section
+      <Reveal as="section" effect="pop"
         className="sf-instructions-modal"
         role="dialog"
         aria-modal="true"
@@ -155,8 +156,8 @@ function StorefrontInstructionsModal({
             </button>
           </div>
         </footer>
-      </section>
-    </div>
+      </Reveal>
+    </Reveal>
   );
 }
 

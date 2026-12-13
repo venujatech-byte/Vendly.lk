@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useEffect, useRef, useState } from "react";
 import { Camera, ScanBarcode, X } from "lucide-react";
 
@@ -136,8 +137,8 @@ function BarcodeScannerModal({
   }
 
   return (
-    <div className="barcode-scanner" role="presentation" onMouseDown={onClose}>
-      <section
+    <Reveal effect="fade" className="barcode-scanner" role="presentation" onMouseDown={onClose}>
+      <Reveal as="section" effect="pop"
         className="barcode-scanner__dialog"
         role="dialog"
         aria-modal="true"
@@ -180,8 +181,8 @@ function BarcodeScannerModal({
             <button type="submit" disabled={!manualValue.trim()}>{submitLabel}</button>
           </div>
         </form>
-      </section>
-    </div>
+      </Reveal>
+    </Reveal>
   );
 }
 

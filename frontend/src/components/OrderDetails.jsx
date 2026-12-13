@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 // Icons used in the customer information and order action areas.
 import {
   Receipt,
@@ -167,7 +168,7 @@ function OrderDetails({
   }
 
   return (
-    <div className="order-details">
+    <Reveal className="order-details">
       {order.fraudWarning && (
         <section className="order-details__warning" role="alert">
           <CircleAlert size={19} aria-hidden="true" />
@@ -486,7 +487,7 @@ function OrderDetails({
         <p>{order.customerNote || "No note from the customer for this order."}</p>
       </section>
 
-    </div>
+    </Reveal>
   );
 }
 

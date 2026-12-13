@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { ArchiveX, Boxes, ChevronDown, CircleDollarSign, Funnel, PackageSearch, RotateCcw, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
@@ -34,17 +35,17 @@ function DeadStockReport({ report, isLoading }) {
   }
 
   return (
-    <section className="dead-stock" aria-labelledby="dead-stock-title">
+    <Reveal as="section" effect="fade" className="dead-stock" aria-labelledby="dead-stock-title">
       <div className="dead-stock__stats stats-grid">
-        <StatCard label="Dead products" value={String(summary.productCount ?? 0)} icon={ArchiveX} tone="red" />
-        <StatCard label="Stock units" value={String(summary.stockUnits ?? 0)} icon={Boxes} tone="orange" />
-        <StatCard label="Cost tied up" value={formatAnalyticsMoney(summary.tiedUpCostMinor)} icon={CircleDollarSign} tone="blue" />
-        <StatCard label="Never sold" value={String(summary.neverSoldCount ?? 0)} icon={PackageSearch} tone="purple" />
+        <StatCard position={0} label="Dead products" value={String(summary.productCount ?? 0)} icon={ArchiveX} tone="red" />
+        <StatCard position={1} label="Stock units" value={String(summary.stockUnits ?? 0)} icon={Boxes} tone="orange" />
+        <StatCard position={2} label="Cost tied up" value={formatAnalyticsMoney(summary.tiedUpCostMinor)} icon={CircleDollarSign} tone="blue" />
+        <StatCard position={3} label="Never sold" value={String(summary.neverSoldCount ?? 0)} icon={PackageSearch} tone="purple" />
       </div>
 
-      <section className="orders-table-section dead-stock__table-card">
+      <Reveal as="section" position={4} className="orders-table-section dead-stock__table-card">
         <div className="orders-table__filters-wrapper">
-          <section className="filter-panel" aria-label="Dead-stock filters">
+          <Reveal as="section" position={4.5} className="filter-panel" aria-label="Dead-stock filters">
             <button
               className="filter-panel__mobile-toggle"
               type="button"
@@ -110,7 +111,7 @@ function DeadStockReport({ report, isLoading }) {
                 </button>
               </div>
             </div>
-          </section>
+          </Reveal>
         </div>
 
         <div className="orders-table__scroll dead-stock__table-shell">
@@ -131,8 +132,8 @@ function DeadStockReport({ report, isLoading }) {
           </table>
           {!isLoading && <TablePagination pagination={pagination} label="dead-stock products" />}
         </div>
-      </section>
-    </section>
+      </Reveal>
+    </Reveal>
   );
 }
 

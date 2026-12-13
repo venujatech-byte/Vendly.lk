@@ -545,18 +545,14 @@
   border-radius: 18px;
   background: var(--sf-surface);
   box-shadow: 0 4px 16px rgba(18, 38, 63, 0.04);
-  transition: transform 240ms cubic-bezier(0.2, 0.9, 0.3, 1), box-shadow 240ms ease, border-color 240ms ease;
+  transition: box-shadow 240ms ease, border-color 240ms ease;
 }
 
 .storefront-product-card:hover {
   box-shadow: 0 16px 36px rgba(18, 38, 63, 0.1);
-  transform: translateY(-5px);
   border-color: color-mix(in srgb, var(--sf-primary) 38%, var(--sf-border));
 }
 
-.storefront-product-card.is-out-of-stock {
-  opacity: 0.78;
-}
 
 /* Card Media */
 .storefront-product-card__media {
@@ -1822,7 +1818,6 @@
     radial-gradient(circle at 76% 28%, rgba(30, 137, 255, .2), transparent 23rem),
     rgba(5, 18, 43, .38);
   backdrop-filter: blur(5px) saturate(1.2);
-  animation: storefrontVoiceOverlayIn 180ms ease-out;
 }
 
 .storefront-voice-overlay::before,
@@ -1853,7 +1848,6 @@
 .storefront-voice-overlay__label { margin: 12px 0 0; font-size: .82rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; opacity: .86; }
 .storefront-voice-overlay__transcript { max-width: min(690px, 90vw); margin: 0; font-size: clamp(1.2rem, 3vw, 2.2rem); font-weight: 650; line-height: 1.25; text-wrap: balance; text-shadow: 0 3px 24px rgba(0, 0, 0, .36); }
 .storefront-voice-overlay__hint { margin: 4px 0 0; font-size: .88rem; opacity: .72; }
-@keyframes storefrontVoiceOverlayIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes storefrontVoiceAura { from { transform: rotate(0deg) scale(.9); } to { transform: rotate(360deg) scale(1.15); } }
 
 .storefront-chat-input button:disabled,
@@ -2397,12 +2391,6 @@
   color: var(--sf-text);
   background: var(--sf-surface);
   box-shadow: 0 30px 80px rgba(1, 20, 38, 0.3);
-  animation: storefrontModalIn 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes storefrontModalIn {
-  from { opacity: 0; transform: translateY(16px) scale(0.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .storefront-checkout-modal > header {
@@ -3027,7 +3015,6 @@
   box-shadow: 0 10px 24px rgba(7,45,78,.12), inset 0 1px 0 rgba(255,255,255,.8);
   backdrop-filter: blur(18px) saturate(1.15);
 }
-
 
 
 .storefront-chat-input {

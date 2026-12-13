@@ -1,3 +1,4 @@
+import { PressButton, Reveal } from "../components/Motion";
 import { Fragment, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
@@ -354,15 +355,15 @@ function CustomersPage() {
   }
 
   return (
-    <main className={`dashboard customers-page ${activeCustomerTab === "messages" ? "customers-page--messages" : ""}`}>
+    <Reveal as="main" effect="fade" className={`dashboard customers-page ${activeCustomerTab === "messages" ? "customers-page--messages" : ""}`}>
 
-      <nav className="customer-tabs" aria-label="Customer sections">
+      <Reveal as="nav" className="customer-tabs" aria-label="Customer sections">
         {customerTabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeCustomerTab === tab.id;
 
           return (
-            <button
+            <PressButton
               key={tab.id}
               className={`customer-tabs__button ${isActive ? "customer-tabs__button--active" : ""
                 }`}
@@ -377,10 +378,10 @@ function CustomersPage() {
               {tab.count > 0 && (
                 <small className="customer-tabs__count">{tab.count}</small>
               )}
-            </button>
+            </PressButton>
           );
         })}
-      </nav>
+      </Reveal>
 
       {activeCustomerTab === "all" ? (
         <>
@@ -389,8 +390,8 @@ function CustomersPage() {
             aria-labelledby="customer-management-title"
           >
             <div className="stats-grid">
-              {customerStats.map((stat) => (
-                <StatCard
+              {customerStats.map((stat, index) => (
+                <StatCard position={index}
                   key={stat.label}
                   label={stat.label}
                   value={stat.value}
@@ -412,9 +413,9 @@ function CustomersPage() {
             </p>
           )}
 
-          <section className="customer-table-card orders-table-section" aria-label="Customers list">
+          <Reveal as="section" position={4} className="customer-table-card orders-table-section" aria-label="Customers list">
             <div className="orders-table__filters-wrapper">
-              <section className="customers-filters filter-panel" aria-label="Customer filters">
+              <Reveal as="section" position={4.5} className="customers-filters filter-panel" aria-label="Customer filters">
                 <button
                   className="customers-filters__mobile-toggle filter-panel__mobile-toggle"
                   type="button"
@@ -491,7 +492,7 @@ function CustomersPage() {
                     </button>
                   </div>
                 </div>
-              </section>
+              </Reveal>
             </div>
 
             {isLoading && customers.length === 0 ? null : (
@@ -601,7 +602,7 @@ function CustomersPage() {
             <TablePagination pagination={customerPagination} label="customers" variant="customers" />
           </>
         )}
-        </section>
+        </Reveal>
       </>
       ) : activeCustomerTab === "fraud" ? (
         <>
@@ -612,7 +613,7 @@ function CustomersPage() {
                 { label: "Medium Risk Customers", value: fraudCustomers.filter((customer) => customer.riskLevel === "medium").length, icon: ShieldAlert, tone: "orange" },
                 { label: "Low Risk Customers", value: fraudCustomers.filter((customer) => customer.riskLevel === "low").length, icon: ShieldAlert, tone: "green" },
                 { label: "Total Returns", value: fraudCustomers.reduce((sum, customer) => sum + (customer.returnedOrderCount ?? 0), 0), icon: RotateCcw, tone: "blue" },
-              ].map((stat) => <StatCard key={stat.label} label={stat.label} value={String(stat.value)} icon={stat.icon} tone={stat.tone} />)}
+              ].map((stat, index) => <StatCard position={index} key={stat.label} label={stat.label} value={String(stat.value)} icon={stat.icon} tone={stat.tone} />)}
             </div>
           </section>
           <FraudTable
@@ -637,8 +638,8 @@ function CustomersPage() {
                 { id: "approved", label: "Approved", value: reviewRows.filter((review) => String(review.status).toLowerCase() === "approved").length, icon: CheckCircle2, tone: "green" },
                 { id: "pending", label: "Pending", value: reviewRows.filter((review) => String(review.status || "pending").toLowerCase() === "pending").length, icon: Clock3, tone: "orange" },
                 { id: "rejected", label: "Rejected", value: reviewRows.filter((review) => String(review.status).toLowerCase() === "rejected").length, icon: XCircle, tone: "red" },
-              ].map((stat) => (
-                <StatCard
+              ].map((stat, index) => (
+                <StatCard position={index}
                   key={stat.id}
                   label={stat.label}
                   value={String(stat.value)}
@@ -693,7 +694,7 @@ function CustomersPage() {
         onCancel={() => !isFraudActionWorking && setFraudAction(null)}
         onConfirm={handleFraudRemoval}
       />
-    </main>
+    </Reveal>
   );
 }
 
@@ -733,7 +734,7 @@ function ReviewsTable({ reviews, isLoading, onModerate }) {
   }
 
   return (
-    <section className="customer-table-card" aria-label="Customer reviews list">
+    <Reveal as="section" position={4} className="customer-table-card" aria-label="Customer reviews list">
       <div className="customer-table-scroll">
         <table className="management-table customer-reviews-table">
           <thead>
@@ -804,7 +805,7 @@ function ReviewsTable({ reviews, isLoading, onModerate }) {
         </table>
       </div>
       <TablePagination pagination={pagination} label="reviews" variant="customers" />
-    </section>
+    </Reveal>
   );
 }
 
@@ -812,7 +813,7 @@ function FraudFilters({ filters, setFilters }) {
   const [areMobileFiltersOpen, setAreMobileFiltersOpen] = useState(false);
 
   return (
-    <section className="customers-filters fraud-filters filter-panel" aria-label="Fraud report filters">
+    <Reveal as="section" position={2} className="customers-filters fraud-filters filter-panel" aria-label="Fraud report filters">
       <button
         className="customers-filters__mobile-toggle filter-panel__mobile-toggle"
         type="button"
@@ -889,7 +890,7 @@ function FraudFilters({ filters, setFilters }) {
           </button>
         </div>
       </div>
-    </section>
+    </Reveal>
   );
 }
 
@@ -899,7 +900,7 @@ function FraudTable({ customers, isLoading, filterControls, onChangeRisk, onRemo
   const pagination = useTablePagination(sorting.sortedItems);
 
   return (
-    <section className="customer-table-card orders-table-section" aria-label="Fraud reports list">
+    <Reveal as="section" position={4} className="customer-table-card orders-table-section" aria-label="Fraud reports list">
       {filterControls && (
         <div className="orders-table__filters-wrapper">
           {filterControls}
@@ -983,7 +984,7 @@ function FraudTable({ customers, isLoading, filterControls, onChangeRisk, onRemo
         </table>
       </div>
       <TablePagination pagination={pagination} label="reports" variant="customers" />
-    </section>
+    </Reveal>
   );
 }
 

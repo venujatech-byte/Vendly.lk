@@ -1,3 +1,4 @@
+import { PressButton, Reveal } from "../components/Motion";
 // React state remembers whether Products or Categories is selected.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -479,7 +480,7 @@ function InventoryPage() {
   }
 
   return (
-    <main className="dashboard inventory-page">
+    <Reveal as="main" effect="fade" className="dashboard inventory-page">
       <input
         ref={inventoryFileInputRef}
         className="inventory-page__file-input"
@@ -489,12 +490,12 @@ function InventoryPage() {
         style={{ display: "none" }}
       />
 
-      <nav
+      <Reveal as="nav"
         className="inventory-tabs"
         role="tablist"
         aria-label="Inventory sections"
       >
-        <button
+        <PressButton
           type="button"
           role="tab"
           aria-selected={activeTab === "products"}
@@ -511,9 +512,9 @@ function InventoryPage() {
         >
           <Package size={17} aria-hidden="true" />
           <span>Products</span>
-        </button>
+        </PressButton>
 
-        <button
+        <PressButton
           type="button"
           role="tab"
           aria-selected={activeTab === "categories"}
@@ -530,8 +531,8 @@ function InventoryPage() {
         >
           <Tags size={17} aria-hidden="true" />
           <span>Categories</span>
-        </button>
-      </nav>
+        </PressButton>
+      </Reveal>
 
       {(accountError || inventoryError) && (
         <p className="inventory-page__notice inventory-page__notice--error" role="alert">
@@ -551,8 +552,8 @@ function InventoryPage() {
         <>
           <section aria-label="Inventory dashboard">
             <div className="stats-grid">
-              {inventoryStats.map((stat) => (
-                <StatCard
+              {inventoryStats.map((stat, index) => (
+                <StatCard position={index}
                   key={stat.label}
                   label={stat.label}
                   value={stat.value}
@@ -627,8 +628,8 @@ function InventoryPage() {
         <>
           <section aria-label="Inventory dashboard">
             <div className="stats-grid">
-              {categoryStats.map((stat) => (
-                <StatCard
+              {categoryStats.map((stat, index) => (
+                <StatCard position={index}
                   key={stat.label}
                   label={stat.label}
                   value={stat.value}
@@ -785,7 +786,7 @@ function InventoryPage() {
         onClose={() => setIsBarcodeScannerOpen(false)}
         onDetected={handleBarcodeDetected}
       />
-    </main>
+    </Reveal>
   );
 }
 

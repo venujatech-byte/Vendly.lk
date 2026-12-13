@@ -1,3 +1,4 @@
+import { ChartBar, ProgressBar, Reveal } from "./Motion";
 import {
   BadgeDollarSign,
   CircleDollarSign,
@@ -30,19 +31,19 @@ function SalesChannelPerformance({ report, isLoading }) {
   const totalRevenue = summary.productRevenueMinor ?? 0;
 
   return (
-    <section className="sales-channel-report" aria-labelledby="sales-channel-title">
+    <Reveal as="section" effect="fade" className="sales-channel-report" aria-labelledby="sales-channel-title">
       <div className="sales-channel-report__stats stats-grid">
-        <StatCard label="Recognized sales" value={String(summary.saleCount ?? 0)} icon={PackageCheck} tone="blue" />
-        <StatCard label="Units sold" value={String(summary.unitsSold ?? 0)} icon={Store} tone="orange" />
-        <StatCard label="Combined revenue" value={formatAnalyticsMoney(summary.productRevenueMinor)} icon={CircleDollarSign} tone="purple" />
-        <StatCard label="Gross profit" value={formatAnalyticsMoney(summary.grossProfitMinor)} icon={BadgeDollarSign} tone="green" />
+        <StatCard position={0} label="Recognized sales" value={String(summary.saleCount ?? 0)} icon={PackageCheck} tone="blue" />
+        <StatCard position={1} label="Units sold" value={String(summary.unitsSold ?? 0)} icon={Store} tone="orange" />
+        <StatCard position={2} label="Combined revenue" value={formatAnalyticsMoney(summary.productRevenueMinor)} icon={CircleDollarSign} tone="purple" />
+        <StatCard position={3} label="Gross profit" value={formatAnalyticsMoney(summary.grossProfitMinor)} icon={BadgeDollarSign} tone="green" />
       </div>
 
       {isLoading ? (
         <div className="sales-channel-report__empty">Loading sales-channel performance...</div>
       ) : (
         <>
-          <section className="sales-channel-report__channels" aria-label="Sales channel comparison">
+          <Reveal as="section" position={4} className="sales-channel-report__channels" aria-label="Sales channel comparison">
             {channels.map((channel) => {
               const Icon = channel.id === "online" ? Globe2 : Store;
               const share = totalRevenue ? Math.round((channel.productRevenueMinor / totalRevenue) * 100) : 0;
@@ -55,7 +56,7 @@ function SalesChannelPerformance({ report, isLoading }) {
                   </header>
                   <strong className="sales-channel-card__revenue">{formatAnalyticsMoney(channel.productRevenueMinor)}</strong>
                   <span className="sales-channel-card__share">{share}% of recognized revenue</span>
-                  <div className="sales-channel-card__bar"><i style={{ width: `${share}%` }} /></div>
+                  <div className="sales-channel-card__bar"><ProgressBar as="i" width={`${share}%`} /></div>
                   <dl>
                     <div><dt>Sales</dt><dd>{channel.saleCount}</dd></div>
                     <div><dt>Units</dt><dd>{channel.unitsSold}</dd></div>
@@ -68,9 +69,9 @@ function SalesChannelPerformance({ report, isLoading }) {
                 </article>
               );
             })}
-          </section>
+          </Reveal>
 
-          <section className="sales-channel-report__trend" aria-labelledby="sales-channel-trend-title">
+          <Reveal as="section" position={6} className="sales-channel-report__trend" aria-labelledby="sales-channel-trend-title">
             <header>
               <div><span>Last six months</span><h4 id="sales-channel-trend-title">Revenue by channel</h4></div>
               <div className="sales-channel-report__legend"><span className="is-online">Online orders</span><span className="is-shop">Physical shop</span></div>
@@ -82,18 +83,18 @@ function SalesChannelPerformance({ report, isLoading }) {
                 return (
                   <div className="sales-channel-report__month" key={month.month}>
                     <div className="sales-channel-report__bar-pair" title={`${monthLabel(month.month)}: online ${formatAnalyticsMoney(onlineValue)}, shop ${formatAnalyticsMoney(shopValue)}`}>
-                      <i className="is-online" style={{ height: `${Math.max((onlineValue / maximumMonthlyRevenue) * 100, onlineValue ? 5 : 0)}%` }} />
-                      <i className="is-shop" style={{ height: `${Math.max((shopValue / maximumMonthlyRevenue) * 100, shopValue ? 5 : 0)}%` }} />
+                      <ChartBar index={index} className="is-online" height={`${Math.max((onlineValue / maximumMonthlyRevenue) * 100, onlineValue ? 5 : 0)}%`} />
+                      <ChartBar index={index} className="is-shop" height={`${Math.max((shopValue / maximumMonthlyRevenue) * 100, shopValue ? 5 : 0)}%`} />
                     </div>
                     <span>{monthLabel(month.month)}</span>
                   </div>
                 );
               })}
             </div>
-          </section>
+          </Reveal>
         </>
       )}
-    </section>
+    </Reveal>
   );
 }
 

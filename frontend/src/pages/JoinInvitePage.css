@@ -22,7 +22,6 @@
   display: flex;
   flex-direction: column;
   gap: 22px;
-  animation: joinFadeIn 0.3s ease-out;
 }
 
 .join-card__header {
@@ -250,16 +249,5 @@ html[data-theme="dark"] .join-card__error-banner {
 @keyframes joinSpin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes joinFadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
   }
 }

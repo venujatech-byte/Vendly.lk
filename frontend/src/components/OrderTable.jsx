@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 // React state controls selected and expanded order rows.
 import { Fragment, useState } from "react";
 import OrderDetails from "./OrderDetails";
@@ -196,14 +197,14 @@ function OrderTable({
   }
 
   return (
-    <section className="orders-table-section" aria-label="Orders list">
+    <Reveal as="section" position={4} className="orders-table-section" aria-label="Orders list">
       {filterControls && (
         <div className="orders-table__filters-wrapper">
           {filterControls}
         </div>
       )}
       {selectedOrderIds.length > 0 && (
-        <div className="inventory-table__bulk-actions" role="toolbar" aria-label="Bulk selection actions">
+        <Reveal className="inventory-table__bulk-actions" role="toolbar" aria-label="Bulk selection actions">
           <div className="inventory-table__bulk-summary">
             <span className="inventory-table__bulk-badge">
               <CheckSquare size={13} aria-hidden="true" />
@@ -257,7 +258,7 @@ function OrderTable({
               <span>Export</span>
             </button>
           </div>
-        </div>
+        </Reveal>
       )}
       {/* Horizontal scrolling protects the table layout on narrow screens. */}
       <div className="orders-table__scroll">
@@ -289,7 +290,7 @@ function OrderTable({
           </thead>
 
           <tbody>
-            {pagination.pageItems.map((order) => {
+            {pagination.pageItems.map((order, rowIndex) => {
               // Row-specific display values for the current order.
               const isExpanded = expandedOrderId === order.id;
               const isSelected = selectedOrderIds.includes(order.id);
@@ -309,7 +310,7 @@ function OrderTable({
 
               return (
               <Fragment key={order.id}>
-              <tr
+              <Reveal as="tr" effect="fade" position={5 + rowIndex * 0.4} play={rowIndex < 12}
                className={[
                  isSelected ? "orders-table__row--selected" : "",
                  hasWarning ? "orders-table__row--warning" : "",
@@ -461,7 +462,7 @@ function OrderTable({
                       ]}
                     />
                   </td>
-                </tr>
+                </Reveal>
                 {/* Insert the detailed order information directly below its row. */}
                 {isExpanded && (
   <tr className="orders-table__details-row">
@@ -489,7 +490,7 @@ function OrderTable({
       </div>
 
       <TablePagination pagination={pagination} label="orders" />
-    </section>
+    </Reveal>
   );
 }
 

@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -508,7 +509,7 @@ export default function CustomerMessages({
   return (
     <section className={`customer-messages ${selectedId ? "customer-messages--selected" : ""}`}>
       <aside className="customer-messages__sidebar">
-        <div className="customer-messages__search-box">
+        <Reveal className="customer-messages__search-box">
           <div className="customer-messages__search">
             <Search size={15} aria-hidden="true" />
             <input
@@ -527,9 +528,9 @@ export default function CustomerMessages({
               </button>
             )}
           </div>
-        </div>
+        </Reveal>
 
-        <div className="customer-messages__conversation-list">
+        <Reveal position={2} className="customer-messages__conversation-list">
           <ShoppingMetrics sessions={sessions} />
           {listingGaps.length > 0 && (
             <details>
@@ -586,13 +587,13 @@ export default function CustomerMessages({
               {isLoadingMoreChats ? "Loading..." : "Show more chats"}
             </button>
           )}
-        </div>
+        </Reveal>
       </aside>
 
       <div className="customer-messages__chat">
         {selectedId && customer ? (
           <>
-            <header className="customer-messages__header">
+            <Reveal as="header" className="customer-messages__header">
               <button
                 className="customer-messages__back"
                 type="button"
@@ -654,7 +655,7 @@ export default function CustomerMessages({
                   <span>Delete</span>
                 </button>
               </div>
-            </header>
+            </Reveal>
 
             <div
               ref={messagesContainerRef}
@@ -710,7 +711,7 @@ export default function CustomerMessages({
                 const outgoing = ["seller", "assistant"].includes(message.role);
                 const isAi = message.role === "assistant";
                 return (
-                  <div
+                  <Reveal effect="message" play={message === conversation.messages.at(-1)}
                     key={message.id}
                     className={`customer-messages__bubble-row ${outgoing ? "is-outgoing" : "is-incoming"}`}
                   >
@@ -772,7 +773,7 @@ export default function CustomerMessages({
                         <time>{formatBubbleTime(message.createdAt)}</time>
                       </div>
                     </article>
-                  </div>
+                  </Reveal>
                 );
               })}
             </div>

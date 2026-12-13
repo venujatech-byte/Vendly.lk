@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useEffect, useState } from "react";
 import {
   ChevronDown,
@@ -83,7 +84,7 @@ function InventoryFilters({ categories = [], onApply, onReset, appliedFilters, a
   ].filter(Boolean).length;
 
   return (
-    <section className="inventory-filters filter-panel" aria-label="Inventory filters">
+    <Reveal as="section" position={4.5} className="inventory-filters filter-panel" aria-label="Inventory filters">
       {/* Mobile-only toggle button. */}
       <div className="inventory-filters__mobile-bar">
         <button
@@ -195,7 +196,7 @@ function InventoryFilters({ categories = [], onApply, onReset, appliedFilters, a
           </div>
         )}
       </form>
-    </section>
+    </Reveal>
   );
 }
 

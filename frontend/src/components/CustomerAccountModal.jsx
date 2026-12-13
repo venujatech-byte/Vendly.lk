@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -124,12 +125,12 @@ function CustomerAccountModal({ isOpen, onClose, user, storeCode, onOpenChat, on
   }
 
   return (
-    <div
+    <Reveal effect="fade"
       className="customer-account-backdrop"
       role="presentation"
       onMouseDown={(event) => event.target === event.currentTarget && onClose()}
     >
-      <section className="customer-account-modal" role="dialog" aria-modal="true" aria-label="Customer account">
+      <Reveal as="section" effect="pop" className="customer-account-modal" role="dialog" aria-modal="true" aria-label="Customer account">
         <header>
           <div>
             <UserRound size={20} />
@@ -390,8 +391,8 @@ function CustomerAccountModal({ isOpen, onClose, user, storeCode, onOpenChat, on
             Retry saving guest orders
           </button>
         )}
-      </section>
-    </div>
+      </Reveal>
+    </Reveal>
   );
 }
 

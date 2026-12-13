@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import {
   AlertCircle,
   AlertTriangle,
@@ -287,14 +288,14 @@ function StaffSettings({ businessId, currentRole }) {
       ) : (
         <>
           {errorMessage && (
-            <div className="staff-settings__alert staff-settings__alert--error" role="alert">
+            <Reveal effect="menu" className="staff-settings__alert staff-settings__alert--error" role="alert">
               <AlertCircle size={18} />
               <span>{errorMessage}</span>
-            </div>
+            </Reveal>
           )}
 
           {successMessage && (
-            <div className="staff-settings__alert staff-settings__alert--success" role="status">
+            <Reveal effect="menu" className="staff-settings__alert staff-settings__alert--success" role="status">
               <Check size={18} />
               <span style={{ flex: 1 }}>{successMessage}</span>
               {lastCreatedInviteToken && (
@@ -315,7 +316,7 @@ function StaffSettings({ businessId, currentRole }) {
                   )}
                 </button>
               )}
-            </div>
+            </Reveal>
           )}
 
           {/* Add Staff Section */}
@@ -396,7 +397,7 @@ function StaffSettings({ businessId, currentRole }) {
                   </div>
                 </div>
 
-                <div className="staff-settings__permissions-grid">
+                <Reveal effect="fade" className="staff-settings__permissions-grid">
                   {PERMISSION_OPTIONS.map((perm) => {
                     const isChecked = selectedModules.includes(perm.id);
                     return (
@@ -418,7 +419,7 @@ function StaffSettings({ businessId, currentRole }) {
                       </label>
                     );
                   })}
-                </div>
+                </Reveal>
               </div>
 
               <div className="staff-settings__form-actions">
@@ -592,7 +593,7 @@ function StaffSettings({ businessId, currentRole }) {
 
       {/* Edit Member Permissions Modal */}
       {editingMember && (
-        <div className="staff-settings__modal-backdrop" onClick={() => setEditingMember(null)}>
+        <Reveal effect="fade" className="staff-settings__modal-backdrop" onClick={() => setEditingMember(null)}>
           <div
             className="staff-settings__modal-content"
             onClick={(e) => e.stopPropagation()}
@@ -667,7 +668,7 @@ function StaffSettings({ businessId, currentRole }) {
                     </button>
                   </div>
                 </div>
-                <div className="staff-settings__permissions-grid">
+                <Reveal effect="fade" className="staff-settings__permissions-grid">
                   {PERMISSION_OPTIONS.map((perm) => {
                     const isChecked = editModules.includes(perm.id);
                     return (
@@ -689,7 +690,7 @@ function StaffSettings({ businessId, currentRole }) {
                       </label>
                     );
                   })}
-                </div>
+                </Reveal>
               </div>
             </div>
 
@@ -712,12 +713,12 @@ function StaffSettings({ businessId, currentRole }) {
               </button>
             </div>
           </div>
-        </div>
+        </Reveal>
       )}
 
       {/* Remove Member Confirmation Modal */}
       {memberToRemove && (
-        <div className="staff-settings__modal-backdrop" onClick={() => setMemberToRemove(null)}>
+        <Reveal effect="fade" className="staff-settings__modal-backdrop" onClick={() => setMemberToRemove(null)}>
           <div
             className="staff-settings__modal-content staff-settings__modal-content--sm"
             onClick={(e) => e.stopPropagation()}
@@ -761,7 +762,7 @@ function StaffSettings({ businessId, currentRole }) {
               </button>
             </div>
           </div>
-        </div>
+        </Reveal>
       )}
     </section>
   );

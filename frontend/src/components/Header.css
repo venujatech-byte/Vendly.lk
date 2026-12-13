@@ -820,44 +820,6 @@ html[data-theme="dark"] .header__notification-empty-icon {
 .header__notification-dropdown, 
 .header__settings-dropdown{
   transform-origin: top right;
-
-  animation:
-    dropdown-open 200ms
-    cubic-bezier(0.22, 1, 0.36, 1)
-    both;
-}
-
-@keyframes dropdown-open {
-  from {
-    opacity: 0;
-    transform:
-      translateY(-8px)
-      scale(0.96);
-  }
-
-  to {
-    opacity: 1;
-    transform:
-      translateY(0)
-      scale(1);
-  }
-}
-
-.header__dropdown-item{
-  animation:
-    dropdown-item-open 240ms ease-out both;
-}
-
-@keyframes dropdown-item-open {
-  from {
-    opacity: 0;
-    transform: translateX(-6px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

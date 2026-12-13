@@ -1,3 +1,4 @@
+import { Reveal } from "../components/Motion";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import ChatPaymentForm from "../components/ChatPaymentForm";
@@ -51,8 +52,8 @@ export default function WhatsAppPaymentPage() {
   }).format((payment?.balanceAmountMinor || 0) / 100);
 
   return (
-    <main className="storefront whatsapp-payment">
-      <div className="whatsapp-payment__body">
+    <Reveal as="main" effect="fade" className="storefront whatsapp-payment">
+      <Reveal position={1} className="whatsapp-payment__body">
         <img className="whatsapp-payment__logo" src={vendlyLogo} alt="Vendly.lk" width="106" />
         <h1>{text.bankTransferDetails}</h1>
         {error && <p role="alert">{error}</p>}
@@ -88,7 +89,7 @@ export default function WhatsAppPaymentPage() {
           </>
         )}
         <Link to={`/s/${encodeURIComponent(storeCode)}#contact`}>Contact the seller</Link>
-      </div>
-    </main>
+      </Reveal>
+    </Reveal>
   );
 }

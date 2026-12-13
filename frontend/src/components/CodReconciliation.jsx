@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import {
   AlertTriangle,
   Banknote,
@@ -325,34 +326,34 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
 
   if (error) {
     return (
-      <section className="cod-reconciliation cod-reconciliation--message" role="alert">
+      <Reveal as="section" effect="fade" className="cod-reconciliation cod-reconciliation--message" role="alert">
         COD reconciliation could not be loaded.
-      </section>
+      </Reveal>
     );
   }
 
   return (
-    <section className="cod-reconciliation" aria-labelledby="cod-title">
+    <Reveal as="section" effect="fade" className="cod-reconciliation" aria-labelledby="cod-title">
       <div className="cod-reconciliation__stats stats-grid">
-        <StatCard
+        <StatCard position={0}
           label="Expected settlement"
           value={formatAnalyticsMoney(summary.expectedSettlementMinor)}
           icon={CircleDollarSign}
           tone="blue"
         />
-        <StatCard
+        <StatCard position={1}
           label="Received"
           value={formatAnalyticsMoney(summary.receivedSettlementMinor)}
           icon={Banknote}
           tone="green"
         />
-        <StatCard
+        <StatCard position={2}
           label="Variance"
           value={formatAnalyticsMoney(summary.varianceMinor)}
           icon={WalletCards}
           tone="purple"
         />
-        <StatCard
+        <StatCard position={3}
           label="Overdue"
           value={String(summary.overdueCount ?? 0)}
           icon={AlertTriangle}
@@ -360,9 +361,9 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
         />
       </div>
 
-      <section className="orders-table-section cod-reconciliation__table-card">
+      <Reveal as="section" position={4} className="orders-table-section cod-reconciliation__table-card">
         <div className="orders-table__filters-wrapper">
-          <section className="cod-reconciliation__filters filter-panel" aria-label="COD reconciliation filters">
+          <Reveal as="section" position={4.5} className="cod-reconciliation__filters filter-panel" aria-label="COD reconciliation filters">
             <button
               className="filter-panel__mobile-toggle"
               type="button"
@@ -445,11 +446,11 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                 </button>
               </div>
             </div>
-          </section>
+          </Reveal>
         </div>
 
         {selectedOrderIds.length > 0 && (
-          <div className="inventory-table__bulk-actions cod-bulk-bar" role="toolbar" aria-label="Bulk reconciliation actions">
+          <Reveal className="inventory-table__bulk-actions cod-bulk-bar" role="toolbar" aria-label="Bulk reconciliation actions">
             <div className="inventory-table__bulk-summary">
               <span className="inventory-table__bulk-badge">
                 <CheckSquare size={13} aria-hidden="true" />
@@ -497,7 +498,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                 <span>Record Settlements ({selectedOrderIds.length})</span>
               </button>
             </div>
-          </div>
+          </Reveal>
         )}
 
         <div className="orders-table__scroll cod-reconciliation__table-shell">
@@ -594,18 +595,18 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
           </table>
           {!isLoading && <TablePagination pagination={pagination} label="COD orders" />}
         </div>
-      </section>
+      </Reveal>
 
       {/* Single Order Settlement Modal */}
       {editing && createPortal(
-        <div
+        <Reveal effect="fade"
           className="cod-reconciliation__overlay"
           role="presentation"
           onClick={(e) => {
             if (e.target === e.currentTarget) setEditing(null);
           }}
         >
-          <form className="cod-reconciliation__dialog" onSubmit={save}>
+          <Reveal as="form" effect="pop" className="cod-reconciliation__dialog" onSubmit={save}>
             <header>
               <div>
                 <span>Courier settlement</span>
@@ -701,21 +702,21 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                 {isSaving ? "Saving..." : "Save settlement"}
               </button>
             </footer>
-          </form>
-        </div>,
+          </Reveal>
+        </Reveal>,
         document.body,
       )}
 
       {/* Bulk Settlement Modal */}
       {isBulkModalOpen && createPortal(
-        <div
+        <Reveal effect="fade"
           className="cod-reconciliation__overlay"
           role="presentation"
           onClick={(e) => {
             if (e.target === e.currentTarget) setIsBulkModalOpen(false);
           }}
         >
-          <form className="cod-reconciliation__dialog cod-reconciliation__dialog--bulk" onSubmit={saveBulk}>
+          <Reveal as="form" effect="pop" className="cod-reconciliation__dialog cod-reconciliation__dialog--bulk" onSubmit={saveBulk}>
             <header>
               <div>
                 <span className="cod-bulk-modal-badge">
@@ -941,11 +942,11 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                   : `Record ${bulkItems.length} Settlements`}
               </button>
             </footer>
-          </form>
-        </div>,
+          </Reveal>
+        </Reveal>,
         document.body,
       )}
-    </section>
+    </Reveal>
   );
 }
 

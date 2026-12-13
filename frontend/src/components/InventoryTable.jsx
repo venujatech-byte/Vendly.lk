@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 // React tools manage repeated table rows and interactive component state.
 import { Fragment, useState } from "react";
 import {
@@ -110,7 +111,7 @@ function DescriptionPreview({ description }) {
 // Expanded content used only by products that have size variants.
 function SizeStockDetails({ product, onViewReviews, onAdjustStock, onEditProduct, onRemoveProduct }) {
   return (
-    <div className="inventory-table__size-details">
+    <Reveal className="inventory-table__size-details">
       {/* Size summary and seller actions. */}
       <header className="inventory-table__size-header">
         <div>
@@ -175,14 +176,14 @@ function SizeStockDetails({ product, onViewReviews, onAdjustStock, onEditProduct
         sizes={product.sizes}
         onAdjustStock={(variantId) => onAdjustStock?.(product, variantId)}
       />
-    </div>
+    </Reveal>
   );
 }
 
 // Expanded content for a simple product that does not have sizes.
 function SimpleProductDetails({ product, onViewReviews, onAdjustStock, onEditProduct, onRemoveProduct }) {
   return (
-    <div className="inventory-table__details">
+    <Reveal className="inventory-table__details">
       {/* Product description and photo gallery. */}
       <section className="inventory-table__description">
         <h3>Product Description</h3>
@@ -263,7 +264,7 @@ function SimpleProductDetails({ product, onViewReviews, onAdjustStock, onEditPro
           View Reviews
         </button>
       </section>
-    </div>
+    </Reveal>
   );
 }
 
@@ -322,7 +323,7 @@ function InventoryTable({
   }
 
   return (
-    <section
+    <Reveal as="section" position={4}
       className="orders-table-section inventory-table-section"
       aria-label="Inventory products"
     >
@@ -333,7 +334,7 @@ function InventoryTable({
       )}
       {/* Bulk actions appear only after one or more products are selected. */}
       {selectedProductIds.length > 0 && (
-        <div className="inventory-table__bulk-actions" role="toolbar" aria-label="Bulk selection actions">
+        <Reveal className="inventory-table__bulk-actions" role="toolbar" aria-label="Bulk selection actions">
           <div className="inventory-table__bulk-summary">
             <span className="inventory-table__bulk-badge">
               <CheckSquare size={13} aria-hidden="true" />
@@ -427,7 +428,7 @@ function InventoryTable({
               <span>Delete</span>
             </button>
           </div>
-        </div>
+        </Reveal>
       )}
 
       {/* Scroll wrapper keeps the wide inventory table usable on small screens. */}
@@ -585,7 +586,7 @@ function InventoryTable({
       </div>
 
       <TablePagination pagination={pagination} label="products" />
-    </section>
+    </Reveal>
   );
 }
 

@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useState } from "react";
 import { CircleAlert, Receipt, Upload, X } from "lucide-react";
 
@@ -69,14 +70,14 @@ function RecordPaymentModal({ order, onClose, onSubmit }) {
   }
 
   return (
-    <div className="record-payment" role="presentation">
+    <Reveal effect="fade" className="record-payment" role="presentation">
       <button
         className="record-payment__backdrop"
         type="button"
         aria-label="Close"
         onClick={onClose}
       />
-      <form className="record-payment__panel" onSubmit={submit}>
+      <Reveal as="form" effect="pop" className="record-payment__panel" onSubmit={submit}>
         <header>
           <span><Receipt size={20} /></span>
           <div>
@@ -171,8 +172,8 @@ function RecordPaymentModal({ order, onClose, onSubmit }) {
             {isWorking ? "Saving…" : "Confirm payment"}
           </button>
         </footer>
-      </form>
-    </div>
+      </Reveal>
+    </Reveal>
   );
 }
 

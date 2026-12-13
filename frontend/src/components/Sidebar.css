@@ -30,7 +30,6 @@
     width 240ms cubic-bezier(0.22, 1, 0.36, 1),
     padding 240ms cubic-bezier(0.22, 1, 0.36, 1);
   z-index: 90;
-  animation: sidebarSlideIn 650ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* Dark-theme sidebar background (previous gradient, no shadow) */
@@ -97,8 +96,6 @@ html[data-theme="dark"] .sidebar {
   text-align: center;
   margin-bottom: 24px;
   padding: 0;
-  opacity: 0;
-  animation: sidebarItemIn 450ms cubic-bezier(0.22, 1, 0.36, 1) 350ms forwards;
 }
 
 .sidebar__logo {
@@ -152,8 +149,6 @@ html[data-theme="dark"] .sidebar {
   text-align: left;
   text-decoration: none;
   cursor: pointer;
-  opacity: 0;
-  animation: sidebarItemIn 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   transition:
     color 160ms ease,
     background 160ms ease,
@@ -208,13 +203,6 @@ html[data-theme="dark"] .sidebar {
   box-shadow: 0 9px 20px rgba(0, 105, 208, 0.22);
 }
 
-/* Staggered entrance animation */
-.sidebar__link:nth-child(1) { animation-delay: 420ms; }
-.sidebar__link:nth-child(2) { animation-delay: 480ms; }
-.sidebar__link:nth-child(3) { animation-delay: 540ms; }
-.sidebar__link:nth-child(4) { animation-delay: 600ms; }
-.sidebar__link:nth-child(5) { animation-delay: 660ms; }
-.sidebar__link:nth-child(6) { animation-delay: 720ms; }
 
 /* --------------------------------------------------------------------------
    Footer / Current Business Selector
@@ -226,8 +214,6 @@ html[data-theme="dark"] .sidebar {
   gap: 10px;
   margin-top: auto;
   padding-top: 12px;
-  opacity: 0;
-  animation: sidebarItemIn 450ms cubic-bezier(0.22, 1, 0.36, 1) 800ms forwards;
 }
 
 .sidebar__footer:empty {
@@ -333,7 +319,6 @@ html[data-theme="dark"] .sidebar {
   color: var(--color-text);
   background: var(--color-surface);
   box-shadow: 0 18px 42px rgba(0, 19, 43, 0.3);
-  animation: sidebar-profile-open 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sidebar__profile-menu button {
@@ -379,41 +364,9 @@ html[data-theme="dark"] .sidebar {
   bottom: 0;
 }
 
-@keyframes sidebar-profile-open {
-  from {
-    opacity: 0;
-    transform: translateY(7px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
 /* --------------------------------------------------------------------------
    Animations & Keyframes
    -------------------------------------------------------------------------- */
-@keyframes sidebarSlideIn {
-  from {
-    opacity: 0;
-    transform: translateX(-40px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes sidebarItemIn {
-  from {
-    opacity: 0;
-    transform: translateX(-18px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .sidebar,

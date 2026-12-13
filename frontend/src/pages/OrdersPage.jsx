@@ -1,3 +1,4 @@
+import { PressButton, Reveal } from "../components/Motion";
 // Icons used by the order statistics and export button.
 import { escapeCsvCell } from "../utils/csv.js";
 import {
@@ -536,14 +537,14 @@ function OrdersPage() {
   }, [setSearchParameters]);
 
   return (
-    <main className="dashboard orders-page">
+    <Reveal as="main" effect="fade" className="dashboard orders-page">
       {/* View section tabs at the top */}
-      <nav
+      <Reveal as="nav"
         className="orders-view-tabs"
         role="tablist"
         aria-label="Order sections"
       >
-        <button
+        <PressButton
           type="button"
           role="tab"
           aria-selected={activeTab === "onlineOrders"}
@@ -552,9 +553,9 @@ function OrdersPage() {
         >
           <GlobeCheck size={17} aria-hidden="true" />
           <span>Online Orders</span>
-        </button>
+        </PressButton>
 
-        <button
+        <PressButton
           type="button"
           role="tab"
           aria-selected={activeTab === "shopOrders"}
@@ -563,9 +564,9 @@ function OrdersPage() {
         >
           <Store size={17} aria-hidden="true" />
           <span>Shop Sales</span>
-        </button>
+        </PressButton>
 
-        <button
+        <PressButton
           type="button"
           role="tab"
           aria-selected={activeTab === "warrantyClaims"}
@@ -574,16 +575,16 @@ function OrdersPage() {
         >
           <ShieldCheck size={17} aria-hidden="true" />
           <span>Warranty claims</span>
-        </button>
-      </nav>
+        </PressButton>
+      </Reveal>
 
       {activeTab === "onlineOrders" && (
         <>
           {/* Order status summary cards. */}
           <section aria-labelledby="order-dashboard-title">
             <div className="order-stats-grid">
-              {orderStats2.map((stat) => (
-                <StatCard2
+              {orderStats2.map((stat, index) => (
+                <StatCard2 position={index}
                   key={stat.label}
                   label={stat.label}
                   value={stat.value}
@@ -687,8 +688,8 @@ function OrdersPage() {
         <>
           <section aria-label="Shop sales summary">
             <div className="stats-grid shop-sales-stats">
-              {shopStats.map((stat) => (
-                <StatCard
+              {shopStats.map((stat, index) => (
+                <StatCard position={index}
                   key={stat.label}
                   label={stat.label}
                   value={stat.value}
@@ -820,7 +821,7 @@ function OrdersPage() {
         onClose={closeOrdersExportModal}
         onExport={handleExport}
       />
-    </main>
+    </Reveal>
   );
 }
 

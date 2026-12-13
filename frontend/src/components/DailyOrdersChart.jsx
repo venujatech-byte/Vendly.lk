@@ -1,3 +1,5 @@
+import { m } from "motion/react";
+import { useChartMotion } from "./Motion";
 import { useMemo, useState } from "react";
 import "./AnalyticsChart.css";
 
@@ -43,6 +45,7 @@ function formatShortDate(dateString) {
 }
 
 export default function DailyOrdersChart({ data = [] }) {
+  const { enabled, transition } = useChartMotion();
   const [hoveredIndex, setHoveredIndex] = useState(null);
 
   const totalOrders = useMemo(() => {
@@ -179,11 +182,12 @@ export default function DailyOrdersChart({ data = [] }) {
 
                 {/* Active Data Bar */}
                 {item.count > 0 && (
-                  <rect
+                  <m.rect
+                    initial={enabled ? { height: 0, attrY: padTop + chartHeight } : false}
+                    animate={{ height: barHeight, attrY: barY }}
+                    transition={{ ...transition, delay: transition.delay ? transition.delay + index * 0.055 : 0 }}
                     x={barX}
-                    y={barY}
                     width={barWidth}
-                    height={barHeight}
                     rx="6"
                     ry="6"
                     fill={isHovered ? "url(#dailyOrdersBarGradHover)" : "url(#dailyOrdersBarGrad)"}

@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { escapeCsvCell } from "../utils/csv.js";
 import {
   Bot,
@@ -925,7 +926,7 @@ function BusinessAssistant({ isOpen, onToggle, onClose }) {
       </button>
 
       {(isListening || isHoldingVoiceButton || isTranscribing) && (
-        <div className="business-assistant__voice-overlay" aria-live="polite">
+        <Reveal effect="fade" className="business-assistant__voice-overlay" aria-live="polite">
           <div className="business-assistant__voice-orb"><Mic aria-hidden="true" /></div>
           <p className="business-assistant__voice-label">
             {isTranscribing ? "Transcribing…" : "Listening…"}
@@ -940,11 +941,11 @@ function BusinessAssistant({ isOpen, onToggle, onClose }) {
                 ? "Using browser speech recognition · release to finish"
                 : "Live preview · Groq Whisper verifies the final text"}
           </p>
-        </div>
+        </Reveal>
       )}
 
       {isOpen && (
-        <section
+        <Reveal as="section" effect="pop"
           className="business-assistant"
           role="dialog"
           aria-label="Business Assistant"
@@ -993,7 +994,7 @@ function BusinessAssistant({ isOpen, onToggle, onClose }) {
             aria-live="polite"
           >
             {messages.map((message) => (
-              <article
+              <Reveal as="article" effect="message" play={message === messages.at(-1)}
                 className={`business-assistant__message business-assistant__message--${message.role}`}
                 key={message.id}
               >
@@ -1123,7 +1124,7 @@ function BusinessAssistant({ isOpen, onToggle, onClose }) {
                     ))}
                   </div>
                 )}
-              </article>
+              </Reveal>
             ))}
 
             {isSending && (
@@ -1166,7 +1167,7 @@ function BusinessAssistant({ isOpen, onToggle, onClose }) {
               <Send aria-hidden="true" />
             </button>
           </form>
-        </section>
+        </Reveal>
       )}
     </>
   );

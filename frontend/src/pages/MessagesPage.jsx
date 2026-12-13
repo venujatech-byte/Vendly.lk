@@ -1,3 +1,4 @@
+import { Reveal } from "../components/Motion";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../context/authContextValue";
 import CustomerMessages from "../components/CustomerMessages";
@@ -9,11 +10,11 @@ export default function MessagesPage() {
   const requestedSessionId = searchParams.get("session") || "";
 
   return (
-    <main className="messages-page">
+    <Reveal as="main" effect="fade" className="messages-page">
       <CustomerMessages
         businessId={business?.id}
         initialSessionId={requestedSessionId}
       />
-    </main>
+    </Reveal>
   );
 }

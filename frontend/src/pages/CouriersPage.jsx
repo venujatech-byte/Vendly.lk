@@ -1,3 +1,4 @@
+import { Reveal } from "../components/Motion";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   CircleCheckBig,
@@ -241,7 +242,7 @@ function CouriersPage() {
   }, [business?.id]);
 
   return (
-    <main className="dashboard couriers-page">
+    <Reveal as="main" effect="fade" className="dashboard couriers-page">
       <input
         ref={templateInputReference}
         type="file"
@@ -252,17 +253,17 @@ function CouriersPage() {
 
       <section className="courier-stats" aria-label="Courier summary" style={{ marginTop: "18px" }}>
         <div className="stats-grid">
-          {courierStats.map((stat) => (
-            <StatCard key={stat.label} {...stat} />
+          {courierStats.map((stat, index) => (
+            <StatCard position={index} key={stat.label} {...stat} />
           ))}
         </div>
       </section>
 
       {!isLoading && <CourierDeliveryFeeMap couriers={couriers} />}
 
-      <section className="orders-table-section courier-table-card">
+      <Reveal as="section" position={4} className="orders-table-section courier-table-card">
         <div className="orders-table__filters-wrapper">
-          <div className="filter-panel courier-table__toolbar" style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
+          <Reveal position={4.5} className="filter-panel courier-table__toolbar" style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
             <div className="filter-panel__extra-actions" style={{ marginLeft: "auto" }}>
               <div className="page__actions">
                 <button
@@ -277,7 +278,7 @@ function CouriersPage() {
                 </button>
               </div>
             </div>
-          </div>
+          </Reveal>
         </div>
         {isLoading && couriers.length === 0 ? null : (
           <>
@@ -377,7 +378,7 @@ function CouriersPage() {
       <TablePagination pagination={pagination} label="couriers" />
     </>
   )}
-      </section>
+      </Reveal>
 
       {errorMessage && <p className="management-page__notice" role="alert">{errorMessage}</p>}
 
@@ -398,7 +399,7 @@ function CouriersPage() {
         onClose={() => setEditingCourier(null)}
         onUpdated={replaceCourier}
       />
-    </main>
+    </Reveal>
   );
 }
 

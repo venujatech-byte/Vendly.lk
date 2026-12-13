@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useEffect, useMemo, useState } from "react";
 import { MapPinned, Truck } from "lucide-react";
 
@@ -144,7 +145,7 @@ function CourierDeliveryFeeMap({ couriers }) {
 
   return (
     <section className="courier-fee-map" aria-labelledby="courier-fee-map-title">
-      <div className="courier-fee-map__header">
+      <Reveal position={6} className="courier-fee-map__header">
         <div>
           <span className="courier-fee-map__eyebrow">
             <MapPinned size={15} aria-hidden="true" /> District pricing
@@ -168,10 +169,10 @@ function CourierDeliveryFeeMap({ couriers }) {
             ))}
           </select>
         </label>
-      </div>
+      </Reveal>
 
       <div className="courier-fee-map__body">
-        <div className="courier-fee-map__visual-card">
+        <Reveal position={7} className="courier-fee-map__visual-card">
           <div className="courier-fee-map__selected-summary">
             <span>{selectedCourier?.name ?? "Select a courier"}</span>
             <strong>{districtLabel}: {money(districtFee(selectedCourier, selectedDistrict))}</strong>
@@ -189,9 +190,9 @@ function CourierDeliveryFeeMap({ couriers }) {
             <i aria-hidden="true" />
             <span>Higher fee</span>
           </div>
-        </div>
+        </Reveal>
 
-        <aside className="courier-fee-map__comparison">
+        <Reveal as="aside" position={8} className="courier-fee-map__comparison">
           <div className="courier-fee-map__comparison-heading">
             <div>
               <span>Selected district</span>
@@ -244,7 +245,7 @@ function CourierDeliveryFeeMap({ couriers }) {
             <span className="courier-fee-map__note-dot" aria-hidden="true" />
             A “common fee” is the courier’s fallback first-1 kg price when that district has no custom price.
           </div>
-        </aside>
+        </Reveal>
       </div>
     </section>
   );

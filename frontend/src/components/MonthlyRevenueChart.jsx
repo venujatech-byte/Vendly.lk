@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { m } from "motion/react";
+import { useChartMotion } from "./Motion";
+import { useId, useMemo, useState } from "react";
 import { formatAnalyticsMoney } from "../services/analyticsService";
 import "./AnalyticsChart.css";
 
@@ -60,6 +62,8 @@ function getSmoothSplinePath(points) {
 }
 
 export default function MonthlyRevenueChart({ data = [] }) {
+  const revealId = useId();
+  const { enabled, transition } = useChartMotion(0, 0.48);
   const [hoveredIndex, setHoveredIndex] = useState(null);
 
   const totalRevenueMinor = useMemo(() => {
@@ -130,6 +134,11 @@ export default function MonthlyRevenueChart({ data = [] }) {
           preserveAspectRatio="none"
         >
           <defs>
+            {/* One moving edge keeps the fill, curve and points together. */}
+            <clipPath id={revealId}>
+              <m.rect x={0} y={0} height={height} initial={enabled ? { width: 0 } : false}
+                animate={{ width }} transition={{ ...transition, duration: enabled ? 1.28 : 0, ease: [0.3, 0.1, 0.25, 1] }} />
+            </clipPath>
             <linearGradient id="monthlyRevenueAreaGrad" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.38" />
               <stop offset="45%" stopColor="#2563eb" stopOpacity="0.14" />
@@ -174,7 +183,7 @@ export default function MonthlyRevenueChart({ data = [] }) {
             <path
               d={areaPath}
               fill="url(#monthlyRevenueAreaGrad)"
-              className="analytics-chart-area-path"
+              clipPath={`url(#${revealId})`} className="analytics-chart-area-path"
             />
           )}
 
@@ -188,7 +197,7 @@ export default function MonthlyRevenueChart({ data = [] }) {
               strokeLinecap="round"
               strokeLinejoin="round"
               filter="url(#lineGlow)"
-              className="analytics-chart-spline-line"
+              clipPath={`url(#${revealId})`} className="analytics-chart-spline-line"
             />
           )}
 
@@ -249,7 +258,7 @@ export default function MonthlyRevenueChart({ data = [] }) {
                   fill="#ffffff"
                   stroke={isHovered ? "#1d4ed8" : "#2563eb"}
                   strokeWidth={isHovered ? "3" : "2.5"}
-                  className="analytics-point-circle"
+                  clipPath={`url(#${revealId})`} className="analytics-point-circle"
                 />
 
                 {/* X-Axis Month Label */}

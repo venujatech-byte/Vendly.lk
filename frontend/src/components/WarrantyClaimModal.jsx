@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { Calculator, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -124,14 +125,14 @@ export default function WarrantyClaimModal({
   }
 
   return createPortal(
-    <div
+    <Reveal effect="fade"
       className="shop-modal-backdrop"
       role="presentation"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <form className="warranty-modal" onSubmit={submit}>
+      <Reveal as="form" effect="pop" className="warranty-modal" onSubmit={submit}>
         <header className="warranty-modal__header">
           <div>
             <h2>New warranty claim</h2>
@@ -326,8 +327,8 @@ export default function WarrantyClaimModal({
             {saving ? "Saving..." : "Create claim"}
           </button>
         </footer>
-      </form>
-    </div>,
+      </Reveal>
+    </Reveal>,
     document.body,
   );
 }

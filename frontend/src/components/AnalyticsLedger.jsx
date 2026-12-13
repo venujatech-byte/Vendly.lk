@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import {
   BanknoteArrowDown,
   BanknoteArrowUp,
@@ -111,23 +112,23 @@ function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
   }
 
   if (error) {
-    return <section className="analytics-ledger analytics-ledger--message" role="alert">The transaction ledger could not be loaded.</section>;
+    return <Reveal as="section" effect="fade" className="analytics-ledger analytics-ledger--message" role="alert">The transaction ledger could not be loaded.</Reveal>;
   }
 
   return (
-    <section className="analytics-ledger" aria-labelledby="ledger-title">
+    <Reveal as="section" effect="fade" className="analytics-ledger" aria-labelledby="ledger-title">
       {exportError && <p className="analytics-ledger__export-error" role="alert">{exportError}</p>}
 
       <div className="analytics-ledger__stats stats-grid" aria-label="Filtered ledger totals">
-        <StatCard label="Transactions" value={String(filteredEntries.length)} icon={ReceiptText} tone="blue" />
-        <StatCard label="Money in" value={formatAnalyticsMoney(filteredSummary.creditMinor)} icon={BanknoteArrowUp} tone="green" />
-        <StatCard label="Money out" value={formatAnalyticsMoney(filteredSummary.debitMinor)} icon={BanknoteArrowDown} tone="red" />
-        <StatCard label="Net movement" value={formatAnalyticsMoney(filteredSummary.netMinor)} icon={WalletCards} tone="purple" />
+        <StatCard position={0} label="Transactions" value={String(filteredEntries.length)} icon={ReceiptText} tone="blue" />
+        <StatCard position={1} label="Money in" value={formatAnalyticsMoney(filteredSummary.creditMinor)} icon={BanknoteArrowUp} tone="green" />
+        <StatCard position={2} label="Money out" value={formatAnalyticsMoney(filteredSummary.debitMinor)} icon={BanknoteArrowDown} tone="red" />
+        <StatCard position={3} label="Net movement" value={formatAnalyticsMoney(filteredSummary.netMinor)} icon={WalletCards} tone="purple" />
       </div>
 
-      <section className="orders-table-section analytics-ledger__table-card">
+      <Reveal as="section" position={4} className="orders-table-section analytics-ledger__table-card">
         <div className="orders-table__filters-wrapper">
-          <section className="analytics-ledger__filters filter-panel" aria-label="Ledger filters">
+          <Reveal as="section" position={4.5} className="analytics-ledger__filters filter-panel" aria-label="Ledger filters">
             <button
               className="filter-panel__mobile-toggle"
               type="button"
@@ -220,7 +221,7 @@ function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
                 </div>
               </div>
             </div>
-          </section>
+          </Reveal>
         </div>
 
         <div className="orders-table__scroll analytics-ledger__table-shell">
@@ -250,7 +251,7 @@ function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
         </table>
         {!isLoading && <TablePagination pagination={pagination} label="transactions" />}
         </div>
-      </section>
+      </Reveal>
 
       <p className="analytics-ledger__note">This activity ledger is derived from Vendly sales, warranty and stock-in records. It is not a bank statement or a double-entry accounting report.</p>
 
@@ -260,7 +261,7 @@ function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
         onClose={() => setIsAddModalOpen(false)}
         onSuccess={() => onRefresh?.()}
       />
-    </section>
+    </Reveal>
   );
 }
 

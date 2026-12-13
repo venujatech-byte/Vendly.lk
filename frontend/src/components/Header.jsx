@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 // Icons used by global search, theme controls, notifications, and the profile.
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -589,7 +590,7 @@ function Header({
           </button>
 
           {isNotiPanelOpen && (
-            <div className="header__notification-dropdown" role="menu">
+            <Reveal effect="menu" className="header__notification-dropdown" role="menu">
               <div className="header__notification-heading">
                 <div className="header__notification-heading-left">
                   <strong>Notifications</strong>
@@ -702,7 +703,7 @@ function Header({
                   })
                 )}
               </div>
-            </div>
+            </Reveal>
           )}
         </div>
 
@@ -730,7 +731,7 @@ function Header({
           </button>
 
           {isProfileMenuOpen && (
-            <div className="header__profile-dropdown" role="menu">
+            <Reveal effect="menu" className="header__profile-dropdown" role="menu">
               <button
                 className="header__dropdown-item"
                 type="button"
@@ -788,7 +789,7 @@ function Header({
                 <LogOut size={17} aria-hidden="true" />
                 Log out
               </button>
-            </div>
+            </Reveal>
           )}
         </div>
       </div>

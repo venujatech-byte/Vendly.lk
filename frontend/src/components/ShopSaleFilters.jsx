@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { ChevronDown, Funnel, RotateCcw, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import DateRangePicker from "./DateRangePicker";
@@ -52,7 +53,7 @@ export default function ShopSaleFilters({ onChange, appliedFilters, actions }) {
   }
 
   return (
-    <section className="shop-sale-filters filter-panel" aria-label="Shop sales filters">
+    <Reveal as="section" position={4.5} className="shop-sale-filters filter-panel" aria-label="Shop sales filters">
       <button className="shop-sale-filters__toggle filter-panel__mobile-toggle" type="button" onClick={() => setOpen(!open)} aria-expanded={open}>
         <span><Funnel size={17} aria-hidden="true" />{open ? "Hide filters" : "Show filters"}</span>
         <ChevronDown className={open ? "is-open" : ""} size={18} aria-hidden="true" />
@@ -88,6 +89,6 @@ export default function ShopSaleFilters({ onChange, appliedFilters, actions }) {
           </div>
         )}
       </form>
-    </section>
+    </Reveal>
   );
 }

@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock,
@@ -598,7 +599,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
               </button>
 
               {isCourierPickerOpen && courierQuotes.length > 0 && (
-                <div className="order-dialog__courier-popover">
+                <Reveal effect="menu" className="order-dialog__courier-popover">
                   <div className="order-dialog__courier-popover-title">Select Courier Service</div>
                   {courierQuotes.map((quote, index) => (
                     <button
@@ -618,7 +619,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
                       <b className="order-dialog__courier-option-price">{money(quote.deliveryFeeMinor / 100)}</b>
                     </button>
                   ))}
-                </div>
+                </Reveal>
               )}
             </div>
 
@@ -633,8 +634,8 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
       )}
     </ModalShell>
 
-    {isOpen && isCheckoutOpen && <div className="order-summary__backdrop" role="presentation">
-      <section className="order-summary" role="dialog" aria-modal="true" aria-labelledby="order-summary-title">
+    {isOpen && isCheckoutOpen && <Reveal effect="fade" className="order-summary__backdrop" role="presentation">
+      <Reveal as="section" effect="pop" className="order-summary" role="dialog" aria-modal="true" aria-labelledby="order-summary-title">
         <header>
           <div className="order-summary__heading">
             <span className="order-summary__heading-icon"><ShoppingBag size={18} /></span>
@@ -746,8 +747,8 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
             <button type="button" onClick={createConfirmedOrder} disabled={isSaving}>{isSaving ? "Creating..." : "Create order"}</button>
           </div>
         </footer>
-      </section>
-    </div>}
+      </Reveal>
+    </Reveal>}
     {isOpen && receiptOrder && <OrderReceipt business={business} order={receiptOrder} closeLabel="Return to Orders" onClose={onClose} />}
   </>;
 }

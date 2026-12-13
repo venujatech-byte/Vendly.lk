@@ -1,3 +1,4 @@
+import { Reveal } from "../components/Motion";
 import {
   ArrowRight,
   BarChart2,
@@ -151,8 +152,8 @@ function OverviewPage() {
   );
 
   return (
-    <main className="dashboard overview-page">
-      <section className="overview-hero" aria-labelledby="overview-title">
+    <Reveal as="main" effect="fade" className="dashboard overview-page">
+      <Reveal as="section" className="overview-hero" aria-labelledby="overview-title">
         <div>
           <span className="overview-hero__eyebrow">Business Overview</span>
           <h2 id="overview-title">Welcome Back, {businessName}</h2>
@@ -163,11 +164,11 @@ function OverviewPage() {
           <span><CircleCheck size={16} /> <strong>{performance.deliverySuccessPercent ?? 0}%</strong> delivery success</span>
           <Link to="/analytics">View analytics <ArrowRight size={15} /></Link>
         </div>
-      </section>
+      </Reveal>
 
       {/* 4 Premier Store KPI StatCards */}
       <section className="overview-kpis" aria-label="Key store metrics">
-        <StatCard
+        <StatCard position={0}
           label="Total Revenue"
           value={formatAnalyticsMoney(financials.productRevenueMinor)}
           icon={DollarSign}
@@ -175,7 +176,7 @@ function OverviewPage() {
           trend={formatTrendPercent(monthOverMonth.revenuePercent)}
           trendLabel="vs last month"
         />
-        <StatCard
+        <StatCard position={1}
           label="Total Orders"
           value={(analytics?.orderCounts?.all ?? 0).toLocaleString()}
           icon={ShoppingCart}
@@ -183,7 +184,7 @@ function OverviewPage() {
           trend={formatTrendPercent(monthOverMonth.ordersPercent)}
           trendLabel="vs last month"
         />
-        <StatCard
+        <StatCard position={2}
           label="Customers"
           value={(analytics?.customers?.total ?? 0).toLocaleString()}
           icon={Users}
@@ -191,7 +192,7 @@ function OverviewPage() {
           trend={formatTrendPercent(monthOverMonth.customersPercent)}
           trendLabel="vs last month"
         />
-        <StatCard
+        <StatCard position={3}
           label="Conversion Rate"
           value={`${performance.deliverySuccessPercent ?? 0}%`}
           icon={BarChart2}
@@ -208,21 +209,21 @@ function OverviewPage() {
       )}
 
       <section aria-labelledby="order-dashboard-title">
-        <div className="overview-section-heading">
+        <Reveal position={3.5} className="overview-section-heading">
           <div>
             <h2 id="order-dashboard-title">Order dashboard</h2>
           </div>
           <Link to="/orders">Manage orders <ArrowRight size={15} /></Link>
-        </div>
+        </Reveal>
         <div className="stats-grid overview-order-stats">
-          {orderStats.map((stat) => (
-            <StatCard key={stat.label} {...stat} />
+          {orderStats.map((stat, index) => (
+            <StatCard position={5 + index * 0.55} key={stat.label} {...stat} />
           ))}
         </div>
       </section>
 
       <section className="overview-layout" aria-label="Business actions and performance">
-        <article className="overview-panel overview-panel--work">
+        <Reveal as="article" position={7} className="overview-panel overview-panel--work">
           <header className="overview-panel__header">
             <div>
               <h3>Today&apos;s work centre</h3>
@@ -239,9 +240,9 @@ function OverviewPage() {
               </Link>
             ))}
           </div>
-        </article>
+        </Reveal>
 
-        <article className="overview-panel overview-panel--performance">
+        <Reveal as="article" position={7.5} className="overview-panel overview-panel--performance">
           <header className="overview-panel__header">
             <div>
               <h3>Business performance</h3>
@@ -254,11 +255,11 @@ function OverviewPage() {
             <div><WalletCards /><span>Average order</span><strong>{formatAnalyticsMoney(financials.averageOrderValueMinor)}</strong></div>
             <div><Users /><span>Customers</span><strong>{analytics?.customers?.total ?? 0}</strong></div>
           </div>
-        </article>
+        </Reveal>
       </section>
 
       <section className="overview-layout overview-layout--lower" aria-label="Recent orders and inventory insights">
-        <article className="overview-panel overview-panel--orders">
+        <Reveal as="article" position={9} className="overview-panel overview-panel--orders">
           <header className="overview-panel__header">
             <div>
               <h3>Recent orders</h3>
@@ -279,9 +280,9 @@ function OverviewPage() {
               ))
             )}
           </div>
-        </article>
+        </Reveal>
 
-        <article className="overview-panel overview-panel--products">
+        <Reveal as="article" position={9.5} className="overview-panel overview-panel--products">
           <header className="overview-panel__header">
             <div>
               <h3>Top products</h3>
@@ -331,9 +332,9 @@ function OverviewPage() {
               })
             )}
           </div>
-        </article>
+        </Reveal>
       </section>
-    </main>
+    </Reveal>
   );
 }
 

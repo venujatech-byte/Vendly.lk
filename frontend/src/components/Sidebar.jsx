@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { hasPermission } from "../utils/permissions";
 import "./Sidebar.css";
 import vendlyLogo from "../assets/vendly-logo.png";
@@ -66,7 +67,7 @@ function Sidebar({ isCollapsed, onOpenProfile, onOpenSettings }) {
   return (
     <aside id="sidebar-navigation" className={`sidebar ${isCollapsed ? "sidebar--collapsed" : ""}`} >
       {/* Brand logo and dashboard subtitle matching customer storefront style */}
-      <div className="sidebar__top">
+      <Reveal effect="fade" className="sidebar__top">
         <div className="sidebar__logo">
           <img
             className="sidebar__logo-image"
@@ -75,9 +76,9 @@ function Sidebar({ isCollapsed, onOpenProfile, onOpenSettings }) {
           />
         </div>
         <small className="sidebar__subtitle">Seller Dashboard</small>
-      </div>
+      </Reveal>
       {/* Main navigation links. NavLink reports which route is active. */}
-      <nav className="sidebar__navigation">
+      <Reveal as="nav" effect="sidebar" position={1} className="sidebar__navigation">
         {navigationItems.map((item) => {
           const openChat = item.path === "/analytics" && chatOnly;
           if (!openChat && !hasPermission(membership, item.permission)) return null;
@@ -99,19 +100,19 @@ function Sidebar({ isCollapsed, onOpenProfile, onOpenSettings }) {
             </NavLink>
           );
         })}
-      </nav>
+      </Reveal>
 
      {/* Keep the business switcher anchored at the bottom of the sidebar. */}
-     <div className="sidebar__footer" ref={profileMenuReference}>
+     <Reveal effect="fade" position={3} className="sidebar__footer" ref={profileMenuReference}>
   {isProfileMenuOpen && (
-    <div className="sidebar__profile-menu" role="menu">
+    <Reveal effect="menu" className="sidebar__profile-menu" role="menu">
       <button type="button" onClick={() => { setIsProfileMenuOpen(false); onOpenProfile(); }} role="menuitem"><UserRound size={16} />My Profile</button>
       <button type="button" onClick={() => openSettings("staff")} role="menuitem"><UsersRound size={16} />Staff & permissions</button>
       <button type="button" onClick={() => openSettings("plan")} role="menuitem"><Sparkles size={16} />Current plan</button>
       <button type="button" onClick={() => openSettings("billing")} role="menuitem"><CreditCard size={16} />Billing</button>
       <button type="button" onClick={() => openSettings("general")} role="menuitem"><Settings size={16} />All settings</button>
       <button className="sidebar__profile-menu-danger" type="button" onClick={logoutUser} role="menuitem"><LogOut size={16} />Log out</button>
-    </div>
+    </Reveal>
   )}
   <button
     className="sidebar__business"
@@ -136,7 +137,7 @@ function Sidebar({ isCollapsed, onOpenProfile, onOpenSettings }) {
       aria-hidden="true"
     />
   </button>
-</div>
+</Reveal>
     </aside>
   );
 }

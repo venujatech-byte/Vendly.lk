@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, X } from "lucide-react";
 import "./DateRangePicker.css";
@@ -344,7 +345,7 @@ export default function DateRangePicker({
 
       {/* Popover Backdrop on Mobile */}
       {isOpen && (
-        <div
+        <Reveal effect="fade"
           className="date-range-picker__backdrop"
           onClick={handleCancel}
           aria-hidden="true"
@@ -353,7 +354,7 @@ export default function DateRangePicker({
 
       {/* Popover Card */}
       {isOpen && (
-        <div
+        <Reveal
           className={`date-range-picker__popover date-range-picker__popover--${align}`}
           role="dialog"
           aria-label="Date range selector"
@@ -565,7 +566,7 @@ export default function DateRangePicker({
               </button>
             </div>
           </footer>
-        </div>
+        </Reveal>
       )}
     </div>
   );

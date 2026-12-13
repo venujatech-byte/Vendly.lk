@@ -1,3 +1,4 @@
+import { Reveal } from "../components/Motion";
 import { escapeCsvCell } from "../utils/csv.js";
 import { Activity, Building2, Download, Gauge, MessageSquare, Package, RefreshCw, Search, ShoppingCart, UserRound, Wifi, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -102,17 +103,17 @@ function PlatformAdminPage() {
   }
 
   return (
-    <main className="platform-admin-page">
-      <section className="platform-admin-page__hero">
+    <Reveal as="main" effect="fade" className="platform-admin-page">
+      <Reveal as="section" className="platform-admin-page__hero">
         <div><span>Vendly internal</span><h1>Seller dashboard</h1><p>Registered businesses and their current platform activity.</p></div>
-      </section>
+      </Reveal>
 
-      <section className="platform-admin-page__server-card" aria-label="AWS server health">
+      <Reveal as="section" position={1} className="platform-admin-page__server-card" aria-label="AWS server health">
         <header><div><h2><Activity size={18} /> AWS server health</h2><p>{serverHealth?.region ? `${serverHealth.region} · ${serverHealth.instanceId}` : "Live EC2 and CloudWatch status"}</p></div><span className={`platform-admin-page__server-status platform-admin-page__server-status--${serverHealth?.status ?? "loading"}`}>{serverHealth?.status ?? "loading"}</span></header>
         {!serverHealth?.configured ? <p className="platform-admin-page__server-note">{serverHealth?.message ?? "Loading AWS monitoring…"}</p> : null}
         {serverHealth?.configured && serverHealth?.metrics ? <div className="platform-admin-page__server-metrics"><div><Gauge /><span>CPU usage</span><strong>{serverHealth.metrics.cpuPercent == null ? "No data" : `${serverHealth.metrics.cpuPercent}%`}</strong></div><div><Gauge /><span>Memory usage</span><strong>{serverHealth.metrics.memoryPercent == null ? "No data" : `${serverHealth.metrics.memoryPercent}%`}</strong><small>CWAgent</small></div><div><Gauge /><span>Disk usage</span><strong>{serverHealth.metrics.diskPercent == null ? "No data" : `${serverHealth.metrics.diskPercent}%`}</strong><small>CWAgent root disk</small></div><div><Activity /><span>Instance</span><strong>{serverHealth.state ?? "Unknown"}</strong><small>{serverHealth.instanceType ?? "EC2"}</small></div><div><Wifi /><span>Network in/out</span><strong>{formatBytes(serverHealth.metrics.networkInBytes)} / {formatBytes(serverHealth.metrics.networkOutBytes)}</strong><small>Latest 5-minute average</small></div><div><Activity /><span>AWS checks</span><strong>{serverHealth.checks?.system ?? "unknown"} / {serverHealth.checks?.instance ?? "unknown"}</strong><small>System / instance</small></div></div> : null}
         {serverHealth?.note ? <p className="platform-admin-page__server-note">{serverHealth.note}</p> : null}
-      </section>
+      </Reveal>
 
       {error ? (
         <section className="platform-admin-page__message" role="alert">
@@ -121,14 +122,14 @@ function PlatformAdminPage() {
       ) : (
         <>
           <section className="platform-admin-page__stats" aria-label="Platform totals">
-            <StatCard label="Registered sellers" value={summary.registeredSellers ?? 0} icon={Building2} tone="blue" />
-            <StatCard label="Total chats" value={summary.totalChats ?? summary.chats ?? 0} icon={MessageSquare} tone="green" />
-            <StatCard label="Orders" value={summary.orders ?? 0} icon={ShoppingCart} tone="purple" />
-            <StatCard label="Products" value={summary.products ?? 0} icon={Package} tone="orange" />
-            <StatCard label="Customers" value={summary.customers ?? 0} icon={UserRound} tone="indigo" />
+            <StatCard position={1} label="Registered sellers" value={summary.registeredSellers ?? 0} icon={Building2} tone="blue" />
+            <StatCard position={2} label="Total chats" value={summary.totalChats ?? summary.chats ?? 0} icon={MessageSquare} tone="green" />
+            <StatCard position={3} label="Orders" value={summary.orders ?? 0} icon={ShoppingCart} tone="purple" />
+            <StatCard position={4} label="Products" value={summary.products ?? 0} icon={Package} tone="orange" />
+            <StatCard position={5} label="Customers" value={summary.customers ?? 0} icon={UserRound} tone="indigo" />
           </section>
 
-          <section className="platform-admin-page__table-card">
+          <Reveal as="section" position={6} className="platform-admin-page__table-card">
             <header>
               <div><h2>Registered sellers</h2><p>{isLoading ? "Loading sellers…" : `${visibleSellers.length} of ${(dashboard?.sellers ?? []).length} loaded sellers shown`}</p></div>
               <button className="platform-admin-page__export" type="button" onClick={loadDashboard} disabled={isRefreshing}><RefreshCw size={15} /> {isRefreshing ? "Refreshing" : "Refresh"}</button><button className="platform-admin-page__export" type="button" onClick={exportVisibleSellers} disabled={!visibleSellers.length}><Download size={15} /> Export CSV</button>
@@ -157,12 +158,12 @@ function PlatformAdminPage() {
               </table>
             </div>
             {dashboard?.hasMore ? <button className="platform-admin-page__more" type="button" onClick={loadMore} disabled={isLoadingMore}>{isLoadingMore ? "Loading…" : "Load more sellers"}</button> : null}
-          </section>
+          </Reveal>
         </>
       )}
       {isLoadingSeller ? <p className="platform-admin-page__server-note">Loading seller details…</p> : null}
       {selectedSeller ? <section className="platform-admin-page__seller-detail" aria-label="Seller details"><header><div><h2>{selectedSeller.businessName}</h2><p>{selectedSeller.owner.name} · {selectedSeller.owner.email}</p></div><button type="button" onClick={() => setSelectedSeller(null)} aria-label="Close seller details"><X size={18} /></button></header><div className="platform-admin-page__detail-stats"><strong>{selectedSeller.stats.orders}<small>Orders</small></strong><strong>{selectedSeller.stats.products}<small>Products</small></strong><strong>{selectedSeller.stats.customers}<small>Customers</small></strong><strong>{selectedSeller.stats.chats ?? 0}<small>Chats</small></strong></div><h3>Recent orders</h3>{selectedSeller.recentOrders?.length ? <ul>{selectedSeller.recentOrders.map((order) => <li key={order.id}><span>#{order.orderNumber}<small>{formatDate(order.createdAt)}</small></span><span>{order.status}</span></li>)}</ul> : <p className="platform-admin-page__server-note">No orders recorded yet.</p>}</section> : null}
-    </main>
+    </Reveal>
   );
 }
 

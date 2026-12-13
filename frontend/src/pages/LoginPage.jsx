@@ -1,3 +1,4 @@
+import { PressButton, Reveal } from "../components/Motion";
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -208,7 +209,7 @@ function LoginPage() {
       <div className="login-page__ambient login-page__ambient--2" aria-hidden="true" />
 
       {/* Main Side-by-Side Card Container */}
-      <div className="login-layout-card">
+      <Reveal className="login-layout-card">
         {/* Left Column: Brand, Logo & Platform Highlights */}
         <section className="login-brand-panel" aria-label="Vendly merchant platform introduction">
           <div className="login-brand-panel__header">
@@ -286,7 +287,7 @@ function LoginPage() {
           {/* Navigation switcher tabs */}
           {!isForgotMode ? (
             <div className="login-form-panel__tabs" role="tablist">
-              <button
+              <PressButton
                 type="button"
                 role="tab"
                 aria-selected={formMode === "login"}
@@ -295,8 +296,8 @@ function LoginPage() {
               >
                 <LogIn size={15} aria-hidden="true" />
                 <span>Sign In</span>
-              </button>
-              <button
+              </PressButton>
+              <PressButton
                 type="button"
                 role="tab"
                 aria-selected={formMode === "register"}
@@ -305,7 +306,7 @@ function LoginPage() {
               >
                 <UserPlus size={15} aria-hidden="true" />
                 <span>Register</span>
-              </button>
+              </PressButton>
             </div>
           ) : (
             <button
@@ -320,17 +321,17 @@ function LoginPage() {
 
           {/* In-Card Status Notifications */}
           {errorMessage && (
-            <div className="login-form-panel__alert login-form-panel__alert--error" role="alert">
+            <Reveal effect="menu" className="login-form-panel__alert login-form-panel__alert--error" role="alert">
               <AlertCircle size={17} className="login-form-panel__alert-icon" />
               <span>{errorMessage}</span>
-            </div>
+            </Reveal>
           )}
 
           {successMessage && (
-            <div className="login-form-panel__alert login-form-panel__alert--success" role="status">
+            <Reveal effect="menu" className="login-form-panel__alert login-form-panel__alert--success" role="status">
               <CheckCircle2 size={17} className="login-form-panel__alert-icon" />
               <span>{successMessage}</span>
-            </div>
+            </Reveal>
           )}
 
           {/* Form */}
@@ -496,7 +497,7 @@ function LoginPage() {
               </div>
             )}
 
-            <button
+            <PressButton
               className="login-form-panel__submit-btn"
               type="submit"
               disabled={isSubmitting}
@@ -522,7 +523,7 @@ function LoginPage() {
                   <span>Sign In to Dashboard</span>
                 </>
               )}
-            </button>
+            </PressButton>
           </form>
 
           {!isForgotMode && (
@@ -543,7 +544,7 @@ function LoginPage() {
             </>
           )}
         </section>
-      </div>
+      </Reveal>
 
       <EmailVerificationPromptModal
         isOpen={verificationModal.isOpen}

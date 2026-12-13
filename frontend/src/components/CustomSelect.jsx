@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import React, {
   useCallback,
   useEffect,
@@ -303,7 +304,7 @@ export default function CustomSelect({
 
       {/* Styled dropdown menu popup */}
       {isOpen && (
-        <div
+        <Reveal effect="menu"
           ref={menuRef}
           role="listbox"
           className={`custom-select__menu custom-select__menu--${placement}`}
@@ -345,7 +346,7 @@ export default function CustomSelect({
               );
             })
           )}
-        </div>
+        </Reveal>
       )}
     </div>
   );

@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, ArrowRight, CheckCircle2, Mail, X } from "lucide-react";
@@ -27,14 +28,14 @@ function EmailVerificationPromptModal({
   const isUnverifiedLogin = mode === "unverified_login";
 
   const modalContent = (
-    <div
+    <Reveal effect="fade"
       className="email-prompt-backdrop"
       role="presentation"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
+      <Reveal effect="pop"
         className="email-prompt-modal"
         role="dialog"
         aria-modal="true"
@@ -107,8 +108,8 @@ function EmailVerificationPromptModal({
             <ArrowRight size={16} />
           </button>
         </div>
-      </div>
-    </div>
+      </Reveal>
+    </Reveal>
   );
 
   if (typeof document !== "undefined" && document.body) {

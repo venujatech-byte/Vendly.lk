@@ -1,3 +1,5 @@
+import { m } from "motion/react";
+import { PressButton, ProgressBar, Reveal, useChartMotion } from "../components/Motion";
 import {
   Banknote,
   Bot,
@@ -51,6 +53,18 @@ function formatTrendPercent(value) {
   return `${percent > 0 ? "+" : ""}${percent}%`;
 }
 
+
+function OrderDistribution({ deliveryEnd, shippedEnd, progressEnd, totalOrders }) {
+  const { enabled, transition } = useChartMotion(0, 0.63);
+  return (
+    <m.div className="analytics-donut"
+      initial={enabled ? { "--delivery-end": "0%", "--shipped-end": "0%", "--progress-end": "0%" } : false}
+      animate={{ "--delivery-end": `${deliveryEnd}%`, "--shipped-end": `${shippedEnd}%`, "--progress-end": `${progressEnd}%` }}
+      transition={transition}>
+      <span><strong>{totalOrders}</strong><small>orders</small></span>
+    </m.div>
+  );
+}
 
 function AnalyticsPage() {
   const { business, membership } = useAuth();
@@ -175,8 +189,8 @@ function AnalyticsPage() {
   ];
 
   return (
-    <main className="dashboard analytics-page">
-      <nav ref={tabs} className="analytics-view-tabs" aria-label="Analytics views">
+    <Reveal as="main" effect="fade" className="dashboard analytics-page">
+      <Reveal as="nav" ref={tabs} className="analytics-view-tabs" aria-label="Analytics views">
         {[
           ["overview", "Overview", LayoutDashboard],
           ["ledger", "Transaction ledger", ReceiptText],
@@ -187,13 +201,13 @@ function AnalyticsPage() {
           ["forecast", "Forecast", TrendingUp],
           ["chatbot", "AI Chatbot", Bot],
         ].filter(([key]) => key === "chatbot" ? canReadChat : canReadSales).map(([key, label, Icon]) => (
-          <button key={key} type="button" className={activeView === key ? "is-active" : ""}
+          <PressButton key={key} type="button" className={activeView === key ? "is-active" : ""}
             aria-pressed={activeView === key}
             onClick={() => setParams(key === "overview" ? {} : { view: key })}>
             <Icon size={16} /><span>{label}</span>
-          </button>
+          </PressButton>
         ))}
-      </nav>
+      </Reveal>
 
       {activeView === "chatbot" && canReadChat ? (
         <ChatAnalytics />
@@ -221,27 +235,27 @@ function AnalyticsPage() {
       ) : (
         <>
           <section className="analytics-summary" aria-label="Business totals">
-            {summaryCards.map((card) => (
-              <StatCard key={card.label} {...card} />
+            {summaryCards.map((card, index) => (
+              <StatCard position={index} key={card.label} {...card} />
             ))}
           </section>
 
           {!analytics ? null : (
             <>
               <section className="analytics-grid analytics-grid--charts" aria-label="Sales charts">
-                <article className="analytics-panel analytics-panel--chart">
+                <Reveal as="article" position={4} className="analytics-panel analytics-panel--chart">
                   <header><div><span>Last 7 days</span><h3>Daily orders</h3><p>Orders received each day</p></div><ShoppingBag size={20} /></header>
                   <DailyOrdersChart data={analytics?.dailyOrders ?? []} />
-                </article>
+                </Reveal>
 
-                <article className="analytics-panel analytics-panel--chart">
+                <Reveal as="article" position={4.5} className="analytics-panel analytics-panel--chart">
                   <header><div><span>Last 6 months</span><h3>Monthly product revenue</h3><p>Delivered sales, excluding delivery fees</p></div><Banknote size={20} /></header>
                   <MonthlyRevenueChart data={visibleMonths} />
-                </article>
+                </Reveal>
               </section>
 
           <section className="analytics-grid" aria-label="Financial and order insights">
-            <article className="analytics-panel analytics-panel--financial">
+            <Reveal as="article" position={6} className="analytics-panel analytics-panel--financial">
               <header><div><span>Profitability</span><h3>Financial health</h3><p>How delivered product revenue becomes gross profit</p></div><TrendingUp size={20} /></header>
               <div className="analytics-financial-flow">
                 <div><span>Product revenue</span><strong>{formatAnalyticsMoney(financials.productRevenueMinor)}</strong></div>
@@ -250,19 +264,15 @@ function AnalyticsPage() {
               </div>
               <div className="analytics-margin">
                 <span><b>Gross margin</b><strong>{performance.grossMarginPercent ?? 0}%</strong></span>
-                <i><u style={{ width: `${Math.min(Math.max(performance.grossMarginPercent ?? 0, 0), 100)}%` }} /></i>
+                <i><ProgressBar width={`${Math.min(Math.max(performance.grossMarginPercent ?? 0, 0), 100)}%`} /></i>
               </div>
-            </article>
+            </Reveal>
 
-            <article className="analytics-panel analytics-panel--status">
+            <Reveal as="article" position={6.5} className="analytics-panel analytics-panel--status">
               <header><div><span>Fulfilment</span><h3>Order status</h3><p>Current distribution across {totalOrders} orders</p></div><PackageCheck size={20} /></header>
               <div className="analytics-status-layout">
-                <div
-                  className="analytics-donut"
-                  style={{ "--delivery-end": `${deliveryEnd}%`, "--shipped-end": `${shippedEnd}%`, "--progress-end": `${progressEnd}%` }}
-                >
-                  <span><strong>{totalOrders}</strong><small>orders</small></span>
-                </div>
+                <OrderDistribution deliveryEnd={deliveryEnd} shippedEnd={shippedEnd}
+                  progressEnd={progressEnd} totalOrders={totalOrders} />
                 <div className="analytics-status-legend">
                   <span className="is-delivered"><i />Delivered <b>{delivered}</b></span>
                   <span className="is-shipped"><i />Shipped <b>{shipped}</b></span>
@@ -271,12 +281,12 @@ function AnalyticsPage() {
                 </div>
               </div>
               <div className="analytics-rate-row"><span><CircleCheck /> Delivery success <b>{performance.deliverySuccessPercent ?? 0}%</b></span><span><RotateCcw /> Return rate <b>{performance.returnRatePercent ?? 0}%</b></span></div>
-            </article>
+            </Reveal>
           </section>
 
 
       <section className="analytics-grid analytics-grid--bottom" aria-label="Product and inventory insights">
-        <article className="analytics-panel analytics-panel--products">
+        <Reveal as="article" position={8} className="analytics-panel analytics-panel--products">
           <header><div><span>Product performance</span><h3>Product profitability</h3><p>Delivered revenue after discounts, recorded cost and warranty impact</p></div><TrendingUp size={20} /></header>
           <div className="analytics-products">
             {(analytics?.productProfitability ?? []).length === 0 ? (
@@ -287,7 +297,7 @@ function AnalyticsPage() {
                 <span>
                   <strong>{product.name}</strong>
                   <small>{product.quantity} units · revenue {formatAnalyticsMoney(product.revenueMinor)} · cost {formatAnalyticsMoney(product.costOfGoodsMinor)}</small>
-                  <i><u style={{ width: `${(Math.max(product.grossProfitMinor, 0) / productProfitMaximum) * 100}%` }} /></i>
+                  <i><ProgressBar index={index} width={`${(Math.max(product.grossProfitMinor, 0) / productProfitMaximum) * 100}%`} /></i>
                 </span>
                 <em className={product.grossProfitMinor < 0 ? "is-negative" : ""}>
                   {formatAnalyticsMoney(product.grossProfitMinor)}
@@ -296,9 +306,9 @@ function AnalyticsPage() {
               </div>
             ))}
           </div>
-        </article>
+        </Reveal>
 
-        <article className="analytics-panel analytics-panel--inventory">
+        <Reveal as="article" position={8.5} className="analytics-panel analytics-panel--inventory">
           <header><div><span>Stock control</span><h3>Inventory health</h3><p>Products available and requiring attention</p></div><Boxes size={20} /></header>
           <div className="analytics-inventory-score">
             <div><strong>{inventory.productCount ?? 0}</strong><span>products</span></div>
@@ -310,7 +320,7 @@ function AnalyticsPage() {
             <span><Boxes /><b>Out of stock</b><strong>{inventory.outOfStockCount ?? 0}</strong></span>
           </div>
           <div className="analytics-work-note"><Clock3 size={17} /><span><strong>{analytics?.workCentre?.needsConfirmation ?? 0} orders need confirmation</strong><small>{analytics?.workCentre?.needsPacking ?? 0} more are ready to pack</small></span></div>
-        </article>
+        </Reveal>
       </section>
 
       <p className="analytics-page__footnote">
@@ -320,7 +330,7 @@ function AnalyticsPage() {
           )}
         </>
       )}
-    </main>
+    </Reveal>
   );
 }
 

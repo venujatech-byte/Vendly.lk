@@ -1,3 +1,4 @@
+import { PressButton, Reveal } from "../components/Motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
@@ -1577,35 +1578,35 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
           </div>
 
         <nav className="storefront-nav" aria-label="Storefront navigation">
-          <button
+          <PressButton
             className={activeView === "catalog" ? "is-active" : ""}
             type="button"
             onClick={() => changeView("catalog")}
           >
             <Store size={20} /> Catalog
-          </button>
-          <button
+          </PressButton>
+          <PressButton
             className={activeView === "chatbot" ? "is-active" : ""}
             type="button"
             onClick={() => changeView("chatbot")}
           >
             <Bot size={21} /> Chatbot
-          </button>
-          <button
+          </PressButton>
+          <PressButton
             className={activeView === "contact" ? "is-active" : ""}
             type="button"
             onClick={() => changeView("contact")}
           >
             <MessageCircleQuestion size={20} /> Contact
-          </button>
-          <button
+          </PressButton>
+          <PressButton
             className={activeView === "reviews" ? "is-active" : ""}
             type="button"
             onClick={() => changeView("reviews")}
           >
             <Star size={20} /> Reviews
-          </button>
-          <button
+          </PressButton>
+          <PressButton
             className={activeView === "orders" ? "is-active" : ""}
             type="button"
             onClick={() => {
@@ -1618,7 +1619,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             }}
           >
             <UserRound size={20} /> {user ? text.myOrders : text.loginGuest}
-          </button>
+          </PressButton>
         </nav>
       </aside>
 
@@ -1724,7 +1725,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
               </button>
 
               {isNotificationsOpen && (
-                <div className="storefront-notifications__panel">
+                <Reveal effect="menu" className="storefront-notifications__panel">
                   <header>{text.notifications}</header>
                   {notifications.length === 0 ? (
                     <p>{text.noNotifications}</p>
@@ -1752,7 +1753,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
                       </button>
                     ))
                   )}
-                </div>
+                </Reveal>
               )}
             </div>
             <button
@@ -1786,7 +1787,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
                 </span>
               ) : <CircleUserRound size={21} />}
             </button>
-            <button
+            <PressButton
               className="storefront-cart-button"
               type="button"
               onClick={() => {
@@ -1808,7 +1809,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             >
               <ShoppingCart size={21} />
               {cartQuantity > 0 && <span>{cartQuantity}</span>}
-            </button>
+            </PressButton>
           </div>
         </header>
 
@@ -2088,7 +2089,7 @@ function StorefrontOrdersView({
 
   if (!isSignedIn) {
     return (
-      <div className="storefront-page storefront-orders-page">
+      <Reveal effect="fade" className="storefront-page storefront-orders-page">
         <div className="storefront-empty-state">
           <Package size={34} />
           <h2>{text.signInToSeeOrders}</h2>
@@ -2097,16 +2098,16 @@ function StorefrontOrdersView({
             {text.loginGuest}
           </button>
         </div>
-      </div>
+      </Reveal>
     );
   }
 
   return (
-    <div className="storefront-page storefront-orders-page">
-      <header className="storefront-orders-page__header">
+    <Reveal effect="fade" className="storefront-page storefront-orders-page">
+      <Reveal as="header" className="storefront-orders-page__header">
         <h1>{text.myOrders}</h1>
         <p>{business.name}</p>
-      </header>
+      </Reveal>
 
       {orders.length === 0 && (
         <div className="storefront-empty-state">
@@ -2194,7 +2195,7 @@ function StorefrontOrdersView({
           </article>
         );
       })}
-    </div>
+    </Reveal>
   );
 }
 
@@ -2231,15 +2232,15 @@ function CatalogView({
   const text = storefrontText(chatLanguage);
 
   return (
-    <div className="storefront-page storefront-catalog-page">
-      <section className="storefront-catalog-hero">
+    <Reveal effect="fade" className="storefront-page storefront-catalog-page">
+      <Reveal as="section" className="storefront-catalog-hero">
         <h1>
           Welcome to <span>{business.name}</span>
         </h1>
         <p>{text.storeTagline}</p>
-      </section>
+      </Reveal>
 
-      <div className="storefront-search-row">
+      <Reveal position={1} className="storefront-search-row">
         <div className="storefront-search">
           <Search size={21} />
           <input
@@ -2264,10 +2265,10 @@ function CatalogView({
           <SlidersHorizontal size={18} />
           {activeFilterCount > 0 && <span>{activeFilterCount}</span>}
         </button>
-      </div>
+      </Reveal>
 
       {isFilterOpen && (
-        <div className="storefront-refine">
+        <Reveal className="storefront-refine">
           <div className="storefront-refine__group">
             <small>{text.sortBy}</small>
             <div className="storefront-refine__options">
@@ -2355,25 +2356,26 @@ function CatalogView({
               {text.done}
             </button>
           </footer>
-        </div>
+        </Reveal>
       )}
 
-      <div className="storefront-categories" aria-label="Product categories">
+      <Reveal position={2} className="storefront-categories" aria-label="Product categories">
         {categories.map((category) => (
-          <button
+          <PressButton
             className={activeCategory === category ? "is-active" : ""}
             type="button"
             key={category}
             onClick={() => onCategoryChange(category)}
           >
             {category}
-          </button>
+          </PressButton>
         ))}
-      </div>
+      </Reveal>
 
       <section className="storefront-product-grid">
-        {products.map((product) => (
+        {products.map((product, position) => (
           <ProductCard
+            position={position}
             product={product}
             key={product.id}
             cart={cart}
@@ -2416,7 +2418,7 @@ function CatalogView({
           onSubmitReview={onSubmitReview}
         />
       )}
-    </div>
+    </Reveal>
   );
 }
 
@@ -2477,7 +2479,7 @@ function ProductDetailModal({
   }, [onClose]);
 
   return (
-    <div
+    <Reveal effect="fade"
       className="storefront-product-modal"
       role="dialog"
       aria-modal="true"
@@ -2486,7 +2488,7 @@ function ProductDetailModal({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <article className="storefront-product-modal__panel">
+      <Reveal as="article" effect="pop" className="storefront-product-modal__panel">
         <button
           type="button"
           className="storefront-product-modal__close"
@@ -2622,12 +2624,13 @@ function ProductDetailModal({
             )}
           </div>
         )}
-      </article>
-    </div>
+      </Reveal>
+    </Reveal>
   );
 }
 
 function ProductCard({
+  position,
   product,
   cart,
   chatLanguage,
@@ -2659,7 +2662,7 @@ function ProductCard({
   const isOutOfStock = !isAvailable(product);
 
   return (
-    <article className={`storefront-product-card ${isOutOfStock ? "is-out-of-stock" : ""}`}>
+    <Reveal as="article" lift dimmed={isOutOfStock} position={3 + position * 0.55} play={position < 12} className={`storefront-product-card ${isOutOfStock ? "is-out-of-stock" : ""}`}>
       <div className="storefront-product-card__media">
         <button
           type="button"
@@ -2765,7 +2768,7 @@ function ProductCard({
           </button>
         </div>
       </div>
-    </article>
+    </Reveal>
   );
 }
 
@@ -2858,7 +2861,7 @@ function ChatCatalogCard({ product, isOrderMode, choosingComparison, chatLanguag
 
   if (!isOrderMode) {
     return (
-      <article className={`storefront-chat-catalog-card ${quantity ? "is-selected" : ""}`}>
+      <Reveal as="article" className={`storefront-chat-catalog-card ${quantity ? "is-selected" : ""}`}>
         {cartButton}
         <div className="storefront-chat-catalog-card__image">
           {imageUrl ? <img src={imageUrl} alt={product.name} /> : <Package size={28} />}
@@ -2877,12 +2880,12 @@ function ChatCatalogCard({ product, isOrderMode, choosingComparison, chatLanguag
         >
           {choosingComparison ? text.compareThis : text.viewDetails}
         </button>
-      </article>
+      </Reveal>
     );
   }
 
   return (
-    <article className={`storefront-chat-catalog-card ${quantity ? "is-selected" : ""}`}>
+    <Reveal as="article" className={`storefront-chat-catalog-card ${quantity ? "is-selected" : ""}`}>
       <div className="storefront-chat-catalog-card__image">
         {imageUrl ? <img src={imageUrl} alt={product.name} /> : <Package size={28} />}
       </div>
@@ -2922,7 +2925,7 @@ function ChatCatalogCard({ product, isOrderMode, choosingComparison, chatLanguag
           </div>
         </>
       ) : null}
-    </article>
+    </Reveal>
   );
 }
 
@@ -3360,7 +3363,7 @@ function ChatbotView({
   }
 
   return (
-    <div className="storefront-page storefront-chat-page">
+    <Reveal effect="fade" className="storefront-page storefront-chat-page">
       <section className="storefront-chat-panel">
         <div
           className="storefront-chat-messages"
@@ -3379,7 +3382,7 @@ function ChatbotView({
             </button>
           )}
           {messages.map((message, index) => (
-            <div
+            <Reveal effect="message" play={index === messages.length - 1}
               className={`storefront-chat-message storefront-chat-message--${message.role}`}
               key={message.paymentRequest
                 ? `payment-request:${message.paymentRequest.orderId}`
@@ -3646,14 +3649,14 @@ function ChatbotView({
                           question is already on screen, and a second way to
                           start what has started is just a wrong turn. */}
                       {chatState === "browsing" && (
-                        <button
+                        <PressButton
                           type="button"
                           className="storefront-chat-cart-review__checkout"
                           disabled={isSending}
                           onClick={() => onQuickMessage("that is everything")}
                         >
                           <ShoppingCart size={15} /> {text.checkout}
-                        </button>
+                        </PressButton>
                       )}
                     </div>
                   )}
@@ -3698,11 +3701,11 @@ function ChatbotView({
                     </div>
                   )}
               </div>
-            </div>
+            </Reveal>
           ))}
 
           {isSending && (
-            <div className="storefront-chat-message storefront-chat-message--assistant">
+            <Reveal effect="message" className="storefront-chat-message storefront-chat-message--assistant">
               <span className="storefront-chat-message__avatar">
                 <Bot size={18} />
               </span>
@@ -3714,7 +3717,7 @@ function ChatbotView({
                 <i />
                 <i />
               </div>
-            </div>
+            </Reveal>
           )}
           <div ref={messagesEndRef} />
         </div>
@@ -3762,14 +3765,14 @@ function ChatbotView({
             disabled={isSending}
             autoComplete="off"
           />
-          <button
+          <PressButton
             className="storefront-chat-input__send"
             type="submit"
             disabled={isSending || !messageText.trim()}
             aria-label="Send message"
           >
             <Send size={20} />
-          </button>
+          </PressButton>
           </form>
         </div>
 
@@ -3795,14 +3798,14 @@ function ChatbotView({
       </section>
 
       {(isListening || isHoldingVoiceButton) && (
-        <div className="storefront-voice-overlay" aria-live="polite">
+        <Reveal effect="fade" className="storefront-voice-overlay" aria-live="polite">
           <div className="storefront-voice-overlay__orb"><Mic aria-hidden="true" /></div>
           <p className="storefront-voice-overlay__label">{text.listening}</p>
           <p className="storefront-voice-overlay__transcript">
             {voiceTranscript || text.speakYourMessage}
           </p>
           <p className="storefront-voice-overlay__hint">{text.releaseToFinish}</p>
-        </div>
+        </Reveal>
       )}
 
       {isDraftOpen && (
@@ -3906,7 +3909,7 @@ function ChatbotView({
           <small>{text.orderingFrom} {business.name}</small>
         </div>
       </aside>
-    </div>
+    </Reveal>
   );
 }
 
@@ -3927,15 +3930,15 @@ function ContactView({ business, chatLanguage, copiedField, onCopyContact }) {
   const email = business.email || text.notProvided;
 
   return (
-    <div className="storefront-page storefront-contact-page">
-      <section className="storefront-contact-hero">
+    <Reveal effect="fade" className="storefront-page storefront-contact-page">
+      <Reveal as="section" className="storefront-contact-hero">
         <h1>
           Welcome to <span>{business.name}</span>
         </h1>
         <p>{text.contactHelp}</p>
-      </section>
+      </Reveal>
 
-      <div className="storefront-contact-grid">
+      <Reveal position={2} className="storefront-contact-grid">
         <ContactCard
           icon={<Phone size={25} />}
           title="Contact No."
@@ -3954,16 +3957,16 @@ function ContactView({ business, chatLanguage, copiedField, onCopyContact }) {
           copied={copiedField === "email"}
           onCopy={() => onCopyContact(business.email, "email")}
         />
-      </div>
+      </Reveal>
 
-      <section className="storefront-contact-note">
+      <Reveal as="section" position={4} className="storefront-contact-note">
         <Building2 size={22} />
         <div>
           <strong>{business.name}</strong>
           <span>{text.poweredBy}</span>
         </div>
-      </section>
-    </div>
+      </Reveal>
+    </Reveal>
   );
 }
 
@@ -4124,7 +4127,7 @@ function CheckoutModal({
         aria-label="Close checkout"
         onClick={onClose}
       />
-      <form className="storefront-checkout-modal" onSubmit={onSubmit}>
+      <Reveal as="form" effect="pop" className="storefront-checkout-modal" onSubmit={onSubmit}>
         <header>
           <span>
             <ShoppingBag size={22} />
@@ -4324,7 +4327,7 @@ function CheckoutModal({
             </button>
           </div>
         </footer>
-      </form>
+      </Reveal>
     </div>
   );
 }
@@ -4350,12 +4353,12 @@ function StorefrontReviewCenter({
   const productItems = selectedOrder?.items || [];
 
   return (
-    <div className="storefront-page storefront-review-center">
-      <section className="storefront-review-center__hero">
+    <Reveal effect="fade" className="storefront-page storefront-review-center">
+      <Reveal as="section" className="storefront-review-center__hero">
         <h1>{storefrontText(chatLanguage).reviewsTitle}</h1>
         <p>{storefrontText(chatLanguage).reviewsSubtitle}</p>
-      </section>
-      <form className="storefront-review-center__form" onSubmit={onSubmit}>
+      </Reveal>
+      <Reveal as="form" position={2} className="storefront-review-center__form" onSubmit={onSubmit}>
         <h2>{storefrontText(chatLanguage).reviewAnOrder}</h2>
         <label>
           Order
@@ -4458,8 +4461,8 @@ function StorefrontReviewCenter({
           </p>
         )}
         {message && <p className="storefront-reviews__success">{message}</p>}
-      </form>
-    </div>
+      </Reveal>
+    </Reveal>
   );
 }
 

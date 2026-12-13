@@ -80,7 +80,6 @@
     radial-gradient(circle at 76% 28%, rgba(30, 137, 255, .2), transparent 23rem),
     rgba(5, 18, 43, .36);
   backdrop-filter: blur(5px) saturate(1.2);
-  animation: assistant-voice-overlay-in 180ms ease-out;
 }
 
 .business-assistant__voice-overlay::before,
@@ -117,8 +116,6 @@
 .business-assistant__voice-label { margin: 12px 0 0; font-size: .85rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; opacity: .86; }
 .business-assistant__voice-transcript { max-width: min(690px, 90vw); margin: 0; font-size: clamp(1.35rem, 3vw, 2.45rem); font-weight: 650; line-height: 1.25; text-wrap: balance; text-shadow: 0 3px 24px rgba(0, 0, 0, .36); animation: assistant-voice-words 420ms ease-out; }
 .business-assistant__voice-hint { margin: 4px 0 0; font-size: .9rem; opacity: .72; }
-
-@keyframes assistant-voice-overlay-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes assistant-voice-aura { from { transform: rotate(0deg) scale(.9); } to { transform: rotate(360deg) scale(1.15); } }
 @keyframes assistant-voice-orb { from { transform: scale(.96); } to { transform: scale(1.11); } }
 @keyframes assistant-voice-words { from { opacity: 0; transform: translateY(12px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
@@ -139,12 +136,6 @@
   background: color-mix(in srgb, var(--color-surface) 96%, transparent);
   box-shadow: 0 24px 70px rgba(4, 35, 69, .27);
   backdrop-filter: blur(18px);
-  animation: assistant-enter 180ms ease-out;
-}
-
-@keyframes assistant-enter {
-  from { opacity: 0; transform: translateY(12px) scale(.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .business-assistant button,

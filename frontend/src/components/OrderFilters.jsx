@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { useEffect, useState } from "react";
 import {
   ChevronDown,
@@ -91,7 +92,7 @@ function OrderFilters({ couriers = [], onApply, onReset, onStatusChange, applied
   }
 
   return (
-    <section className="order-filters filter-panel" aria-label="Order filters">
+    <Reveal as="section" position={4.5} className="order-filters filter-panel" aria-label="Order filters">
       <button
         className="order-filters__mobile-toggle filter-panel__mobile-toggle"
         type="button"
@@ -196,7 +197,7 @@ function OrderFilters({ couriers = [], onApply, onReset, onStatusChange, applied
           </div>
         )}
       </form>
-    </section>
+    </Reveal>
   );
 }
 

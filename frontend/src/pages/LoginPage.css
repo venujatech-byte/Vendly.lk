@@ -321,12 +321,6 @@
   font-size: 0.8rem;
   line-height: 1.42;
   box-sizing: border-box;
-  animation: login-alert-pop 160ms ease-out;
-}
-
-@keyframes login-alert-pop {
-  from { opacity: 0; transform: translateY(-3px); }
-  to { opacity: 1; transform: translateY(0); }
 }
 
 .login-form-panel__alert-icon {

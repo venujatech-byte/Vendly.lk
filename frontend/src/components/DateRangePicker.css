@@ -113,7 +113,6 @@ html[data-theme="dark"] .filter-panel .date-range-picker__trigger {
   border-radius: 14px;
   box-shadow: 0 12px 36px -4px rgba(0, 0, 0, 0.12), 0 4px 14px -2px rgba(0, 0, 0, 0.06);
   overflow: hidden;
-  animation: datePickerFadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .date-range-picker__popover--left {
@@ -122,17 +121,6 @@ html[data-theme="dark"] .filter-panel .date-range-picker__trigger {
 
 .date-range-picker__popover--right {
   right: 0;
-}
-
-@keyframes datePickerFadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(-6px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 /* Popover Body: Sidebar + Calendars */
@@ -557,16 +545,6 @@ html[data-theme="dark"] .date-range-picker__btn-cancel:hover,
     background: rgba(10, 18, 30, 0.65);
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
-    animation: datePickerBackdropFade 180ms ease forwards;
-  }
-
-  @keyframes datePickerBackdropFade {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
   }
 
   .date-range-picker__nav-btn--mobile-only {
@@ -584,7 +562,6 @@ html[data-theme="dark"] .date-range-picker__btn-cancel:hover,
     left: 0 !important;
     right: 0 !important;
     top: auto !important;
-    transform: none !important;
     width: 100% !important;
     max-width: 100vw !important;
     max-height: 90dvh !important;
@@ -596,17 +573,7 @@ html[data-theme="dark"] .date-range-picker__btn-cancel:hover,
     box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.35) !important;
     display: flex !important;
     flex-direction: column !important;
-    animation: datePickerSheetSlideUp 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards !important;
     margin: 0 !important;
-  }
-
-  @keyframes datePickerSheetSlideUp {
-    from {
-      transform: translateY(100%);
-    }
-    to {
-      transform: translateY(0);
-    }
   }
 
   /* Mobile Drag Header */

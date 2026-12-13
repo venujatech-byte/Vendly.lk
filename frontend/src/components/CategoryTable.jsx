@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import { Fragment, useState } from "react";
 import {
   ChevronDown,
@@ -167,17 +168,17 @@ function CategoryTable({ categories: categoryRecords = [], products = [], onEdit
   }
 
   return (
-    <section
+    <Reveal as="section" position={4}
       className="orders-table-section category-table-section"
       aria-label="Product categories"
     >
       {headerActions && (
         <div className="orders-table__filters-wrapper">
-          <div className="filter-panel category-table__toolbar" style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
+          <Reveal position={4.5} className="filter-panel category-table__toolbar" style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
             <div className="filter-panel__extra-actions" style={{ marginLeft: "auto" }}>
               {headerActions}
             </div>
-          </div>
+          </Reveal>
         </div>
       )}
       <div className="orders-table__scroll">
@@ -280,7 +281,7 @@ function CategoryTable({ categories: categoryRecords = [], products = [], onEdit
                         className="category-table__details-cell"
                         colSpan={7}
                       >
-                        <div className="category-table__products">
+                        <Reveal className="category-table__products">
                           <h3>
                             Products in {category.name}
                           </h3>
@@ -292,7 +293,7 @@ function CategoryTable({ categories: categoryRecords = [], products = [], onEdit
                           ) : (
                             <CategoryProductsTable products={category.products} />
                           )}
-                        </div>
+                        </Reveal>
                       </td>
                     </tr>
                   )}
@@ -304,7 +305,7 @@ function CategoryTable({ categories: categoryRecords = [], products = [], onEdit
       </div>
 
       <TablePagination pagination={pagination} label="categories" />
-    </section>
+    </Reveal>
   );
 }
 

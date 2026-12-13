@@ -1,3 +1,4 @@
+import { PressButton, Reveal } from "../components/Motion";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -70,7 +71,7 @@ function BusinessSetupPage() {
       <div className="business-setup__ambient business-setup__ambient--1" aria-hidden="true" />
       <div className="business-setup__ambient business-setup__ambient--2" aria-hidden="true" />
 
-      <section className="business-setup-card" aria-label="Business Setup">
+      <Reveal as="section" className="business-setup-card" aria-label="Business Setup">
         <header className="business-setup-card__header">
           <img src={vendlyLogo} alt="Vendly.lk" className="business-setup-card__logo" />
           <span className="business-setup-card__badge">
@@ -140,13 +141,13 @@ function BusinessSetupPage() {
           </div>
 
           {errorMessage && (
-            <div className="business-setup-card__alert" role="alert">
+            <Reveal effect="menu" className="business-setup-card__alert" role="alert">
               <AlertCircle size={16} aria-hidden="true" />
               <span>{errorMessage}</span>
-            </div>
+            </Reveal>
           )}
 
-          <button
+          <PressButton
             className="business-setup-card__submit"
             type="submit"
             disabled={isSubmitting}
@@ -162,14 +163,14 @@ function BusinessSetupPage() {
                 <ArrowRight size={17} aria-hidden="true" />
               </>
             )}
-          </button>
+          </PressButton>
         </form>
 
         <footer className="business-setup-card__footer">
           <ShieldCheck size={14} aria-hidden="true" />
           <span>Vendly.lk Secure Merchant Onboarding &bull; 2026</span>
         </footer>
-      </section>
+      </Reveal>
     </main>
   );
 }

@@ -47,7 +47,6 @@
   background: rgba(15, 23, 42, 0.68) !important;
   backdrop-filter: blur(14px) saturate(160%) !important;
   -webkit-backdrop-filter: blur(14px) saturate(160%) !important;
-  animation: modalBackdropFadeIn 180ms ease-out;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
@@ -58,7 +57,6 @@
   border-radius: 18px;
   background: var(--color-surface);
   box-shadow: 0 28px 72px -12px rgba(15, 23, 42, 0.4), 0 12px 32px -4px rgba(15, 23, 42, 0.2);
-  animation: modalPopInCenter 220ms cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
 .cod-reconciliation__dialog header,.cod-reconciliation__dialog footer { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:15px 18px; border-bottom:1px solid var(--color-border); }.cod-reconciliation__dialog footer { justify-content:flex-end; border-top:1px solid var(--color-border); border-bottom:0; }
 .cod-reconciliation__dialog h3 { margin:2px 0 0; }.cod-reconciliation__dialog header span { color:var(--color-muted); font-size:10px; }.cod-reconciliation__dialog header button { border:0; color:var(--color-muted); background:transparent; }
@@ -399,4 +397,3 @@
   .cod-bulk-stats-grid { grid-template-columns: 1fr 1fr; }
   .cod-bulk-shared-grid { grid-template-columns: 1fr; }
 }
-

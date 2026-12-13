@@ -9,7 +9,6 @@
   background: rgba(15, 23, 42, 0.68) !important;
   backdrop-filter: blur(14px) saturate(160%) !important;
   -webkit-backdrop-filter: blur(14px) saturate(160%) !important;
-  animation: modalBackdropFadeIn 180ms ease-out;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
@@ -32,7 +31,6 @@
   border-radius: 18px;
   background: var(--color-surface);
   box-shadow: 0 28px 72px -12px rgba(15, 23, 42, 0.4), 0 12px 32px -4px rgba(15, 23, 42, 0.2);
-  animation: modalPopInCenter 220ms cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
 
 

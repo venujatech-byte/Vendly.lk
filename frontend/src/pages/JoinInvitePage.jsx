@@ -1,3 +1,4 @@
+import { Reveal } from "../components/Motion";
 import {
   AlertCircle,
   ArrowRight,
@@ -67,12 +68,12 @@ function JoinInvitePage() {
   if (loading) {
     return (
       <div className="join-page">
-        <div className="join-card">
+        <Reveal className="join-card">
           <div className="join-card__loading">
             <div className="join-card__spinner" />
             <p>Loading invitation...</p>
           </div>
-        </div>
+        </Reveal>
       </div>
     );
   }
@@ -80,7 +81,7 @@ function JoinInvitePage() {
   if (error) {
     return (
       <div className="join-page">
-        <div className="join-card">
+        <Reveal className="join-card">
           <div className="join-card__header">
             <img src={vendlyLogo} alt="Vendly" className="join-card__logo" />
             <h2>Invitation Error</h2>
@@ -94,7 +95,7 @@ function JoinInvitePage() {
               Go to Sign In
             </Link>
           </div>
-        </div>
+        </Reveal>
       </div>
     );
   }
@@ -104,7 +105,7 @@ function JoinInvitePage() {
 
   return (
     <div className="join-page">
-      <div className="join-card">
+      <Reveal className="join-card">
         <div className="join-card__header">
           <img src={vendlyLogo} alt="Vendly" className="join-card__logo" />
           <h2>You're Invited to Join</h2>
@@ -194,7 +195,7 @@ function JoinInvitePage() {
             </div>
           </div>
         )}
-      </div>
+      </Reveal>
     </div>
   );
 }

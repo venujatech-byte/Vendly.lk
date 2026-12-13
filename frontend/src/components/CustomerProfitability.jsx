@@ -1,3 +1,4 @@
+import { Reveal } from "./Motion";
 import {
   BadgeDollarSign,
   ChevronDown,
@@ -61,17 +62,17 @@ function CustomerProfitability({ report, isLoading }) {
   const pagination = useTablePagination(filteredCustomers);
 
   return (
-    <section className="customer-profitability" aria-labelledby="customer-profitability-title">
+    <Reveal as="section" effect="fade" className="customer-profitability" aria-labelledby="customer-profitability-title">
       <div className="customer-profitability__stats stats-grid">
-        <StatCard label="Customers" value={String(summary.customerCount ?? 0)} icon={UsersRound} tone="blue" />
-        <StatCard label="Customer revenue" value={formatAnalyticsMoney(summary.productRevenueMinor)} icon={CircleDollarSign} tone="purple" />
-        <StatCard label="Gross profit" value={formatAnalyticsMoney(summary.grossProfitMinor)} icon={BadgeDollarSign} tone="green" />
-        <StatCard label="High return" value={String(summary.highReturnCustomerCount ?? 0)} icon={TriangleAlert} tone="orange" />
+        <StatCard position={0} label="Customers" value={String(summary.customerCount ?? 0)} icon={UsersRound} tone="blue" />
+        <StatCard position={1} label="Customer revenue" value={formatAnalyticsMoney(summary.productRevenueMinor)} icon={CircleDollarSign} tone="purple" />
+        <StatCard position={2} label="Gross profit" value={formatAnalyticsMoney(summary.grossProfitMinor)} icon={BadgeDollarSign} tone="green" />
+        <StatCard position={3} label="High return" value={String(summary.highReturnCustomerCount ?? 0)} icon={TriangleAlert} tone="orange" />
       </div>
 
-      <section className="orders-table-section customer-profitability__table-card">
+      <Reveal as="section" position={4} className="orders-table-section customer-profitability__table-card">
         <div className="orders-table__filters-wrapper">
-          <section className="filter-panel" aria-label="Customer profitability filters">
+          <Reveal as="section" position={4.5} className="filter-panel" aria-label="Customer profitability filters">
             <button
               className="filter-panel__mobile-toggle"
               type="button"
@@ -139,7 +140,7 @@ function CustomerProfitability({ report, isLoading }) {
                 </button>
               </div>
             </div>
-          </section>
+          </Reveal>
         </div>
 
         <div className="orders-table__scroll customer-profitability__table-shell">
@@ -167,8 +168,8 @@ function CustomerProfitability({ report, isLoading }) {
         </table>
         {!isLoading && <TablePagination pagination={pagination} label="customers" />}
         </div>
-      </section>
-    </section>
+      </Reveal>
+    </Reveal>
   );
 }
 
