@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { m } from "motion/react";
 import { PressButton, ProgressBar, Reveal, ScrollReveal, useChartMotion } from "../components/Motion";
 import {
@@ -107,6 +108,7 @@ function AnalyticsPage() {
     setError(null);
     getAnalyticsOverview(business.id)
       .then((data) => {
+        if (!data) throw new Error("Missing report data.");
         if (requestIsCurrent) setAnalytics(data);
       })
       .catch((requestError) => {
@@ -115,6 +117,7 @@ function AnalyticsPage() {
     setLedgerError(null);
     getAnalyticsLedger(business.id)
       .then((data) => {
+        if (!data) throw new Error("Missing report data.");
         if (requestIsCurrent) setLedger(data);
       })
       .catch((requestError) => {
@@ -123,6 +126,7 @@ function AnalyticsPage() {
     setReconciliationError(null);
     getCodReconciliation(business.id)
       .then((data) => {
+        if (!data) throw new Error("Missing report data.");
         if (requestIsCurrent) setReconciliation(data);
       })
       .catch((requestError) => {
@@ -133,6 +137,10 @@ function AnalyticsPage() {
       requestIsCurrent = false;
     };
   }, [business?.id, canReadSales]);
+
+  const loadingReport = activeView === "ledger" ? !ledger && !ledgerError
+    : activeView === "cod" ? !reconciliation && !reconciliationError
+    : !analytics && !error;
 
   const visibleMonths = analytics?.monthlyRevenue?.slice(-6) ?? [];
 
@@ -212,7 +220,9 @@ function AnalyticsPage() {
 
       {activeView === "chatbot" && canReadChat ? (
         <ChatAnalytics />
-      ) : !canReadSales ? null : error ? (
+      ) : !canReadSales ? null : loadingReport && business?.id ? (
+        <PageLoader label="Loading analytics…" />
+      ) : error && activeView !== "ledger" && activeView !== "cod" ? (
         <div className="analytics-hero">
           <div><span>Insights</span><h2>Business analytics</h2><p role="alert">Analytics could not be loaded from the Vendly API.</p></div>
         </div>

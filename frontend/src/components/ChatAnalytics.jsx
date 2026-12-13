@@ -1,3 +1,4 @@
+import PageLoader from "./PageLoader";
 import { ChartBar, Reveal, ScrollReveal } from "./Motion";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -70,9 +71,9 @@ export default function ChatAnalytics() {
   const report = result?.id === id && result?.report;
   const summary = useMemo(() => report && summarizeChats(report, days, channel), [report, days, channel]);
   const reload = <button onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14}/> Refresh</button>;
-  if (!summary) return <Reveal effect="fade" className="analytics-panel chat-analytics">
-    {result?.error ? <div role="alert">Couldn’t load chat analytics. {reload}</div> : <p>Loading chat analytics…</p>}
-  </Reveal>;
+  if (!summary) return result?.error || (result && result.id === id && !report)
+    ? <PageLoader label="Couldn’t load chat analytics." onRetry={() => setRefresh(value => value + 1)} />
+    : <PageLoader label="Loading chat analytics…" />;
   const { total, byChannel, daily, topics } = summary;
   return (
     <Reveal as="section" effect="fade" className="chat-analytics" aria-label="AI chatbot analytics">
