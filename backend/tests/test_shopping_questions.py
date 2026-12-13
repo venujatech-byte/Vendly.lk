@@ -756,3 +756,43 @@ def test_power_tie_does_not_invent_winner(chat, shop):
     chat.session["lastShownProductIds"] = ["Pocket Plus", "Pocket Max"]
     reply = chat.say("which of these charges faster?")
     assert len(reply["products"]) == 2 and "22.5W" in reply["message"]
+
+
+@pytest.mark.parametrize(("weight", "fee"), [(420, "450.00"), (1001, "550.00"), (2150, "650.00")])
+def test_delivery_ends_with_one_viewed_product_quote(chat, shop, monkeypatch, weight, fee):
+    from app.services.courier_service import calculate_delivery_fee
+
+    item = shop[5]
+    item["weightGrams"] = 250
+    item["variants"][0]["weightGrams"] = weight
+    courier = {"name": "Koombiyo", "firstKgPriceMinor": 45000, "extraKgPriceMinor": 10000,
+               "averageDeliveryDays": 3}
+    monkeypatch.setattr(service, "recommend_couriers", lambda db, biz, grams, district: [
+        {"courier": courier, "deliveryFeeMinor": calculate_delivery_fee(courier, grams, district), "score": 1}
+    ])
+    chat.say("Tell me about Pocket Max")
+    reply = chat.say("colombo valata delivery kiyada")
+    last = reply["message"].splitlines()[-1]
+    assert "Pocket Max" in last and f"{weight} g" in last and f"LKR {fee}" in last
+    assert "Colombo" in last and "ekak" in last
+    assert "Koombiyo" in reply["message"] and "3" in reply["message"]
+    assert not chat.cart and chat.state == "browsing"
+
+
+def test_delivery_keeps_single_recommendation_across_district_prompt(chat, shop):
+    shop[5]["weightGrams"] = 460
+    chat.say("20000mah ekak ona")
+    chat.say("delivery fee?")
+    reply = chat.say("Colombo")
+    assert "Pocket Max" in reply["message"] and "460 g" in reply["message"]
+    assert not chat.cart
+
+
+def test_delivery_skips_ambiguous_weights_and_keeps_cart_total(chat, shop):
+    shop[5]["variants"].append({"id": "heavy", "availableStock": 2, "weightGrams": 1800})
+    shop[5]["weightGrams"] = 400
+    chat.say("Tell me about Pocket Max")
+    assert "Pocket Max" not in chat.say("delivery fee to Colombo?")["message"]
+    shop[5]["variants"].pop()
+    chat.session["cart"] = [{"variantId": "Pocket Max-v", "quantity": 3}]
+    assert "Pocket Max" not in chat.say("delivery fee to Colombo?")["message"]

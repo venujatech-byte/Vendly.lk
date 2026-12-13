@@ -157,6 +157,16 @@ CONVERSATION_TEXT = {
                        "{amount} பட்ஜெட்டுக்குள் கையிருப்பில் எதுவும் இல்லை. வேறு பட்ஜெட்டைப் பார்க்கலாமா?"),
     "district": ("Which district should I check for delivery?", "Delivery එකට මොන දිස්ත්‍රික්කයද බලන්න ඕන?",
                  "டெலிவரிக்கு எந்த மாவட்டத்தைப் பார்க்க வேண்டும்?"),
+    "delivery-rates": (
+        "{courier} delivery to {district} costs {first} for the first kg and {extra} per additional kg.",
+        "{courier} හරහා {district} වලට පළමු 1 kg එකට {first}. වැඩිවෙන හැම කිලෝවකටම {extra} බැගින් එකතු වෙනවා.",
+        "{courier} மூலம் {district}க்கு முதல் 1 கிலோவுக்கு {first}. ஒவ்வொரு கூடுதல் கிலோவுக்கும் {extra}.",
+    ),
+    "delivery-one": (
+        "If you buy one {product} ({weight} g), delivery to {district} is {amount}.",
+        "{product} එකක් ({weight} g) ගන්නවා නම් {district} වලට delivery ගාස්තුව {amount}.",
+        "{product} ஒன்று ({weight} g) வாங்கினால் {district}க்கு டெலிவரி கட்டணம் {amount}.",
+    ),
     "delivery-estimate": (
         "Delivery to {district} starts at {amount} for 1 kg.",
         "{district} වලට 1 kg delivery එක {amount} ඉඳන්.",
@@ -241,6 +251,10 @@ ROMANIZED_SHOP_TEXT = {
     "shown-unconfirmed": "Me tika baluwama eka hariyatama kiyanna ba. Wena options balamuda?",
     "other-options": "Me options tikath balanna. Monawada wadipura danaganna one?",
     "no-other-options": "Danata galapena wena model ekak na. Wena mona features da balanne?",
+    "delivery-rates": "{courier} haraha {district} walata palaweni 1 kg ekata {first}. Ita wada wadi wena hama kg ekatama {extra} gane ekathu wenawa.",
+    "delivery-time": "Samanyayen working days {days}k wage yanawa.",
+    "delivery-time-unknown": "{district} walata yana dawas gana thama confirm karanna ba.",
+    "delivery-one": "{product} ekak ({weight} g) gannawa nam {district} walata delivery fee eka {amount}.",
     "capacity-matches": "Ow, {capacity} danata stock thiyenawa.",
     "capacity-missing": "Danata {capacity} ekak stock eke na. Wena capacity ekak balamuda?",
     "budget-missing": "{amount} budget ekata galapena ekak danata stock na. Wena budget ekak balamuda?",

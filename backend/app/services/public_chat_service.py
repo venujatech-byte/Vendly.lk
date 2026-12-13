@@ -3459,7 +3459,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         shopping_words = set(word_characters(message).casefold().split())
         if {"ekak", "ona"} <= shopping_words or shopping_words & {
             "thiyenawada", "tiyenawada", "thiyenavada", "tiyenavada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
-            "meka", "meke", "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
+            "walata", "valata", "meka", "meke", "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
             "mokakda", "kiyak", "oneda", "enawada", "hambenawada", "karanawada", "kochchara",
             "deweni", "dewani", "wenakan", "venakan", "eliye", "sadde", "dahadiyata", "nathuwa", "thiyena",
         } or len(shopping_words & {
@@ -4192,11 +4192,27 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 next_state="quoting-district",
             )
 
+        # Quote one unit before checkout only when the available variants agree.
+        item = referenced_product or focused_item
+        if not item and not shown_ids:
+            selected_id = session.get("selectedProductId") or session.get("productId")
+            item = next((p for p in products if p["id"] == selected_id), None)
+        named = exact_product_mentions(message, products)
+        if named:
+            item = named[0] if len(named) == 1 else None
+        unit_weight = 0
+        if item and not cart_summary:
+            weights = {v.get("weightGrams") or item.get("weightGrams") or 0
+                       for v in item.get("variants", []) if v.get("availableStock", 0) > 0}
+            if not item.get("variants") and item.get("availableStock", 0) > 0:
+                weights = {item.get("weightGrams") or 0}
+            if len(weights) == 1:
+                unit_weight = weights.pop()
         quote = delivery_quote(
             database,
             session["businessId"],
             district,
-            cart_weight_grams(cart_summary),
+            unit_weight or cart_weight_grams(cart_summary),
         )
 
         if not quote:
@@ -4216,6 +4232,19 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             **draft_address,
             "district": quote["district"],
         }
+        if unit_weight > 0 and not quote["isEstimate"]:
+            reply_language = shopping_reply_language(language, message)
+            rates = conversation_text("delivery-rates", reply_language, district=quote["district"],
+                                      courier=quote["courierName"], first=money_text(quote["firstKgPriceMinor"]),
+                                      extra=money_text(quote["extraKgPriceMinor"]))
+            days = quote.get("averageDeliveryDays")
+            if days or asked_about_time:
+                timing = conversation_text("delivery-time" if days else "delivery-time-unknown", reply_language,
+                                           days=days, district=quote["district"])
+                rates = f"{timing} {rates}" if asked_about_time else f"{rates} {timing}"
+            total = conversation_text("delivery-one", reply_language, product=item["name"], weight=unit_weight,
+                                      district=quote["district"], amount=money_text(quote["deliveryFeeMinor"]))
+            return respond(f"{rates}\n\n{total}", "show-delivery-quote", next_state="browsing", is_translated=True)
         if is_meta_chat:
             # Use the courier calculation without passing the district to the AI provider.
             estimate = quote["isEstimate"]
