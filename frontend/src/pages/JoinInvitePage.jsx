@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { Reveal } from "../components/Motion";
 import {
   AlertCircle,
@@ -65,18 +66,7 @@ function JoinInvitePage() {
     window.location.reload();
   }
 
-  if (loading) {
-    return (
-      <div className="join-page">
-        <Reveal className="join-card">
-          <div className="join-card__loading">
-            <div className="join-card__spinner" />
-            <p>Loading invitation...</p>
-          </div>
-        </Reveal>
-      </div>
-    );
-  }
+  if (loading) return <PageLoader fullScreen label="Loading invitation…" />;
 
   if (error) {
     return (

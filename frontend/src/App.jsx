@@ -1,10 +1,10 @@
-import { AppMotion, Reveal } from "./components/Motion";
+import { AppMotion } from "./components/Motion";
 // React state and effect hooks manage the sidebar and colour theme.
 import ProtectedRoute from "./components/ProtectedRoute.jsx";
 import LoginPage from "./pages/LoginPage.jsx";
 import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
 import { matchPath, Navigate, Route, Routes, useLocation } from "react-router-dom";
-import vendlyLogo from "./assets/react.png";
+import PageLoader from "./components/PageLoader";
 
 // Shared layout components and the individual dashboard pages.
 import "./App.css";
@@ -56,49 +56,6 @@ function getInitialAnimationPreference() {
   if (savedPreference === "false") return false;
 
   return !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-function AppLoadingScreen({
-  message = "Preparing your workspace...",
-  errorMessage = "",
-  onRetry,
-}) {
-  return (
-    <main
-      className={`app-loading${errorMessage ? " app-loading--error" : ""}`}
-      aria-label={errorMessage ? "Vendly connection error" : "Loading Vendly"}
-      aria-live="polite"
-    >
-      <Reveal effect="pop" className="app-loading__content">
-        <div className="app-loading__logo">
-          <span><img className="sidebar__logo-image" src={vendlyLogo} alt="Vendly.lk"/></span>
-        </div>
-
-        <h1>Vendly.lk</h1>
-        <p>{errorMessage || message}</p>
-
-        {!errorMessage && (
-          <>
-            <div className="app-loading__progress">
-              <span />
-            </div>
-
-            <div className="app-loading__dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </div>
-          </>
-        )}
-
-        {errorMessage && (
-          <button className="app-loading__retry" type="button" onClick={onRetry}>
-            Try again
-          </button>
-        )}
-      </Reveal>
-    </main>
-  );
 }
 
 function App() {
@@ -222,8 +179,8 @@ function AppRoutes({ animationsEnabled, onToggleAnimations }) {
 
   if (isAuthLoading && !isWhatsAppPaymentRoute) {
     return (
-      <AppLoadingScreen
-        message={
+      <PageLoader fullScreen
+        label={
           user
             ? "Connecting to your Vendly workspace..."
             : "Checking your secure session..."
@@ -234,8 +191,8 @@ function AppRoutes({ animationsEnabled, onToggleAnimations }) {
 
   if (startupError && !isWhatsAppPaymentRoute) {
     return (
-      <AppLoadingScreen
-        errorMessage={
+      <PageLoader fullScreen
+        label={
           authenticationError
             ? "Firebase authentication could not be reached."
             : "The Vendly backend could not be reached."
@@ -250,7 +207,7 @@ function AppRoutes({ animationsEnabled, onToggleAnimations }) {
   }
 
   return (
-  <Suspense fallback={<AppLoadingScreen />}>
+  <Suspense fallback={<PageLoader fullScreen label="Preparing your workspace…" />}>
   <Routes>
     {/* Login remains publicly accessible. */}
     <Route
@@ -315,6 +272,7 @@ function AppRoutes({ animationsEnabled, onToggleAnimations }) {
             />
 
             <div className="app__content">
+              <Suspense fallback={<PageLoader />}>
               <Routes>
                 <Route
                   path="/"
@@ -457,6 +415,7 @@ function AppRoutes({ animationsEnabled, onToggleAnimations }) {
                   element={<Navigate to="/" replace />}
                 />
               </Routes>
+              </Suspense>
             </div>
             <BusinessAssistant
               isOpen={isAssistantOpen}

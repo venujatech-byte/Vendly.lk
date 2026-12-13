@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { Reveal } from "../components/Motion";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -46,6 +47,8 @@ export default function WhatsAppPaymentPage() {
     }
   }
 
+  if (!error && !payment) return <PageLoader fullScreen label="Loading your order…" />;
+
   const bank = payment?.bankDetails;
   const balance = new Intl.NumberFormat("en-LK", {
     style: "currency", currency: "LKR",
@@ -57,7 +60,6 @@ export default function WhatsAppPaymentPage() {
         <img className="whatsapp-payment__logo" src={vendlyLogo} alt="Vendly.lk" width="106" />
         <h1>{text.bankTransferDetails}</h1>
         {error && <p role="alert">{error}</p>}
-        {!error && !payment && <p role="status">Loading your order…</p>}
         {payment && (
           <>
             <p>{text.orderNumber} {payment.orderNumber} · {balance} remaining</p>

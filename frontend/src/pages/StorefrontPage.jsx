@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { PressButton, Reveal, ScrollReveal } from "../components/Motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -1539,12 +1540,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
 
   // Preserve the account dialog and its in-memory guest proof during sign-in refreshes.
   if (isLoading && !(isAccountOpen && business)) {
-    return (
-      <main className="storefront-loading">
-        <span className="storefront-loading__mark">V</span>
-        <strong>Opening storefront…</strong>
-      </main>
-    );
+    return <PageLoader fullScreen label="Opening storefront…" />;
   }
 
   if (!business) {

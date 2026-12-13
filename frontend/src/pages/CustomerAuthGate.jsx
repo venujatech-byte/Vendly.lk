@@ -1,3 +1,4 @@
+import PageLoader from "../components/PageLoader";
 import { PressButton, Reveal } from "../components/Motion";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
@@ -113,16 +114,7 @@ function CustomerAuthGate({ linkType }) {
   }, [storeCode, productCode]);
 
   // Keep an open guest-to-account sign-in flow mounted while the verified identity changes.
-  if (isAuthLoading && !user) {
-    return (
-      <main className="customer-auth-gate__loading">
-        <div className="customer-auth-gate__loading-box">
-          <Loader2 size={36} className="customer-auth-gate__loading-spinner" />
-          <p>Connecting to store...</p>
-        </div>
-      </main>
-    );
-  }
+  if (isAuthLoading && !user) return <PageLoader fullScreen label="Connecting to store…" />;
 
   // Once authenticated and verified, render storefront directly
   const isCustomerVerified = Boolean(
