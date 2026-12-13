@@ -796,3 +796,53 @@ def test_delivery_skips_ambiguous_weights_and_keeps_cart_total(chat, shop):
     shop[5]["variants"].pop()
     chat.session["cart"] = [{"variantId": "Pocket Max-v", "quantity": 3}]
     assert "Pocket Max" not in chat.say("delivery fee to Colombo?")["message"]
+
+
+def test_semantic_goals_are_read_only_and_scoped(chat, shop, monkeypatch):
+    from test_chat_conversation import REAL_STOREFRONT_INTENT
+    monkeypatch.setattr(service, "storefront_intent", REAL_STOREFRONT_INTENT)
+    result = {"intent": "product_question", "productScope": "shown", "shoppingGoal": "fastest_charge"}
+    monkeypatch.setattr(ai_service, "request_ai_text", lambda *a, **k: json.dumps(result))
+    chat.session.update(lastShownProductIds=["Pocket Plus", "Pocket Max"])
+    assert chat.say("Which will top my phone up sooner?")["products"][0]["id"] == "Pocket Max"
+    result["shoppingGoal"] = "cheaper"
+    assert chat.say("A little less pricey please")["products"][0]["id"] == "Pocket Plus"
+    result.update(shoppingGoal="", requiredFeatures=["anc", "anc", "made up", {}])
+    chat.session.update(lastShownProductIds=["Echo Lite", "Echo Pro"])
+    assert [p["id"] for p in chat.say("Block the rumble please")["products"]] == ["Echo Pro"]
+    assert chat.state == "browsing" and not chat.cart
+
+
+def test_bus_use_prioritizes_confirmed_anc(chat, shop):
+    chat.say("show earbuds")
+    reply = chat.say("bus eke yanakota use karanna")
+    assert "ANC" in reply["message"] and [p["id"] for p in reply["products"]] == ["Echo Pro"]
+    assert not chat.cart
+
+
+def test_checkout_product_interruptions_do_not_become_contact_details(chat, shop, monkeypatch):
+    cart = [{"variantId": "Echo Pro-v", "quantity": 1}]
+    chat.session.update(cart=cart, state="collecting-address", customerDraft={"name": "Test customer"})
+    monkeypatch.setattr(service, "generate_product_answer", lambda *a: pytest.fail("private checkout"))
+    for q, fact in [("Does this have ANC?", "Active noise cancellation"), ("playback eka kochchara?", "8 hours with ANC off"),
+                    ("Does it support GPS?", "listing")]:
+        reply = chat.say(q)
+        assert fact in reply["message"] and chat.state == "collecting-address"
+        assert chat.session["customerDraft"] == {"name": "Test customer"} and chat.cart == cart
+    chat.say("12 Lake Road")
+    assert chat.state == "collecting-district"
+
+
+def test_previous_colour_and_pair_are_read_only(chat, shop):
+    shop[0]["colourName"] = "Black"
+    chat.session.update(lastShownProductIds=["Echo Pro"], previousShownProductIds=["Echo Pro", "Echo Lite"])
+    assert chat.say("kalin pennapu black eka")["product"]["id"] == "Echo Lite"
+    assert {p["id"] for p in chat.say("mekai ara ekai athara venasa")["products"]} == {"Echo Pro", "Echo Lite"}
+    assert not chat.cart
+
+
+def test_remove_budget_before_recommending(chat, shop):
+    chat.say("earbuds below 2000")
+    reply = chat.say("ganan ganak na hodama eka denna")
+    assert [p["id"] for p in reply["products"]] == ["Echo Pro"]
+    assert not chat.cart

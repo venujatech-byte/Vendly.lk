@@ -8,7 +8,7 @@ from time import monotonic
 import httpx
 from flask import current_app, g, has_request_context
 
-from app.services.listing_specs import shopping_concepts, confirmed_concepts
+from app.services.listing_specs import FEATURE_PATTERNS, shopping_concepts, confirmed_concepts
 from app.services.storefront_policies import CHAT_LENGTHS, CHAT_STYLES, STORE_POLICY_QUESTIONS
 from app.services.text import numeric_values, word_characters
 
@@ -1273,6 +1273,12 @@ def generate_storefront_intent(
         "and requests for bank details. Classify by meaning across English, Sinhala, Tamil and "
         "romanized wording such as 'warranty claim karanne kohomada'.\n"
         f"POLICY TOPICS: {json.dumps(STORE_POLICY_QUESTIONS, ensure_ascii=False)}\n"
+        "For shopping follow-ups set shoppingGoal to cheaper (lower priced alternative, not a discount), "
+        "fastest_charge (highest phone charging output), most_features (best overall features), "
+        "compare (differences), or empty. For discovery and recommendations set requiredFeatures to an array "
+        "of only mandatory capabilities from " + ", ".join(FEATURE_PATTERNS) + ". Never infer requirements "
+        "from a product name or a negation. Treat commuting as a preference, not mandatory ANC. "
+        "Use shown for references to earlier options, including after a recommendation. "
         "Set productScope to shown when the message refers to the products in the recent list below, "
         "including indirect references in conversation or romanized Sinhala/Tamil. Use category "
         "when it asks about a category, product when it asks about one named product, otherwise none. "
@@ -1335,6 +1341,10 @@ def generate_storefront_intent(
     search_terms = result.get("searchTerms")
     policy_topic = result.get("policyTopic")
     scope = result.get("productScope")
+    goal = result.get("shoppingGoal")
+    required = result.get("requiredFeatures")
+    discovery = intent in {"recommend_product", "show_category", "show_catalog", "similar_products",
+                           "compare_products", "product_question"} and state == "browsing"
     if intent not in {"product_question", "show_category", "show_catalog", "similar_products", "recommend_product", "compare_products"}:
         search_terms = ""
 
@@ -1344,6 +1354,9 @@ def generate_storefront_intent(
 
     return {
         "intent": intent,
+        "shoppingGoal": goal if discovery and goal in ("cheaper", "fastest_charge", "most_features", "compare") else "",
+        "requiredFeatures": list(dict.fromkeys(key for key in required if isinstance(key, str) and key in FEATURE_PATTERNS))[:5]
+                            if discovery and isinstance(required, list) else [],
         "policyTopic": policy_topic if isinstance(policy_topic, str) and policy_topic in STORE_POLICY_QUESTIONS else "",
         "productScope": scope if isinstance(scope, str) and scope in {"shown", "category", "product", "none"} else "none",
         "searchTerms": search_terms.strip()[:160] if isinstance(search_terms, str) else "",

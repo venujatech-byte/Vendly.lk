@@ -3396,7 +3396,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 preferences["features"] = features
     shown_ids = session.get("lastShownProductIds") or []
     previous_ids = session.get("previousShownProductIds") or []
-    if len(shown_ids) == 1 and previous_ids and refers_to_shown_products(message):
+    earlier_colour = re.fullmatch(
+        r"(?:kalin (?:pennapu|penwapu)|the) (black|white|blue|red|pink|green) (?:eka|one (?:from )?(?:earlier|before))[?.! ]*",
+        lowered_message,
+    )
+    if len(shown_ids) == 1 and previous_ids and (refers_to_shown_products(message) or earlier_colour or "mekai ara ekai" in lowered_message):
         shown_ids = previous_ids
     shown_products = products_by_ids(products, shown_ids)
     followup = current_state == "browsing" and not (overview_id or whatsapp_button) and bool(shown_products or session.get("selectedProductId"))
@@ -3406,7 +3410,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                            and re.search(r"\bcharg(?:e|es|ing)\b", lowered_message)
                            and not exact_product_mentions(message, products))
     cheaper_request = followup and re.fullmatch(
-        r"(?:(?:mita|meeta|mekata) [vw]ada (?:ganan?|mila) adu(?: ekak)?|"
+        r"(?:(?:mita|meeta|mekata) [vw]ada (?:tikak )?(?:(?:ganan?|mila) )?adu(?: ekak)?|"
         r"(?:something|anything|one) cheaper(?: than (?:this|that)(?: one)?)?|a cheaper one)[?.! ]*", lowered_message,
     )
     local_followup = charging_comparison or cheaper_request
@@ -3438,7 +3442,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         conversation_history,
         shown_products,
     )
-    ai_recommendation = ai_intent.get("intent") == "recommend_product"
+    goal = ai_intent.get("shoppingGoal") if followup and not exact_product_mentions(message, products) else ""
+    if goal == "fastest_charge" and len(shown_ids) >= 2 and "powerbank" in normalized_phrase(shared_category_name(shown_products)):
+        charging_comparison = True
+    if goal == "cheaper":
+        cheaper_request = True
+    ai_recommendation = (ai_intent.get("intent") == "recommend_product" or goal == "most_features") and not cheaper_request
     search_terms = ai_intent.get("searchTerms") or ""
     if has_request_context():
         # Retrieval hints are read-only and scoped to the current message.
@@ -3756,6 +3765,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if whatsapp_product_id and message == "show selected product":
         return product_overview(whatsapp_product)
 
+    if earlier_colour and followup:
+        colour = earlier_colour[1]
+        matches = [p for p in shown_products if any(
+            normalized_phrase(value or "") == colour for value in
+            [p.get("colourName"), *(v.get("size") for v in p.get("variants", []))])]
+        if len(matches) == 1:
+            return product_overview(matches[0])
+        return respond("Which model did you mean?", "show-category" if matches else "conversation",
+                       response_products=matches)
     if charging_comparison:
         watts = [charging_output(p) for p in shown_products]
         reply_language = shopping_reply_language(language, message)
@@ -3817,7 +3835,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     short_charging_query = re.fullmatch(r"fast[- ]charging[?!. ]*", lowered_message)
     use_shown_scope = (
         current_state == "browsing" and not whatsapp_button and not new_target
-        and (points_to_list or ai_intent.get("productScope") == "shown" or short_charging_query)
+        and (points_to_list or goal in ("compare", "most_features") or ai_intent.get("productScope") == "shown" or short_charging_query)
     )
     shown_query = " ".join(SHOWN_REFERENCE.sub(" ", catalogue_query).split()).strip(" ,.?!")
     referenced_product = None
@@ -4058,7 +4076,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if not topic and is_delivery_time_question(message):
             topic = "deliveryTime"
         warranty = re.search(r"\bwarranty\b|වගකීම|உத்தரவாத", lowered_message)
-        if topic or warranty:
+        spec_patterns = [pattern for pattern in FEATURE_PATTERNS.values() if pattern.search(message)]
+        if re.search(r"\b(?:playback|battery life|runtime|playtime)\b", lowered_message):
+            spec_patterns.append(BATTERY_RUNTIME)
+        if re.search(r"\b(?:battery capacity|capacity|mah)\b", lowered_message):
+            spec_patterns.append(re.compile(r"\d[\d,]*\s*mAh\b", re.I))
+        if re.search(r"\b(?:charging|bluetooth|codec|gps|display)\b", lowered_message):
+            spec_patterns.extend(re.compile(rf"\b{word}\b", re.I)
+                                 for word in re.findall(r"\b(?:charging|bluetooth|codec|gps|display)\b", lowered_message))
+        spec_question = spec_patterns and re.search(
+            r"[?？]|\b(?:does|what|how|is it|thiyenawada|kochchara|kiyada|puluwanda|irukka)\b|තියෙන|කීය|இருக்கா", lowered_message)
+        if topic or warranty or spec_question:
             checkout_language = shopping_reply_language(language, message)
             if re.search(r"\b(?:kochchara|kiyada|karanne|ekata|thiyenawada)\b", lowered_message):
                 checkout_language = "si-Latn"
@@ -4075,6 +4103,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     else:
                         evidence = product_description_lines(item, re.compile(r"\bwarranty\b", re.I))
                         lines.append(f"{item['name']} · {evidence[0] if evidence else conversation_text('unknown', checkout_language)}")
+                detail = "\n".join(lines)
+            if spec_question and not (warranty or topic):
+                targets = products_by_ids(products, list(dict.fromkeys(line["productId"] for line in cart_summary)))
+                named = exact_product_mentions(message, products)
+                lines = []
+                for product in targets:
+                    if named and product not in named:
+                        continue
+                    facts = [product_description_lines(product, pattern) for pattern in spec_patterns]
+                    snippets = dict.fromkeys(group[0] if group else conversation_text("unknown", checkout_language)
+                                             for group in facts)
+                    lines.append(f"{product['name']} · {' '.join(snippets)}")
                 detail = "\n".join(lines)
             if current_state == "awaiting-confirmation":
                 customer_draft["explicitConfirmationRequired"] = True
@@ -5765,7 +5805,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # above the recommendation branch because "compare" and "which is best"
     # want different answers: one lays the differences out, the other picks a
     # winner. Sharing a branch meant a comparison request got a verdict.
-    if wants_a_comparison(message) or intent_is("compare_products"):
+    pair_question = re.search(r"\bmekai ara ekai\b", lowered_message)
+    if pair_question and len(shown_products) != 2:
+        return respond("Which two models should I compare?", "conversation")
+    if pair_question:
+        use_shown_scope = True
+    if pair_question or goal == "compare" or wants_a_comparison(message) or intent_is("compare_products"):
         # Most specific scope first. Naming the products outright has to beat
         # a category word, because the category word is usually inside one of
         # those names - "GM2 Pro Earbuds vs Runner Shoes" was being read as
@@ -5867,6 +5912,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         return respond(text, "conversation", is_translated=True)
 
     concepts = shopping_concepts(catalogue_query)
+    required_features = ai_intent.get("requiredFeatures") or []
+    if not referenced_product and ai_intent.get("productScope") != "product":
+        concepts = list(dict.fromkeys([*concepts, *required_features]))
     prior_category = stored.get("budgetCategory")
     if named_scope and named_scope != prior_category:
         preferences.update(budget=None, ceilingMinor=None, budgetCategory=named_scope, needsBudget=False)
@@ -5877,6 +5925,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                   and prior_category == session.get("lastCategoryShown")
                   and (shopping_budget or concepts) and not exact_product_mentions(message, products))
     scope_name = named_scope or (prior_category if refinement else None)
+    if required_features and not (scope_name or use_shown_scope or referenced_product):
+        scope_name = find_category_request(ai_intent.get("categoryQuery") or "", products, False)
     if capacity:
         scope_name = named_scope or session.get("lastCategoryShown") or shared_category_name(shown_products)
         refinement = bool(scope_name and scope_name == prior_category)
@@ -5888,7 +5938,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if (current_state == "browsing" and (scope_name or capacity) and not referenced_product
             and (capacity or not wants_to_order)
             and not wants_a_comparison(message) and not exact_product_mentions(message, products)
-            and (refinement or implied) and not wants_a_recommendation(message)):
+            and (refinement or implied) and not (ai_recommendation or wants_a_recommendation(message) or price_objection)):
         terms = list(dict.fromkeys([*(preferences["features"] if refinement else []), *concepts]))
         if shopping_budget:
             preferences.update(budget=budget_amount(shopping_budget), ceilingMinor=budget_ceiling(shopping_budget))
@@ -5922,7 +5972,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                        is_translated=True)
 
     upgrade = re.search(r"\b(?:better than|upgrade from|wada hon?da)\b|වඩා හොඳ|விட சிறந்த", lowered_message)
-    if (wants_a_recommendation(message) or ai_recommendation or upgrade) and not referenced_product:
+    commute = re.search(r"\bbus eke (?:yanakota|yanakote|yaddi)|\b(?:commuting|bus rides?)\b", lowered_message)
+    ignore_budget = re.search(r"\b(?:ganan ganak na|price doesn.t matter|no budget limit|regardless of price)\b", lowered_message)
+    if (wants_a_recommendation(message) or ai_recommendation or upgrade or commute) and not (referenced_product or price_objection):
         named = exact_product_mentions(message, products)
         reference = None
         if upgrade:
@@ -5942,10 +5994,19 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         else:
             scope = shown_products or category_products(products, session.get("lastCategoryShown"))
         if scope or reference:
-            scope = [p for p in scope if p.get("variants") or p.get("availableStock", 0) > 0]
+            if ignore_budget and not (shopping_budget or use_shown_scope or reference or named):
+                scope = category_products(products, category or session.get("lastCategoryShown")) or scope
+                preferences.update(budget=None, ceilingMinor=None, needsBudget=False)
+            scope = [p for p in scope if p.get("availableStock", 0) > 0 or any(
+                v.get("availableStock", 0) > 0 for v in p.get("variants", []))]
+            keep_filters = not category and not reference and preferences["budgetCategory"] == shared_category_name(scope)
+            if keep_filters and not shopping_budget and preferences["ceilingMinor"] is not None:
+                scope = [p for p in scope if 0 < p.get("sellingPriceMinor", 0) <= preferences["ceilingMinor"]]
             if shopping_budget:
                 scope = within_budget(scope, shopping_budget)
             required = list(concepts)
+            if keep_filters:
+                required.extend(preferences["features"])
             required.extend(key for key, pattern in WATCH_FEATURES.items() if pattern.search(message))
             if required:
                 scope = products_with_features(scope, required)
@@ -5953,6 +6014,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 return unavailable_feature(required, category)
             if not scope:
                 return respond("I couldn’t confirm an in-stock option that fits those requirements.", "conversation")
+            if commute and "earbud" in normalized_phrase(shared_category_name(scope)):
+                quiet = products_with_features(scope, ["anc"])
+                if quiet:
+                    scope = quiet
             recommendation, picks = catalogue_reply(
                 message, scope, language, "", conversation_history, recommend=True, reference=reference,
             )
@@ -5963,7 +6028,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                         response_products=picks, selected_product_id=picks[0]["id"], is_translated=True,
                     )
             reply_language = shopping_reply_language(language, message)
-            pick = measurable_pick(scope, message, reply_language, reference)
+            if commute and scope and all(product_mentions_feature(p, "anc") for p in scope):
+                item = min(scope, key=lambda p: p.get("sellingPriceMinor") or float("inf"))
+                evidence = product_description_lines(item, NOISE_FEATURES["ANC"])[0]
+                reason = conversation_text("spec-pick", reply_language, spec=evidence)
+                return respond(f"{item['name']} · {money_text(item['sellingPriceMinor'])}\n{reason}",
+                               "show-category", response_products=[item], selected_product_id=item["id"], is_translated=True)
+            pick = measurable_pick(scope, "features" if goal == "most_features" else message, reply_language, reference)
             if pick:
                 item, reason = pick
                 return respond(reason, "show-category", response_products=[item], selected_product_id=item["id"],
@@ -5993,6 +6064,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         # Keep multiword specifications together when checking the seller's evidence.
         terms = feature_terms(shown_query, shared_category_name(scope))
+        if required_features:
+            terms = list(dict.fromkeys([*required_features, *shopping_concepts(shown_query),
+                                        *(t for t in terms if t in FEATURE_PATTERNS or any(c.isdigit() for c in t))]))
         if "water" in terms and {"resistant", "resistance"} & set(terms):
             terms = [term for term in terms if term not in {"water", "resistant", "resistance"}] + ["water resistant"]
         if terms or shopping_budget:
