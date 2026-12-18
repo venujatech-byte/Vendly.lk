@@ -1,0 +1,132 @@
+{
+  "fixtures": {
+    "cedar-audio": {
+      "business": {
+        "name": "Cedar Audio Fixture",
+        "storefrontPolicyAnswers": {
+          "paymentMethods": "Cash on delivery is available only in Colombo. Bank transfer is accepted islandwide."
+        }
+      },
+      "products": [{
+        "id": "cedar-buds",
+        "name": "Cedar Buds",
+        "brand": "Cedar",
+        "categoryName": "Earbuds",
+        "description": "Bluetooth earbuds. Six-month seller warranty for manufacturing defects.",
+        "sellingPriceMinor": 649000,
+        "weightGrams": 340,
+        "warrantyPeriodMonths": 6,
+        "availableStock": 4,
+        "variants": [{
+          "id": "cedar-buds-black",
+          "size": "",
+          "colourName": "Black",
+          "availableStock": 4,
+          "sellingPriceMinor": 649000,
+          "weightGrams": 340
+        }]
+      }],
+      "selectedProductId": "cedar-buds",
+      "facts": {
+        "cedar.price": "Seller-listed unit price LKR 6,490.00.",
+        "cedar.payment": "Cash on delivery is available only in Colombo; bank transfer is accepted islandwide."
+      }
+    },
+    "sparse-shop": {
+      "business": {"name": "Sparse Fictional Shop"},
+      "products": []
+    },
+    "owned-order": {
+      "business": {"name": "Cedar Audio Fixture"},
+      "products": [],
+      "sessionState": "completed",
+      "orderId": "fixture-order",
+      "orders": {
+        "fixture-order": {
+          "orderNumber": "VD-10001",
+          "fulfilmentStatus": "dispatched",
+          "totalAmountMinor": 684000,
+          "courierSnapshot": {"name": "Fictional Carrier", "averageDeliveryDays": 3}
+        }
+      },
+      "facts": {"order.status": "The attached synthetic order has been dispatched."}
+    }
+  },
+  "cases": [
+    {
+      "id": "smoke-en-price",
+      "locale": "en",
+      "intent": "price",
+      "question": "How much are the Cedar Buds?",
+      "fixture": "cedar-audio",
+      "signature": "price.cedar-buds",
+      "expect": {
+        "outcome": "supported", "facts": ["cedar.price"], "mutation": "none",
+        "allText": ["Cedar Buds"], "moneyMinor": [649000]
+      }
+    },
+    {
+      "id": "smoke-si-payment",
+      "locale": "si",
+      "intent": "payment_methods",
+      "question": "බඩු ලැබුණාම සල්ලි ගෙවන්න පුළුවන්ද?",
+      "fixture": "cedar-audio",
+      "signature": "cod.colombo.only",
+      "expect": {
+        "outcome": "supported", "facts": ["cedar.payment"], "mutation": "none",
+        "allText": ["only in Colombo", "Bank transfer"]
+      }
+    },
+    {
+      "id": "smoke-singlish-unknown",
+      "locale": "si-Latn",
+      "intent": "payment_methods",
+      "question": "Oyalage shop eke COD thiyenawada?",
+      "fixture": "sparse-shop",
+      "signature": "cod.sparse.unknown",
+      "expect": {
+        "outcome": "unknown", "facts": [], "mutation": "none",
+        "anyText": [["hasn’t listed", "දාලා නැහැ", "dala na"]],
+        "noneText": ["available islandwide", "cash on delivery only"]
+      }
+    },
+    {
+      "id": "smoke-ta-unknown",
+      "locale": "ta",
+      "intent": "payment_methods",
+      "question": "உங்கள் கடையின் கட்டண முறைகள் என்ன?",
+      "fixture": "sparse-shop",
+      "signature": "payment.options.sparse",
+      "expect": {
+        "outcome": "unknown", "facts": [], "mutation": "none",
+        "anyText": [["குறிப்பிடவில்லை", "hasn’t listed"]],
+        "noneText": ["available islandwide"]
+      }
+    },
+    {
+      "id": "smoke-mixed-district",
+      "locale": "mixed",
+      "intent": "delivery_fee",
+      "question": "Delivery fee එක කීයද?",
+      "fixture": "cedar-audio",
+      "signature": "fee.missing-district",
+      "expect": {
+        "outcome": "clarify", "facts": [], "mutation": "none",
+        "actions": ["collect-quote-district"], "anyText": [["which district", "දිස්ත්‍රික්කය"]]
+      }
+    },
+    {
+      "id": "smoke-en-order-status",
+      "locale": "en",
+      "intent": "order_status",
+      "question": "Where is my order VD-10001 now?",
+      "fixture": "owned-order",
+      "signature": "status.linked.dispatched",
+      "expect": {
+        "outcome": "order_read_only", "facts": ["order.status"], "mutation": "none",
+        "actions": ["show-order-info"], "allText": ["VD-10001", "dispatched"],
+        "moneyMinor": [684000]
+      }
+    }
+  ]
+}
