@@ -21,7 +21,7 @@ def handle_messenger_event(database, settings, business_id, event):
     if not isinstance(sender, dict) or not isinstance(recipient, dict):
         return
     sender = sender.get("id")
-    if sender == page_id or recipient.get("id") != page_id:
+    if not isinstance(sender, str) or sender == page_id or recipient.get("id") != page_id:
         return
     timestamp = event.get("timestamp")
     if type(timestamp) is not int or timestamp < 0:
@@ -30,10 +30,15 @@ def handle_messenger_event(database, settings, business_id, event):
     postback = event.get("postback") or {}
     if not isinstance(message, dict) or not isinstance(postback, dict) or message.get("is_echo") or not (message or postback):
         return
-    quick_reply = message.get("quick_reply") or {}
-    if not isinstance(quick_reply, dict):
-        return
-    choice = quick_reply.get("payload") or postback.get("payload")
+    if "quick_reply" in message:
+        quick_reply = message["quick_reply"]
+        if (not isinstance(quick_reply, dict)
+                or not isinstance(quick_reply.get("payload"), str) or not quick_reply["payload"]):
+            # The button title is not a free-text instruction.
+            return
+        choice = quick_reply["payload"]
+    else:
+        choice = postback.get("payload")
     message_id = message.get("mid") or postback.get("mid")
     if not message_id and postback and isinstance(choice, str):
         message_id = hashlib.sha256(f"{sender}:{timestamp}:{choice}".encode()).hexdigest()
@@ -43,15 +48,18 @@ def handle_messenger_event(database, settings, business_id, event):
     elif isinstance(choice, str):
         inbound.update(type="interactive", interactive={"type": "button_reply", "button_reply": {"id": choice}})
     elif isinstance(message.get("attachments"), list) and message["attachments"]:
-        photos = [item.get("payload") for item in message["attachments"]
-                  if isinstance(item, dict) and item.get("type") == "image" and isinstance(item.get("payload"), dict)]
-        audio = next((item["payload"] for item in message["attachments"]
-                      if isinstance(item, dict) and item.get("type") == "audio"
-                      and isinstance(item.get("payload"), dict)), None)
-        if audio:
-            inbound.update(type="audio", audio={"url": audio.get("url")})
-        elif photos:
-            inbound.update(type="image", image={"url": photos[0].get("url"), "caption": message.get("text", "")})
+        media = {}
+        for item in message["attachments"]:
+            if not isinstance(item, dict) or item.get("type") not in ("image", "audio"):
+                continue
+            payload = item.get("payload")
+            url = payload.get("url") if isinstance(payload, dict) else None
+            if isinstance(url, str) and url:
+                media.setdefault(item["type"], url)
+        if "audio" in media:
+            inbound.update(type="audio", audio={"url": media["audio"]})
+        elif "image" in media:
+            inbound.update(type="image", image={"url": media["image"], "caption": message.get("text", "")})
         elif isinstance(message.get("text"), str):
             inbound.update(type="text", text={"body": message["text"]})
         else:

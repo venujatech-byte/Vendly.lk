@@ -21,6 +21,12 @@ whatsapp_blueprint = Blueprint("whatsapp", __name__, url_prefix="/api/v1")
 WEBHOOK = "/webhooks/whatsapp"
 
 
+def _objects_in(container, key):
+    values = container.get(key)
+    if isinstance(values, list):
+        yield from (value for value in values if isinstance(value, dict))
+
+
 @whatsapp_blueprint.get(WEBHOOK)
 @whatsapp_blueprint.get(WEBHOOK + "/<business_id>", defaults={"channel": "whatsapp"})
 @whatsapp_blueprint.get("/webhooks/messenger/<business_id>", defaults={"channel": "messenger"})
@@ -51,27 +57,27 @@ def receive_whatsapp(business_id=None, channel="whatsapp"):
     payload = get_json_object()
     g.whatsapp_pilot = True
     if channel == "messenger":
-        entries = payload.get("entry")
-        if payload.get("object") == "page" and isinstance(entries, list):
-            for entry in entries:
-                if isinstance(entry, dict) and entry.get("id") == settings["PHONE_NUMBER_ID"]:
-                    events = entry.get("messaging")
-                    if isinstance(events, list):
-                        for event in events:
-                            handle_messenger_event(database, settings, business_id, event)
+        if payload.get("object") == "page":
+            for entry in _objects_in(payload, "entry"):
+                if entry.get("id") == settings["PHONE_NUMBER_ID"]:
+                    for event in _objects_in(entry, "messaging"):
+                        handle_messenger_event(database, settings, business_id, event)
         return "", 200
 
     if payload.get("object") != "whatsapp_business_account":
         return "", 200
 
+    # Bad entries and status-only changes must not stop valid messages in the batch.
     # Even a valid signature must refer to the number configured for this store.
-    for entry in payload.get("entry") or []:
-        for change in entry.get("changes") or []:
-            value = change.get("value") or {}
-            if (change.get("field") != "messages"
-                    or (value.get("metadata") or {}).get("phone_number_id") != settings["PHONE_NUMBER_ID"]):
+    for entry in _objects_in(payload, "entry"):
+        for change in _objects_in(entry, "changes"):
+            value = change.get("value")
+            if change.get("field") != "messages" or not isinstance(value, dict):
                 continue
-            for message in value.get("messages") or []:
+            metadata = value.get("metadata")
+            if not isinstance(metadata, dict) or metadata.get("phone_number_id") != settings["PHONE_NUMBER_ID"]:
+                continue
+            for message in _objects_in(value, "messages"):
                 if business_id is None:
                     business_id = resolve_short_link(database, settings["STORE_CODE"], "store")["businessId"]
                 handle_meta_message_event(database, settings, message, business_id)

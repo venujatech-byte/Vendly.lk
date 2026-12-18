@@ -529,6 +529,26 @@ def _send_reply(settings, recipient, reply, event_ref):
 
 
 def handle_meta_message_event(database, settings, message, business_id):
+    if not isinstance(message, dict):
+        return
+    kind = message.get("type")
+    if not isinstance(kind, str) or not kind:
+        return
+    if kind in {"text", "interactive", "image", "audio"}:
+        content = message.get(kind)
+        if not isinstance(content, dict):
+            return
+        if kind == "text" and not isinstance(content.get("body"), str):
+            return
+        if kind == "interactive":
+            choice = content.get("type")
+            if not isinstance(choice, str):
+                return
+            if choice in {"button_reply", "list_reply"}:
+                selection = content.get(choice)
+                if not isinstance(selection, dict) or not isinstance(selection.get("id"), str):
+                    return
+
     sender, message_id = message.get("from"), message.get("id")
     channel = settings.get("CHANNEL", "whatsapp")
     sender_limit = 30 if channel == "messenger" else 20
