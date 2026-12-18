@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import re
+import unicodedata
 import secrets
 from datetime import datetime, timedelta, timezone
 from time import monotonic
@@ -603,22 +604,62 @@ GREETING_LANGUAGES = {"en", "si", "ta"}
 SINHALA_SCRIPT = re.compile(r"[඀-෿]")
 TAMIL_SCRIPT = re.compile(r"[஀-௿]")
 
-# An explicit request always wins over detection, in any of the three languages.
-LANGUAGE_REQUESTS = {
-    "en": ("in english", "english please", "reply in english", "ඉංග්‍රීසි", "ஆங்கில"),
-    "si": ("in sinhala", "sinhala please", "සිංහලෙන්", "සිංහල", "சிங்கள"),
-    "ta": ("in tamil", "tamil please", "தமிழில்", "தமிழ்", "දෙමළ"),
+# Listing language is a product detail, not a reply preference. Only a
+# standalone choice or a directive addressed to the assistant overrides
+# ordinary script/intent detection.
+LANGUAGE_LABELS = {
+    "en": ("english", "ඉංග්‍රීසි", "ஆங்கிலம்", "ஆங்கில"),
+    "si": (
+        "sinhala", "sinhalese", "සිංහල", "සිංහලෙන්", "சிங்களம்", "சிங்கள",
+        "singlish", "romanized sinhala", "romanised sinhala", "sinhala in english letters",
+    ),
+    "ta": ("tamil", "தமிழ்", "தமிழில்", "දෙමළ"),
 }
+
+LANGUAGE_SELECTIONS = {
+    " ".join(word_characters(phrase).split()): language
+    for language, labels in LANGUAGE_LABELS.items()
+    for label in labels
+    for phrase in (label, f"in {label}", f"{label} please",
+                   f"in {label} please", f"please {label}", f"please in {label}")
+}
+LANGUAGE_SELECTIONS.update({
+    "සිංහලෙන් කියන්න": "si",
+    "sinhalen kiyanna": "si",
+    "singlish walin kiyanna": "si",
+    "தமிழில் பதில் சொல்லுங்கள்": "ta",
+})
+_LANGUAGE_BY_LABEL = {
+    label: language for language, labels in LANGUAGE_LABELS.items() for label in labels
+}
+_LANGUAGE_LABEL_PATTERN = "|".join(
+    re.escape(label) for label in sorted(_LANGUAGE_BY_LABEL, key=len, reverse=True)
+)
+_LANGUAGE_DIRECTIVE = re.compile(
+    r"(?:^|[\r\n]|[,.?!;:]\s+)"
+    r"(?:(?:please|(?:can|could|would)\s+you)\s+)?"
+    r"(?:reply|answer|respond|speak|write|switch)\s+(?:in|to)\s+"
+    rf"(?P<label>{_LANGUAGE_LABEL_PATTERN})(?:\s+please)?"
+    r"(?=\s*(?:$|[,.?!;:]))",
+)
+
+
+def language_selection(message):
+    """Return the language only when the entire message is a preference."""
+    text = " ".join(word_characters(message).split())
+    if text in LANGUAGE_SELECTIONS:
+        return LANGUAGE_SELECTIONS[text]
+    directive = _LANGUAGE_DIRECTIVE.fullmatch(text)
+    return _LANGUAGE_BY_LABEL[directive["label"]] if directive else None
 
 
 def requested_language(message):
-    text = str(message).casefold()
-
-    for language, phrases in LANGUAGE_REQUESTS.items():
-        if any(phrase in text for phrase in phrases):
-            return language
-
-    return None
+    selected = language_selection(message)
+    if selected:
+        return selected
+    text = unicodedata.normalize("NFC", str(message)).casefold().strip()
+    directive = _LANGUAGE_DIRECTIVE.search(text)
+    return _LANGUAGE_BY_LABEL[directive["label"]] if directive else None
 
 
 def conversation_language(message, current_language, detected_language=None, *, allow_ai=True):
