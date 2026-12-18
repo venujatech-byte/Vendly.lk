@@ -18,7 +18,7 @@
     "motion": "^14.14.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "react-router-dom": "^7.18.2"
+    "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
     "@types/react": "^19.2.17",
@@ -34,6 +34,6 @@
   },
   "allowScripts": {
     "@firebase/util@1.15.2": true,
-    "protobufjs@7.6.5": true
+    "protobufjs@7.6.6": true
   }
 }
