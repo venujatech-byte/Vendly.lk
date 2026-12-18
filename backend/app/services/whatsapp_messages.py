@@ -160,6 +160,16 @@ CONVERSATION_TEXT = {
         "These models have {feature}.", "මේ models වල {feature} තියෙනවා.",
         "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",
     ),
+    "payment-policy": (
+        "Here’s what the shop lists for payment:",
+        "ගෙවීම් ගැන කඩෙන් දාලා තියෙන්නේ මෙහෙමයි:",
+        "பணம் செலுத்துவது பற்றி கடை கொடுத்துள்ள தகவல் இதோ:",
+    ),
+    "payment-policy-unknown": (
+        "The shop hasn’t listed its payment options. Please check with the seller before ordering.",
+        "ගෙවන්න පුළුවන් විදි කඩෙන් දාලා නැහැ. Order කරන්න කලින් කඩෙන් අහලා බලන්න.",
+        "எப்படிப் பணம் செலுத்தலாம் என்று கடை குறிப்பிடவில்லை. ஆர்டர் செய்வதற்கு முன் கடையிடம் கேட்டுப் பாருங்கள்.",
+    ),
     "stock-invite": (
         "Reply ‘notify me’ for one availability alert in this chat within 30 days.",
         "දින 30ක් ඇතුළත මේ chat එකට එක දැනුම්දීමක් ගන්න ‘notify me’ එවන්න.",
@@ -267,6 +277,8 @@ CONVERSATION_TEXT = {
 
 
 ROMANIZED_SHOP_TEXT = {
+    "payment-policy": "Payment gana shop eken dala thiyenne mehemai:",
+    "payment-policy-unknown": "Payment karanna puluwan widi shop eken dala na. Order karanna kalin ahala balanna.",
     "stock-invite": "Dawas 30 athulatha me chat ekata eka alert ekak ganna 'notify me' kiyanna.",
     "stock-saved": "Dawas 30k balannam. Nawathanna 'stop alerts' kiyanna.",
     "stock-stop": "Hari, alerts nawaththuwa.",

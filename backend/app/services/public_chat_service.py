@@ -86,7 +86,9 @@ from app.services.review_service import (
     list_public_seller_reviews,
     write_order_review,
 )
-from app.services.storefront_policies import STORE_POLICY_QUESTIONS, match_store_policy_question
+from app.services.storefront_policies import (
+    STORE_POLICY_QUESTIONS, is_payment_methods_question, match_store_policy_question,
+)
 from app.services.whatsapp_messages import comparison_feature_rows, comparison_grid, conversation_text
 
 META_CHAT_CHANNELS = {"whatsapp", "messenger"}
@@ -3654,13 +3656,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         }
     # An explicit checkout reply should take precedence over an AI guess.
     checkout_reply = current_state == "browsing" and bool(cart_summary) and is_finished_selecting_items(message)
+    explicit_payment_policy = (
+        current_state in {"browsing", "completed"} and not checkout_reply
+        and not whatsapp_button and not order_number_in_message(message)
+        and is_payment_methods_question(message)
+    )
     # One AI call reads the whole sentence for both intent and language, so a
     # code-mixed message like "මට black bag එකක් order කරන්න ඕන" is understood
     # even though no phrase list contains that combination. The keyword ladder
     # below stays as the fallback for when the provider is unavailable.
     budget_reply = preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
     skip_intent = (comparison_index is not None or local_followup or overview_id or private_reply
-                   or checkout_reply or whatsapp_button or budget_reply)
+                   or checkout_reply or whatsapp_button or budget_reply or explicit_payment_policy)
     ai_intent = {} if skip_intent else storefront_intent(
         message,
         products,
@@ -3716,7 +3723,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         message,
         "si" if short_romanized else session.get("language", "en"),
         detected_language,
-        allow_ai=comparison_index is None and not (private_reply or checkout_reply),
+        allow_ai=comparison_index is None and not (private_reply or checkout_reply or explicit_payment_policy),
     )
 
     def intent_is(*names):
@@ -4484,6 +4491,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         current_state = "browsing"
 
+
+    if explicit_payment_policy:
+        reply_language = shopping_reply_language(language, message)
+        policy = policy_answers.get("paymentMethods")
+        # Leave exact seller terms intact, particularly district, timing and
+        # accepted-method restrictions. Unpublished is not the same as no COD.
+        label = conversation_text("payment-policy" if policy else "payment-policy-unknown", reply_language)
+        return respond(f"{label}\n\n{policy}" if policy else label, "conversation", is_translated=True)
 
     # A policy question can come up after a customer has viewed a product or placed an order.
     if current_state in {"browsing", "completed"} and not whatsapp_button and not order_number_in_message(message):

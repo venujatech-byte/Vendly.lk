@@ -1244,8 +1244,11 @@ def test_asking_where_the_shop_is_answers_from_the_store_location(chat, monkeypa
     assert "No. 45 Galle Road" in reply["message"]
 
 
-def test_an_online_only_seller_tells_the_customer_not_to_travel(chat):
-    # The fixture's business has no storeLocation configured.
+def test_an_online_only_seller_tells_the_customer_not_to_travel(chat, monkeypatch):
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *a: {
+        "business": {"name": "VS Tech", "storeLocation": {"isOnlineOnly": True}},
+        "products": catalogue(),
+    })
     reply = chat.say("where are you located?")
 
     assert "online store" in reply["message"]
