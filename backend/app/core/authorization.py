@@ -7,14 +7,18 @@ from app.core.firebase import get_firestore_client
 
 
 def require_platform_admin(view_function):
-    """Restrict an endpoint to a Vendly team member configured by email."""
+    """Restrict an endpoint to a Vendly team member with a verified email."""
 
     @wraps(view_function)
     def wrapped_view(*args, **kwargs):
         email = str(g.current_user.get("email") or "").strip().casefold()
         allowed_emails = set(current_app.config.get("PLATFORM_ADMIN_EMAILS") or [])
 
-        if not email or email not in allowed_emails:
+        if (
+            g.current_user.get("email_verified") is not True
+            or not email
+            or email not in allowed_emails
+        ):
             raise ApiError(
                 "platform_admin_required",
                 "You do not have access to the Vendly admin dashboard.",
