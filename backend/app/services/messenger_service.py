@@ -8,7 +8,7 @@ import httpx
 
 from app.core.errors import ApiError
 from app.services.whatsapp_connection_service import seller_connection_config
-from app.services.whatsapp_service import handle_meta_message_event
+from app.services.whatsapp_service import graph_bad_request_error, handle_meta_message_event
 from app.services.whatsapp_messages import render_order_receipt
 
 
@@ -148,11 +148,18 @@ def send_messenger_reply(settings, recipient, reply, event_ref):
         for index, message in enumerate(messages):
             event_ref.update({"reply": {"messengerMessages": messages[index:]}})
             response = _post_message(settings, recipient, message)
-            if response.status_code == 400:
+            error = graph_bad_request_error(response)
+            fallback = None
+            if error.get("code") == 100 and not error.get("error_subcode"):
+                # A plain invalid-parameter rejection can be a rich formatting limit.
+                # Account, policy and recipient failures are not fixed by changing formatting.
                 if "attachment" in message:
-                    response = _post_message(settings, recipient, {"text": message["attachment"]["payload"]["url"]})
+                    fallback = {"text": message["attachment"]["payload"]["url"]}
                 elif "quick_replies" in message:
-                    response = _post_message(settings, recipient, {"text": message["text"]})
+                    fallback = {"text": message["text"]}
+            if fallback:
+                event_ref.update({"reply": {"messengerMessages": [fallback, *messages[index + 1:]]}})
+                response = _post_message(settings, recipient, fallback)
             response.raise_for_status()
     except (httpx.HTTPError, OSError, ValueError):
         raise ApiError("messenger_delivery_failed", "Messenger could not confirm the reply. Check the conversation before retrying.", 503) from None
@@ -170,5 +177,7 @@ def send_messenger_seller_message(database, business_id, session, message):
         raise ApiError("messenger_connection_changed", "The connected Page has changed. Ask the customer to message the new Page.", 409)
     try:
         _post_message(settings, recipient, {"text": message}).raise_for_status()
-    except httpx.HTTPError:
-        raise ApiError("messenger_delivery_failed", "Messenger could not confirm the reply. Check the conversation before retrying.", 503) from None
+    except httpx.RequestError:
+        raise ApiError("messenger_delivery_unknown", "Messenger did not confirm the send. Check the conversation before trying again.", 503) from None
+    except httpx.HTTPStatusError:
+        raise ApiError("messenger_delivery_failed", "Messenger rejected the reply. Check the connection and try again.", 503) from None

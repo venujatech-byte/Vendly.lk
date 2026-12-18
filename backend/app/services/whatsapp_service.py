@@ -435,7 +435,8 @@ def _upload_whatsapp_image(settings, image_bytes, filename="vendly-comparison.pn
         timeout=8,
     )
     response.raise_for_status()
-    media_id = response.json().get("id")
+    payload = response.json()
+    media_id = payload.get("id") if isinstance(payload, dict) else None
     if not isinstance(media_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", media_id):
         raise ValueError("WhatsApp did not return a media ID")
     return media_id
@@ -472,14 +473,22 @@ def send_whatsapp_seller_message(database, business_id, session, message):
         raise ApiError("whatsapp_delivery_failed", "WhatsApp rejected the reply. Check the connection and try again.", 503) from None
 
 
+def graph_bad_request_error(response):
+    """Only parse structured Graph HTTP 400 errors, not transport failures."""
+    if response.status_code != 400:
+        return {}
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    error = body.get("error") if isinstance(body, dict) else None
+    return error if isinstance(error, dict) else {}
+
+
 def _send_reply(settings, recipient, reply, event_ref):
     def rejected_format(response):
-        if response.status_code != 400:
-            return False
-        try:
-            return response.json().get("error", {}).get("code") in {100, 131009, 131051, 131053}
-        except (ValueError, AttributeError):
-            return False
+        code = graph_bad_request_error(response).get("code")
+        return type(code) is int and code in {100, 131009, 131051, 131053}
 
     try:
         # Older queued galleries still use the photos field. New replies can mix text and photos.
@@ -489,7 +498,7 @@ def _send_reply(settings, recipient, reply, event_ref):
         fallback = reply.get("fallback", "")
         if reply.get("interactive"):
             response = _post_message(settings, recipient, {"type": "interactive", "interactive": reply["interactive"]})
-            if rejected_format(response):
+            if fallback and rejected_format(response):
                 followups = [{"text": fallback}, *followups]
             else:
                 response.raise_for_status()
@@ -519,6 +528,8 @@ def _send_reply(settings, recipient, reply, event_ref):
             elif "photo" in item:
                 response = _post_message(settings, recipient, {"type": "image", "image": {"link": item["photo"]}})
                 if rejected_format(response):
+                    # Retry the fallback itself if its outcome is uncertain, not the rejected image.
+                    event_ref.update({"reply": {"followups": [{"text": item["photo"]}, *messages[index + 1:]]}})
                     response = _post_message(settings, recipient, _text_payload(item["photo"]))
             else:
                 response = _post_message(settings, recipient, _text_payload(item["text"]))

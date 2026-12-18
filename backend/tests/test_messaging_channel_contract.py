@@ -6,10 +6,12 @@ import json
 from datetime import datetime, timezone
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
-from app.services import whatsapp_service
-from test_whatsapp_pilot import SETTINGS, WEBHOOK, pilot  # noqa: F401  (shared offline fixture)
+from app.core.errors import ApiError
+from app.services import messenger_service, whatsapp_service
+from test_whatsapp_pilot import SETTINGS, WEBHOOK, messenger_event, pilot  # noqa: F401  (shared offline fixture)
 
 
 def _signed_post(client, path, payload):
@@ -106,7 +108,6 @@ def test_messenger_batches_drop_malformed_quick_replies_without_using_button_tit
 
 def test_messenger_uses_an_available_photo_when_another_attachment_cannot_be_opened(pilot, monkeypatch):
     app, _, send = pilot
-    from test_whatsapp_pilot import messenger_event
 
     read = Mock(return_value="data:image/png;base64,dGVzdA==")
     monkeypatch.setattr(whatsapp_service, "_read_photo", read)
@@ -122,3 +123,85 @@ def test_messenger_uses_an_available_photo_when_another_attachment_cannot_be_ope
     read.assert_called_once_with("https://scontent.example.test/photo", messenger=True)
     save.assert_called_once()
     assert send.call_args.kwargs["json"]["message"]["text"] == "I received your photo."
+
+
+@pytest.mark.parametrize("provider_error", [
+    {"error": {"code": 190}},
+    {"error": {"code": 200}},
+    {"error": {"code": 551}},
+    {"error": {"code": 100, "error_subcode": 42}},
+    {"error": ["unstructured"]},
+])
+def test_messenger_does_not_replace_a_non_format_rejection_with_another_send(pilot, monkeypatch, provider_error):
+    app, _, send = pilot
+    send.return_value = httpx.Response(
+        400, json=provider_error, request=httpx.Request("POST", "https://example.test"),
+    )
+    response = messenger_event(app.test_client(), monkeypatch, "greeting", {"text": "Hi"})
+    assert response.status_code == 503
+    send.assert_called_once()
+    assert "quick_replies" in send.call_args.kwargs["json"]["message"]
+
+
+@pytest.mark.parametrize("channel", ["whatsapp", "messenger"])
+def test_rejected_photo_falls_back_to_text_without_replaying_photo_or_order_turn(pilot, monkeypatch, channel):
+    app, _, send = pilot
+    photo = "https://shop.example.test/product.png"
+    answer = Mock(return_value={"message": "The answer."})
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    monkeypatch.setattr(whatsapp_service, "format_reply", lambda *args: {
+        "fallback": "The answer.", "followups": [{"photo": photo}, {"text": "More details."}],
+    })
+    outgoing = []
+
+    def send_response(url, *, json, **kwargs):
+        request = httpx.Request("POST", url)
+        message = json["message"] if channel == "messenger" else json
+        is_image = "attachment" in message if channel == "messenger" else message["type"] == "image"
+        if is_image:
+            outgoing.append("image")
+            return httpx.Response(400, json={"error": {"code": 100}}, request=request)
+        body = message["text"] if channel == "messenger" else message["text"]["body"]
+        outgoing.append(body)
+        if body == photo and outgoing.count(photo) == 1:
+            raise httpx.ReadTimeout("synthetic ambiguous response")
+        return httpx.Response(200, request=request)
+
+    send.side_effect = send_response
+    question = "Does this phone support quick charging?"
+    client = app.test_client()
+
+    def inbound():
+        if channel == "messenger":
+            return messenger_event(client, monkeypatch, "same-event", {"text": question})
+        payload = {"object": "whatsapp_business_account", "entry": [
+            {"changes": [_wa_change([_wa_message("same-event", text={"body": question})])]},
+        ]}
+        return _signed_post(client, WEBHOOK, payload)
+
+    assert inbound().status_code == 503
+    assert inbound().status_code == 200
+    assert inbound().status_code == 200
+    answer.assert_called_once()
+    if channel == "whatsapp":
+        assert outgoing == ["The answer.", "image", photo, photo, "More details."]
+    else:
+        assert outgoing == ["image", photo, photo, "More details.", "The answer."]
+
+
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_manual_messenger_reply_distinguishes_unknown_delivery_from_rejection(pilot, monkeypatch, ambiguous):
+    _, store, send = pilot
+    page_id = SETTINGS["PHONE_NUMBER_ID"]
+    monkeypatch.setattr(messenger_service, "seller_connection_config", lambda *a, **kw: SETTINGS)
+    if ambiguous:
+        send.side_effect = httpx.ReadTimeout("synthetic timeout")
+    else:
+        send.return_value = httpx.Response(400, request=httpx.Request("POST", "https://example.test"))
+    session = {"messengerSenderId": "987654321", "messengerPageId": page_id,
+               "messengerLastInboundAt": datetime.now(timezone.utc)}
+    with pytest.raises(ApiError) as error:
+        messenger_service.send_messenger_seller_message(store.client, "pilot", session, "Hi")
+    expected = "messenger_delivery_unknown" if ambiguous else "messenger_delivery_failed"
+    assert error.value.code == expected
+    send.assert_called_once()
