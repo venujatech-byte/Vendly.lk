@@ -23,6 +23,13 @@ import {
   saveBulkCodSettlements,
   saveCodSettlement,
 } from "../services/analyticsService";
+import {
+  changeSettlementAmount,
+  editedSettlementAmounts,
+  markFullSettlement,
+  settlementAmountInputs,
+  toMinor,
+} from "../services/codSettlementAmounts";
 import StatCard from "./StatCard";
 import TablePagination from "./TablePagination";
 import CustomSelect from "./CustomSelect";
@@ -40,14 +47,6 @@ const EMPTY_FORM = {
   note: "",
   isDisputed: false,
 };
-
-function toMajor(minor) {
-  return minor === undefined || minor === null ? "" : String(minor / 100);
-}
-
-function toMinor(value) {
-  return Math.round(Math.max(Number(value) || 0, 0) * 100);
-}
 
 function getTodayIso() {
   return new Date().toISOString().split("T")[0];
@@ -145,9 +144,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
     setEditing(entry);
     setSaveError("");
     setForm({
-      amountCollected: toMajor(entry.amountCollectedMinor || entry.expectedCollectionMinor),
-      courierCharge: toMajor(entry.courierChargeMinor),
-      receivedSettlement: toMajor(entry.receivedSettlementMinor || Math.max((entry.amountCollectedMinor || entry.expectedCollectionMinor) - entry.courierChargeMinor, 0)),
+      ...settlementAmountInputs(entry),
       settlementDate: entry.settlementDate || getTodayIso(),
       settlementReference: entry.settlementReference || "",
       note: entry.note || "",
@@ -161,9 +158,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
     setSaveError("");
     try {
       const next = await saveCodSettlement(businessId, editing.orderId, {
-        amountCollectedMinor: toMinor(form.amountCollected),
-        courierChargeMinor: toMinor(form.courierCharge),
-        receivedSettlementMinor: toMinor(form.receivedSettlement),
+        ...editedSettlementAmounts(form),
         settlementDate: form.settlementDate,
         settlementReference: form.settlementReference,
         note: form.note,
@@ -193,21 +188,14 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
       flatCourierFee: "",
     });
     setBulkItems(
-      selectedEntries.map((entry) => {
-        const collectedMinor = entry.amountCollectedMinor || entry.expectedCollectionMinor;
-        const courierFeeMinor = entry.courierChargeMinor || 0;
-        const receivedMinor = entry.receivedSettlementMinor || Math.max(collectedMinor - courierFeeMinor, 0);
-        return {
-          orderId: entry.orderId,
-          orderNumber: entry.orderNumber,
-          customerName: entry.customerName,
-          courierName: entry.courierName,
-          expectedCollectionMinor: entry.expectedCollectionMinor,
-          amountCollected: toMajor(collectedMinor),
-          courierCharge: toMajor(courierFeeMinor),
-          receivedSettlement: toMajor(receivedMinor),
-        };
-      }),
+      selectedEntries.map((entry) => ({
+        orderId: entry.orderId,
+        orderNumber: entry.orderNumber,
+        customerName: entry.customerName,
+        courierName: entry.courierName,
+        expectedCollectionMinor: entry.expectedCollectionMinor,
+        ...settlementAmountInputs(entry),
+      })),
     );
     setBulkSaveError("");
     setIsBulkModalOpen(true);
@@ -215,47 +203,20 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
 
   function handleBulkItemChange(orderId, field, value) {
     setBulkItems((items) =>
-      items.map((item) => {
-        if (item.orderId !== orderId) return item;
-        const updated = { ...item, [field]: value };
-        // If updating collected or courier charge in full-settlement mindset, auto compute received
-        if (field === "amountCollected" || field === "courierCharge") {
-          const col = Number(field === "amountCollected" ? value : item.amountCollected) || 0;
-          const fee = Number(field === "courierCharge" ? value : item.courierCharge) || 0;
-          updated.receivedSettlement = String(Math.max(col - fee, 0));
-        }
-        return updated;
-      }),
+      items.map((item) => item.orderId === orderId ? changeSettlementAmount(item, field, value) : item),
     );
   }
 
   function handleApplyFlatCourierFee(feeValue) {
     setBulkSharedForm((current) => ({ ...current, flatCourierFee: feeValue }));
     if (feeValue === "") return;
-    const feeNum = Number(feeValue) || 0;
     setBulkItems((items) =>
-      items.map((item) => {
-        const col = Number(item.amountCollected) || 0;
-        return {
-          ...item,
-          courierCharge: feeValue,
-          receivedSettlement: String(Math.max(col - feeNum, 0)),
-        };
-      }),
+      items.map((item) => changeSettlementAmount(item, "courierCharge", feeValue)),
     );
   }
 
   function handleMarkAllFullSettlement() {
-    setBulkItems((items) =>
-      items.map((item) => {
-        const col = Number(item.amountCollected || toMajor(item.expectedCollectionMinor)) || 0;
-        const fee = Number(item.courierCharge) || 0;
-        return {
-          ...item,
-          receivedSettlement: String(Math.max(col - fee, 0)),
-        };
-      }),
-    );
+    setBulkItems((items) => items.map(markFullSettlement));
   }
 
   function removeBulkItem(orderId) {
@@ -275,9 +236,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
       const payload = {
         settlements: bulkItems.map((item) => ({
           orderId: item.orderId,
-          amountCollectedMinor: toMinor(item.amountCollected),
-          courierChargeMinor: toMinor(item.courierCharge),
-          receivedSettlementMinor: toMinor(item.receivedSettlement),
+          ...editedSettlementAmounts(item),
           settlementDate: bulkSharedForm.settlementDate,
           settlementReference: bulkSharedForm.settlementReference,
           note: bulkSharedForm.note,
@@ -625,7 +584,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                   step="0.01"
                   value={form.amountCollected}
                   onChange={(event) =>
-                    setForm((current) => ({ ...current, amountCollected: event.target.value }))
+                    setForm((current) => changeSettlementAmount(current, "amountCollected", event.target.value))
                   }
                 />
               </label>
@@ -637,7 +596,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                   step="0.01"
                   value={form.courierCharge}
                   onChange={(event) =>
-                    setForm((current) => ({ ...current, courierCharge: event.target.value }))
+                    setForm((current) => changeSettlementAmount(current, "courierCharge", event.target.value))
                   }
                 />
               </label>
@@ -649,7 +608,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                   step="0.01"
                   value={form.receivedSettlement}
                   onChange={(event) =>
-                    setForm((current) => ({ ...current, receivedSettlement: event.target.value }))
+                    setForm((current) => changeSettlementAmount(current, "receivedSettlement", event.target.value))
                   }
                 />
               </label>
