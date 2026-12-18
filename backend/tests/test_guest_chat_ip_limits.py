@@ -19,9 +19,14 @@ def chat_client(monkeypatch):
     monkeypatch.setattr("app.api.public.claim_public_chat_session", Mock())
     monkeypatch.setattr("app.api.public.answer_public_message", answer)
     monkeypatch.setattr("app.api.public.attach_public_chat_image", upload)
-    monkeypatch.setattr("app.core.auth.firebase_auth.verify_id_token", lambda token, **_kwargs: {
-        "uid": token, "firebase": {"sign_in_provider": token},
-    })
+    def verify_test_identity(token, **_kwargs):
+        provider = "anonymous" if token == "anonymous" else "password"
+        claims = {"uid": token, "firebase": {"sign_in_provider": provider}}
+        if provider == "password":
+            claims.update(email=f"{token}@example.invalid", email_verified=token == "password")
+        return claims
+
+    monkeypatch.setattr("app.core.auth.firebase_auth.verify_id_token", verify_test_identity)
 
     def start(enabled):
         app = create_app({"TESTING": False, "GUEST_CHAT_IP_LIMIT_ENABLED": enabled, "RATELIMIT_STORAGE_URI": "memory://"})
@@ -48,6 +53,13 @@ def test_guest_quota_spans_sessions_and_keeps_verified_accounts_separate(chat_cl
     assert providers[endpoint].call_count == quota
     assert send(client, endpoint, quota, ip="192.0.2.5").status_code == status
     assert send(client, endpoint, quota + 1, identity="password").status_code == status
+
+
+@pytest.mark.parametrize("endpoint", ["messages", "images"])
+def test_unverified_account_cannot_use_guest_chat_as_a_verified_shopper(chat_client, endpoint):
+    client, providers = chat_client(True)
+    assert send(client, endpoint, 0, identity="unverified").status_code == 403
+    providers[endpoint].assert_not_called()
 
 
 @pytest.mark.parametrize("enabled", [False, True])
