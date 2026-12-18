@@ -19,7 +19,7 @@ from app.services.speech_service import ALLOWED_AUDIO_TYPES, transcribe_business
 from app.services.order_service import can_report_chat_transfer
 from app.services.public_catalog_service import resolve_short_link
 from app.services.public_chat_service import (
-    answer_public_message, attach_public_chat_image, create_public_chat_session, requested_language,
+    answer_public_message, attach_public_chat_image, create_public_chat_session, language_selection,
     save_chat_message, submit_chat_payment,
 )
 from app.services.whatsapp_connection_service import seller_whatsapp_config
@@ -284,11 +284,9 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
         return "Please send a text message of up to 2,000 characters."
 
     # A language choice is a preference, never a name, address or checkout instruction.
-    language = action.get("language") or {
-        "english": "en", "sinhala": "si", "සිංහල": "si", "tamil": "ta", "தமிழ்": "ta",
-    }.get(body.casefold())
-    if not language and not session.get("newWhatsAppChat"):
-        language = requested_language(body) if len(body.split()) <= 3 else None
+    # An inline "answer in Tamil" must reach the storefront with the
+    # customer's actual product question. Only the entire choice is an action.
+    language = action.get("language") or language_selection(body)
     if language in LANGUAGES:
         database.collection("publicChatSessions").document(session_id).update({"language": language})
         return {

@@ -466,9 +466,12 @@ def test_checkout_questions_keep_private_draft_and_require_explicit_confirmation
 def test_explicit_one_shot_stock_watch_and_unsubscribe(chat, shop, monkeypatch):
     ultra = shop.pop()
     message = "do you have smart watches with sim support"
-    assert "notify me" in chat.say(message)["message"]
+    invite = chat.say(message)["message"]
+    assert "notify me" in invite and "when you next message" in invite
+    assert "we’ll let you know" not in invite.casefold()
     assert not chat.session.get("availabilityWatch")
-    chat.say("notify me")
+    saved = chat.say("notify me")["message"]
+    assert "when you next message" in saved and "stop alerts" in saved
     assert chat.session["availabilityWatch"]["terms"] == ["sim"]
     assert not service.availability_match(chat.session["availabilityWatch"], [dict(ultra, availableStock=0)])
     chat.say("stop alerts")

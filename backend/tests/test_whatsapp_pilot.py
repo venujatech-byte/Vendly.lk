@@ -689,6 +689,24 @@ def test_seller_ai_switch_silences_whatsapp_but_keeps_number_and_messages(pilot,
     assert answer.call_count == sent.call_count == 3
 
 
+def test_whatsapp_language_preference_does_not_discard_shopper_question(pilot, monkeypatch):
+    app, store, sent = pilot
+    client = app.test_client()
+    answer = Mock(return_value={"message": "Synthetic answer", "action": "conversation", "language": "ta"})
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+
+    assert webhook(client, message_id="full-preference", text="Could you reply in Tamil please?").status_code == 200
+    assert "தமிழில்" in sent.call_args.kwargs["json"]["text"]["body"]
+    answer.assert_not_called()
+    session_path, = [p for p in store.documents if p.startswith("publicChatSessions/")]
+    assert store.documents[session_path]["language"] == "ta"
+
+    question = "Do you have Tamil books? Reply in English."
+    assert webhook(client, message_id="product-with-preference", text=question).status_code == 200
+    assert answer.call_args.args[3]["message"] == question
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "Synthetic answer"
+
+
 def test_whatsapp_language_choice_and_romanized_followup_use_storefront_answer(pilot, monkeypatch):
     application, store, sent = pilot
     client = application.test_client()
@@ -990,7 +1008,7 @@ def test_whatsapp_retrieves_specs_for_an_unlisted_code_mixed_question(pilot, mon
     })
     monkeypatch.setattr(public_chat_service, "sync_ai_failure_notification", Mock())
     question = "Travel Hub eken phone eka monitor ekata gahanna puluwanda"
-    reply = "Phone එක DisplayPort Alt Mode support කරනවා නම් HDMI monitor එකට connect කරන්න පුළුවන්."
+    reply = "Phone eka DisplayPort Alt Mode support karanawanam HDMI monitor ekata connect karanna puluwan."
 
     def model(prompt, *_args, **kwargs):
         assert kwargs["history"] is not None

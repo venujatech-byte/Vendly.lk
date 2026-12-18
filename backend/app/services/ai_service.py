@@ -677,7 +677,8 @@ _UP_TO = re.compile(r"\b(?:up to|at most|max(?:imum)?|uparima)\b|උපරිම
 _ANC_MODE = re.compile(r"\bANC(?:\s+(?:eka|එක))?\s*(off|on|disabled|enabled|ஆஃப்|ஆன்|අක්‍රිය|සක්‍රිය)", re.I)
 _REQUIRES = re.compile(r"\b(?:requires?|required|only (?:if|with|when))\b|අවශ්‍යයි|தேவை", re.I)
 _CONDITIONAL = re.compile(
-    r"\b(?:if|requires?|required|only (?:if|with|when)|needs?|nam|one)\b|නම්|අවශ්‍ය|இருந்தால்|தேவை|வேண்டும்",
+    r"\b(?:if|requires?|required|only (?:if|with|when)|needs?|nam|one|karanawanam|thiyenawanam)\b"
+    r"|නම්|අවශ්‍ය|இருந்தால்|தேவை|வேண்டும்",
     re.I,
 )
 
