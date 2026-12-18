@@ -30,6 +30,11 @@ from app.services.customer_portal_service import (
 public_blueprint = Blueprint("public", __name__, url_prefix="/api/v1/public")
 
 
+def _private_json(payload, status_code=200):
+    """Keep customer-specific data and session capabilities out of HTTP caches."""
+    return jsonify(payload), status_code, {"Cache-Control": "no-store"}
+
+
 @public_blueprint.get("/stores/<short_code>")
 @limiter.limit("120 per minute")
 def public_store(short_code):
@@ -54,7 +59,7 @@ def start_public_chat():
         # Only verified registered accounts share a store-wide conversation.
         share_customer_chat=bool(g.current_user) and g.current_user.get("firebase", {}).get("sign_in_provider") != "anonymous",
     )
-    return jsonify(customer_catalogue(session)), 201
+    return _private_json(customer_catalogue(session), 201)
 
 
 @public_blueprint.post("/chat/sessions/<session_id>/messages")
@@ -77,7 +82,7 @@ def public_chat_message(session_id):
         session_token,
         get_json_object(),
     )
-    return jsonify(customer_catalogue(response))
+    return _private_json(customer_catalogue(response))
 
 
 @public_blueprint.post("/chat/sessions/<session_id>/images")
@@ -93,7 +98,7 @@ def public_chat_image(session_id):
         request.headers.get("X-Chat-Session-Token", ""),
         get_json_object(),
     )
-    return jsonify(customer_catalogue(response)), 201
+    return _private_json(customer_catalogue(response), 201)
 
 
 @public_blueprint.get("/chat/sessions/<session_id>/messages")
@@ -108,7 +113,7 @@ def public_chat_messages(session_id):
         before=request.args.get("before"),
         since=request.args.get("since"),
     )
-    return jsonify(customer_catalogue(messages))
+    return _private_json(customer_catalogue(messages))
 
 
 @public_blueprint.get("/chat/sessions/<session_id>/attachments/<asset_id>/<image_format>")
@@ -119,7 +124,7 @@ def public_chat_attachment(session_id, asset_id, image_format):
         get_firestore_client(), session_id, request.headers.get("X-Chat-Session-Token", ""), allow_closed=True,
     )
     url = chat_attachment_download_url(session["businessId"], snapshot.id, asset_id, image_format)
-    return jsonify({"url": url}), 200, {"Cache-Control": "no-store"}
+    return _private_json({"url": url})
 
 
 @public_blueprint.post("/chat/sessions/<session_id>/orders")
@@ -141,7 +146,7 @@ def public_chat_order(session_id):
         session_token,
         get_json_object(),
     )
-    return jsonify({"order": order}), 201
+    return _private_json({"order": order}, 201)
 
 
 @public_blueprint.post("/chat/sessions/<session_id>/claim")
@@ -157,7 +162,7 @@ def claim_public_chat(session_id):
         g.current_user["uid"],
         customer_email=user_email,
     )
-    return jsonify(result)
+    return _private_json(result)
 
 
 @public_blueprint.post("/chat/sessions/<session_id>/resume")
@@ -169,13 +174,13 @@ def resume_public_chat(session_id):
         g.current_user["uid"],
         customer_email=g.current_user.get("email", ""),
     )
-    return jsonify(result)
+    return _private_json(result)
 
 
 @public_blueprint.get("/stores/<store_code>/customer/orders")
 @require_firebase_user
 def customer_orders(store_code):
-    return jsonify(
+    return _private_json(
         {"orders": list_customer_orders(get_firestore_client(), store_code, g.current_user["uid"])}
     )
 
@@ -198,7 +203,7 @@ def claim_guest_orders(store_code):
         raise ApiError("invalid_guest_token", "Guest ownership could not be verified.", 401) from None
     if guest.get("firebase", {}).get("sign_in_provider") != "anonymous":
         raise ApiError("invalid_guest_token", "A guest session is required.", 403)
-    return jsonify(claim_guest_customer_orders(
+    return _private_json(claim_guest_customer_orders(
         get_firestore_client(), store_code, guest["uid"], g.current_user["uid"],
     ))
 
@@ -206,7 +211,7 @@ def claim_guest_orders(store_code):
 @public_blueprint.get("/stores/<store_code>/customer/orders/<order_id>")
 @require_firebase_user
 def customer_order(store_code, order_id):
-    return jsonify(
+    return _private_json(
         {"order": get_customer_order(get_firestore_client(), store_code, g.current_user["uid"], order_id)}
     )
 
@@ -214,7 +219,7 @@ def customer_order(store_code, order_id):
 @public_blueprint.get("/stores/<store_code>/customer/chats")
 @require_firebase_user
 def customer_chats(store_code):
-    return jsonify(
+    return _private_json(
         {"chats": list_customer_chats(get_firestore_client(), store_code, g.current_user["uid"])}
     )
 
@@ -235,4 +240,4 @@ def submit_guest_order_email(store_code, order_id):
         session_id=payload.get("sessionId"),
         session_token=request.headers.get("X-Chat-Session-Token"),
     )
-    return jsonify(result), 200
+    return _private_json(result)
