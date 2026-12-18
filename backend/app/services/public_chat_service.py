@@ -2964,6 +2964,8 @@ def authorize_public_chat_session(
     session_id,
     provided_token,
     allow_closed=False,
+    *,
+    transaction=None,
 ):
     if not provided_token:
         raise ApiError(
@@ -2972,7 +2974,8 @@ def authorize_public_chat_session(
             401,
         )
 
-    snapshot = database.collection("publicChatSessions").document(session_id).get()
+    reference = database.collection("publicChatSessions").document(session_id)
+    snapshot = reference.get(transaction=transaction) if transaction is not None else reference.get()
 
     if not snapshot.exists:
         raise ApiError("chat_session_not_found", "Chat session not found.", 404)
@@ -3139,22 +3142,24 @@ def save_chat_message(
 
 
 def claim_public_chat_session(database, session_id, provided_token, customer_uid, customer_email=""):
-    """Attach an active guest chat to the customer who has just signed in."""
-    snapshot, session = authorize_public_chat_session(
-        database,
-        session_id,
-        provided_token,
-        allow_closed=True,
-    )
-    existing_uid = session.get("customerUid")
-    if existing_uid and existing_uid != customer_uid:
-        raise ApiError(
-            "chat_session_owner_mismatch",
-            "This chat belongs to another customer account.",
-            403,
-        )
+    """Bind an authorized conversation and its current order to one customer."""
+    if not customer_uid:
+        raise ApiError("unauthorized", "You must be signed in to claim chats.", 401)
 
-    if not customer_email and customer_uid:
+    def check_owner(owner_uid):
+        if owner_uid not in (None, "", customer_uid):
+            raise ApiError(
+                "chat_session_owner_mismatch",
+                "This chat belongs to another customer account.",
+                403,
+            )
+
+    if not customer_email:
+        # Verify access before an optional Firebase lookup, outside transaction retries.
+        _, session = authorize_public_chat_session(
+            database, session_id, provided_token, allow_closed=True,
+        )
+        check_owner(session.get("customerUid"))
         try:
             user_record = firebase_auth.get_user(customer_uid)
             customer_email = (user_record.email or "").strip()
@@ -3167,34 +3172,43 @@ def claim_public_chat_session(database, session_id, provided_token, customer_uid
     }
     if customer_email:
         updates["customerEmail"] = customer_email
-    snapshot.reference.update(updates)
-    session["customerUid"] = customer_uid
-    # Read back the committed owner so concurrent claims cannot publish stale ownership.
-    realtime_access_service.sync_chat_access(snapshot.reference.get())
-    if customer_email:
-        session["customerEmail"] = customer_email
 
-    if session.get("orderId"):
-        order_update = {"customerUid": customer_uid}
-        if customer_email:
-            order_update["customerEmail"] = customer_email
-            order_update["customerSnapshot.email"] = customer_email
-        try:
-            # Keep claimed order ownership/email and the seller's cache revision atomic.
-            order_reference = (
+    @google_firestore.transactional
+    def claim(transaction):
+        # A retry must see the winning owner and the current token/expiry.
+        snapshot, session = authorize_public_chat_session(
+            database, session_id, provided_token, allow_closed=True, transaction=transaction,
+        )
+        check_owner(session.get("customerUid"))
+        business_id = session.get("businessId")
+        order_id = session.get("orderId")
+        order = None
+        if business_id and order_id:
+            order = (
                 database.collection("businesses")
-                .document(session["businessId"])
+                .document(business_id)
                 .collection("orders")
-                .document(session["orderId"])
+                .document(order_id)
+                .get(transaction=transaction)
             )
-            batch = database.batch()
-            batch.update(order_reference, order_update)
-            mark_cache_changed(database, session["businessId"], "orders", batch)
-            batch.commit()
-        except Exception:
-            pass
-    return {"sessionId": snapshot.id, "claimed": True}
+            if order.exists:
+                # Another authorized path may already have transferred the order.
+                check_owner(order.to_dict().get("customerUid"))
 
+        transaction.update(snapshot.reference, updates)
+        if order is not None and order.exists:
+            order_update = {"customerUid": customer_uid}
+            if customer_email:
+                order_update["customerEmail"] = customer_email
+                order_update["customerSnapshot.email"] = customer_email
+            transaction.update(order.reference, order_update)
+            mark_cache_changed(database, business_id, "orders", transaction)
+        return snapshot.reference
+
+    reference = claim(database.transaction())
+    # Publish only committed ownership, not a snapshot from a failed retry.
+    realtime_access_service.sync_chat_access(reference.get())
+    return {"sessionId": reference.id, "claimed": True}
 
 def resume_public_chat_session(database, session_id, customer_uid, customer_email=""):
     """Resume an existing chat session owned by the authenticated customer and issue an active token."""
