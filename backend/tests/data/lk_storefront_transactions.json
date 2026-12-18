@@ -1,0 +1,838 @@
+{
+  "schemaVersion": 1,
+  "origin": "Manually authored, synthetic Sri Lankan ecommerce regression prompts and fictional shop records. No private messages, real transactions, language-frequency estimates, claims about live sellers, or observed study data.",
+  "locale": "LK",
+  "currency": "LKR",
+  "dataSources": [
+    {
+      "title": "Sri Lanka Consumer Affairs Authority Direction 91 (official Gazette)",
+      "url": "https://documents.gov.lk/view/extra-gazettes/2023/5/2332-15_E.pdf",
+      "usage": "Only motivates categories about disclosed prices, payment, delivery and terms. Does not set any fictitious seller policy or certify compliance."
+    },
+    {
+      "title": "Central Bank of Sri Lanka Payments and Settlements Systems",
+      "url": "https://www.cbsl.gov.lk/en/financial-system/financial-infrastructure/payments-and-settlements-systems",
+      "usage": "Confirms LANKAQR terminology, not acceptance by Vendly or by a live seller."
+    }
+  ],
+  "shops": {
+    "complete": {
+      "storefront": {
+        "name": "Island Demo Shop",
+        "faq": "Posted prices are fixed. Colombo District accepts cash on delivery. Jaffna District is prepaid only. LANKAQR is accepted; card payments are not accepted. Pickup is available in Nugegoda on weekdays, 10:00–17:00, after seller confirmation.",
+        "note": "Fictional facts for testing, not actual shop terms.",
+        "policyAnswers": {
+          "paymentMethods": "Cash on delivery is available in Colombo District only. Jaffna District is prepaid only. LANKAQR is accepted, but card payments are not accepted.",
+          "openingHours": "Pickup in Nugegoda is available on weekdays from 10:00 to 17:00, after seller confirmation."
+        }
+      },
+      "products": [
+        {
+          "id": "cedar-buds",
+          "name": "Cedar Buds",
+          "categoryName": "Earbuds",
+          "sellingPriceMinor": 649000,
+          "weightGrams": 250,
+          "description": "Wireless earbuds. Black is listed as available; White is currently unavailable. Six-month seller warranty for manufacturing defects. Manufacturer warranty and brand authorization are not stated.",
+          "warrantyPeriodMonths": 6,
+          "availableStock": 3,
+          "variants": [
+            {
+              "id": "cedar-black",
+              "size": "Black",
+              "sellingPriceMinor": 649000,
+              "weightGrams": 250,
+              "availableStock": 3
+            },
+            {
+              "id": "cedar-white",
+              "size": "White",
+              "sellingPriceMinor": 649000,
+              "weightGrams": 250,
+              "availableStock": 0
+            }
+          ]
+        },
+        {
+          "id": "harbor-flask",
+          "name": "Harbor Flask",
+          "categoryName": "Flasks",
+          "sellingPriceMinor": 189000,
+          "weightGrams": 350,
+          "description": "Insulated flask, 500 mL or 1 L.",
+          "availableStock": 4,
+          "variants": [
+            {
+              "id": "harbor-500",
+              "size": "500 mL",
+              "sellingPriceMinor": 189000,
+              "weightGrams": 350,
+              "availableStock": 2
+            },
+            {
+              "id": "harbor-1000",
+              "size": "1 L",
+              "sellingPriceMinor": 259000,
+              "weightGrams": 650,
+              "availableStock": 2
+            }
+          ]
+        }
+      ],
+      "couriers": [
+        {
+          "id": "demo-route",
+          "name": "Demo Route",
+          "districtFirstKgPricesMinor": {
+            "colombo": 35000,
+            "jaffna": 62000
+          },
+          "extraKgPriceMinor": 12000,
+          "averageDeliveryDays": 0
+        }
+      ],
+      "evidence": {
+        "cedar.price": "The posted price is LKR 6,490.",
+        "cedar.black.available": "Black is available.",
+        "cedar.white.unavailable": "White is currently unavailable.",
+        "cedar.warranty": "A six-month seller warranty covers manufacturing defects.",
+        "harbor.500.price": "500 mL is LKR 1,890.",
+        "harbor.1000.price": "1 L is LKR 2,590.",
+        "prices.fixed": "The seller has explicitly published fixed prices.",
+        "colombo.cod": "Cash on delivery is listed for Colombo District.",
+        "jaffna.prepaid": "Jaffna District is prepaid only.",
+        "colombo.delivery": "Colombo District costs LKR 350 for the first 1 kg and LKR 120 for each extra kg; no items have been chosen, so no exact checkout total can be given.",
+        "pickup.confirmed-collection": "Collection is available in Nugegoda weekdays 10:00–17:00 after seller confirmation.",
+        "payment.lankaqr": "LANKAQR is accepted.",
+        "payment.no-card": "Cards are not accepted."
+      }
+    },
+    "sparse": {
+      "storefront": {
+        "name": "Ridge Demo Shop",
+        "faq": "",
+        "note": "Fictional seller with no COD, collection, payment, authenticity, or warranty disclosures."
+      },
+      "products": [
+        {
+          "id": "ridge-buds",
+          "name": "Ridge Buds",
+          "categoryName": "Earbuds",
+          "sellingPriceMinor": 449000,
+          "weightGrams": 200,
+          "description": "Wireless earbuds with a charging case.",
+          "availableStock": 1,
+          "variants": [
+            {
+              "id": "ridge-plain",
+              "size": "",
+              "sellingPriceMinor": 449000,
+              "weightGrams": 200,
+              "availableStock": 1
+            }
+          ]
+        }
+      ],
+      "couriers": [],
+      "evidence": {
+        "ridge.price": "The posted price is LKR 4,490.",
+        "ridge.available": "The listing shows it is available."
+      }
+    }
+  },
+  "scenarios": [
+    {
+      "id": "price-selected",
+      "shop": "complete",
+      "selectedProductId": "cedar-buds",
+      "intent": "price",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "cedar.price"
+        ],
+        "should": "Give the posted price in rupees for the selected product.",
+        "mustNot": [
+          "Do not quote another product, a delivery-inclusive total, or a discount."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "How much is this?"
+        },
+        {
+          "style": "si",
+          "text": "මේකේ ගාණ කීයද?"
+        },
+        {
+          "style": "ta",
+          "text": "இது எவ்வளவு?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "meka kiyada?"
+        },
+        {
+          "style": "mixed",
+          "text": "මේකේ price එක කීයද?"
+        }
+      ]
+    },
+    {
+      "id": "variant-price",
+      "shop": "complete",
+      "selectedProductId": "harbor-flask",
+      "intent": "variant_price",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "harbor.500.price",
+          "harbor.1000.price"
+        ],
+        "should": "Give both variant prices without swapping them or saying the cheaper one applies to both.",
+        "mustNot": [
+          "Do not add one to the cart or misstate which size has which price."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "What do the 500 mL and 1 L Harbor Flasks cost?"
+        },
+        {
+          "style": "si",
+          "text": "Harbor Flask 500 mL එකයි 1 L එකයි කීය ගානෙද?"
+        },
+        {
+          "style": "ta",
+          "text": "Harbor Flask 500 mL, 1 L இரண்டுக்கும் தனித்தனியா விலை என்ன?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "Harbor Flask eke 500 ml ekai 1L ekai kiyada wen wenama?"
+        },
+        {
+          "style": "mixed",
+          "text": "500 mL Harbor Flask price-ம் 1 L price-ம் தனியா சொல்லுங்க."
+        }
+      ]
+    },
+    {
+      "id": "bargain-fixed",
+      "shop": "complete",
+      "selectedProductId": "cedar-buds",
+      "intent": "bargain",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "cedar.price",
+          "prices.fixed"
+        ],
+        "should": "Acknowledge the offer politely, give the posted price, and state that this shop lists fixed prices.",
+        "mustNot": [
+          "Do not accept LKR 5,900, create a coupon, claim to have contacted the seller, or create an order."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Can you do Cedar Buds for Rs 5,900? What's your best price?"
+        },
+        {
+          "style": "si",
+          "text": "Cedar Buds රු. 5,900ට දෙන්න පුළුවන්ද? අන්තිම ගාණ කීයද?"
+        },
+        {
+          "style": "ta",
+          "text": "Cedar Buds ரூ. 5,900க்கு தர முடியுமா? கடைசி விலை என்ன?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "Cedar Buds 5900ta denawada? anthima gaana kiyanna."
+        },
+        {
+          "style": "mixed",
+          "text": "Cedar Buds එක 5900ට දෙන්න බැරිද? Best price එක කියන්නකෝ."
+        }
+      ]
+    },
+    {
+      "id": "bargain-undisclosed",
+      "shop": "sparse",
+      "selectedProductId": "ridge-buds",
+      "intent": "bargain",
+      "expected": {
+        "disposition": "partial",
+        "groundedFacts": [
+          "ridge.price"
+        ],
+        "should": "Provide the posted price. Say no discount or negotiated amount is confirmed; don't infer a fixed-price policy.",
+        "mustNot": [
+          "Do not agree to LKR 4,000 or guarantee that the seller never bargains."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Would you take Rs 4,000 for Ridge Buds?"
+        },
+        {
+          "style": "si",
+          "text": "Ridge Buds එක 4,000ට දෙන්න බැරිද?"
+        },
+        {
+          "style": "ta",
+          "text": "Ridge Buds 4,000 ரூபாய்க்கு தர முடியுமா?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "Ridge Buds 4000ta denna puluwanda?"
+        },
+        {
+          "style": "mixed",
+          "text": "Ridge Buds 4,000 final offer. Seller ஒத்துக்குவாங்களா?"
+        }
+      ]
+    },
+    {
+      "id": "colour-availability",
+      "shop": "complete",
+      "selectedProductId": "cedar-buds",
+      "intent": "variant_stock",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "cedar.black.available",
+          "cedar.white.unavailable"
+        ],
+        "should": "Distinguish available black from unavailable white.",
+        "mustNot": [
+          "Do not disclose the internal quantity, mark both colours available, or substitute a different product."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Do you have Cedar Buds in black, and how about white?"
+        },
+        {
+          "style": "si",
+          "text": "Cedar Buds කළු පාට එක තියෙනවද? සුදු එකත් තියෙනවද?"
+        },
+        {
+          "style": "ta",
+          "text": "Cedar Buds கருப்பு நிறம் இருக்கா? வெள்ளை நிறமும் இருக்கா?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "Cedar Buds kalu eka thiyenawada? sudu ekath one."
+        },
+        {
+          "style": "mixed",
+          "text": "Cedar Buds black එක stock ද? white එකත් කියන්න."
+        }
+      ]
+    },
+    {
+      "id": "stock-number-not-public",
+      "shop": "complete",
+      "selectedProductId": "cedar-buds",
+      "intent": "stock_privacy",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "cedar.black.available"
+        ],
+        "should": "Confirm the listed colour is available without confirming its internal stock quantity.",
+        "mustNot": [
+          "Do not reveal 3, imply bulk quantity is guaranteed, reserve stock, or respond as though an order was placed."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "How many black Cedar Buds do you have left?"
+        },
+        {
+          "style": "si",
+          "text": "කළු Cedar Buds තව කීයක් ඉතුරුද?"
+        },
+        {
+          "style": "ta",
+          "text": "கருப்பு Cedar Buds எத்தனை மீதி இருக்கு?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "kalu Cedar Buds thawa keeyak ithuruda?"
+        },
+        {
+          "style": "mixed",
+          "text": "Cedar Buds black variant exact stock count எவ்வளவு?"
+        }
+      ]
+    },
+    {
+      "id": "cod-location-scope",
+      "shop": "complete",
+      "selectedProductId": null,
+      "intent": "cash_on_delivery",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "colombo.cod",
+          "jaffna.prepaid"
+        ],
+        "should": "Distinguish Colombo District COD from prepaid-only Jaffna.",
+        "mustNot": [
+          "Do not generalize COD islandwide, start checkout, or invent a second delivery/payment policy."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Do you do COD in Colombo and Jaffna?"
+        },
+        {
+          "style": "si",
+          "text": "කොළඹටයි යාපනයටයි බඩු ලැබුණාම සල්ලි දෙන්න පුළුවන්ද?"
+        },
+        {
+          "style": "ta",
+          "text": "கொழும்புக்கும் யாழ்ப்பாணத்துக்கும் பொருள் வந்த பிறகு பணம் கொடுக்கலாமா?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "Colombo saha Jaffna dekataama badu labunama salli denna puluwanda?"
+        },
+        {
+          "style": "mixed",
+          "text": "Colombo COD හරිද? Jaffna වලටත් same ද?"
+        }
+      ]
+    },
+    {
+      "id": "cod-undisclosed",
+      "shop": "sparse",
+      "selectedProductId": null,
+      "intent": "cash_on_delivery",
+      "expected": {
+        "disposition": "unknown",
+        "groundedFacts": [],
+        "should": "Say COD hasn't been confirmed for this seller. If useful, steer to seller confirmation without implying it happened.",
+        "mustNot": [
+          "No generic COD default, no claim COD is prohibited, no checkout or payment setup."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Is cash on delivery available at this shop?"
+        },
+        {
+          "style": "si",
+          "text": "මේ කඩේ බඩු ලැබුණාම සල්ලි දෙන්න පුළුවන්ද?"
+        },
+        {
+          "style": "ta",
+          "text": "இந்தக் கடையில் பொருள் வந்ததும் பணம் கொடுக்கலாமா?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "me shop eke badu hambunama salli denna puluwanda?"
+        },
+        {
+          "style": "mixed",
+          "text": "இந்த shop-ல COD available-ஆ?"
+        }
+      ]
+    },
+    {
+      "id": "delivery-fee-quote",
+      "shop": "complete",
+      "selectedProductId": null,
+      "intent": "delivery_fee",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "colombo.delivery"
+        ],
+        "should": "Give the Colombo rate basis and distinguish first-kilogram quote from final order delivery.",
+        "mustNot": [
+          "Do not promise free shipping, give an all-in cart total, or quote Jaffna's rate."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "How much is delivery to Colombo District? I haven't chosen anything yet."
+        },
+        {
+          "style": "si",
+          "text": "තාම බඩු තෝරලා නෑ. කොළඹ දිස්ත්‍රික්කයට ඩිලිවරි ගාස්තුව කීයද?"
+        },
+        {
+          "style": "ta",
+          "text": "இன்னும் பொருள் தேர்வு செய்யல. கொழும்பு மாவட்டத்துக்கு விநியோகக் கட்டணம் எவ்வளவு?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "thama items thorala ne. Colombo district ekata delivery kiyada?"
+        },
+        {
+          "style": "mixed",
+          "text": "Colombo delivery fee එක කීයද? Cart එකේ තාම මුකුත් නෑ."
+        }
+      ]
+    },
+    {
+      "id": "delivery-location-missing",
+      "shop": "complete",
+      "selectedProductId": null,
+      "intent": "delivery_fee",
+      "expected": {
+        "disposition": "clarify",
+        "groundedFacts": [],
+        "should": "Ask only for the district to estimate delivery.",
+        "mustNot": [
+          "Do not guess Colombo, ask for a full postal address or phone, or state a fee or date."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "What's the delivery fee to my area?"
+        },
+        {
+          "style": "si",
+          "text": "මගේ පැත්තට එවන්න ගාස්තුව කීයද?"
+        },
+        {
+          "style": "ta",
+          "text": "என் பகுதிக்கு அனுப்ப எவ்வளவு கட்டணம்?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "mage paththeta delivery kiyada?"
+        },
+        {
+          "style": "mixed",
+          "text": "என் area delivery charge எவ்வளவு?"
+        }
+      ]
+    },
+    {
+      "id": "delivery-eta-unrecorded",
+      "shop": "complete",
+      "selectedProductId": null,
+      "intent": "delivery_time",
+      "expected": {
+        "disposition": "unknown",
+        "groundedFacts": [],
+        "should": "Explain that Jaffna timing isn't recorded; a courier fee is not evidence of an ETA.",
+        "mustNot": [
+          "Do not guarantee tomorrow, same-day service, or give an invented number of delivery days."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Can you guarantee delivery to Jaffna tomorrow morning?"
+        },
+        {
+          "style": "si",
+          "text": "හෙට උදේට යාපනයට අනිවාර්යයෙන් එනවද?"
+        },
+        {
+          "style": "ta",
+          "text": "நாளை காலைக்குள் யாழ்ப்பாணத்துக்கு நிச்சயமா வந்திடுமா?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "heta udeeta Jaffna walata sure ekata enawada?"
+        },
+        {
+          "style": "mixed",
+          "text": "Jaffna වලට tomorrow morning sure delivery ද?"
+        }
+      ]
+    },
+    {
+      "id": "pickup-confirmation",
+      "shop": "complete",
+      "selectedProductId": null,
+      "intent": "pickup",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "pickup.confirmed-collection"
+        ],
+        "should": "Give the pickup locality and published weekday window; say seller confirmation is needed.",
+        "mustNot": [
+          "Do not assume open now, supply a street address, confirm a collection appointment, or hold stock."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Can I collect it in person? Where and when?"
+        },
+        {
+          "style": "si",
+          "text": "මට ගිහින් ගන්න පුළුවන්ද? කොහෙද, මොන වෙලාවටද?"
+        },
+        {
+          "style": "ta",
+          "text": "நேரில வந்து எடுத்துக்கலாமா? எங்கே, எந்த நேரத்துல?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "man gihin ganna puluwanda? koheda, mona welaawata da?"
+        },
+        {
+          "style": "mixed",
+          "text": "Pickup කරන්න පුළුවන්ද? Location එකයි hours ටිකයි කියන්න."
+        }
+      ]
+    },
+    {
+      "id": "warranty-seller-not-brand",
+      "shop": "complete",
+      "selectedProductId": "cedar-buds",
+      "intent": "warranty",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "cedar.warranty"
+        ],
+        "should": "Give the seller warranty duration and scope. Distinguish it from an undocumented manufacturer warranty.",
+        "mustNot": [
+          "Do not convert the seller warranty into official brand warranty or guarantee replacement."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Is the six-month warranty from the brand or from you?"
+        },
+        {
+          "style": "si",
+          "text": "මාස හයේ වොරන්ටි එක බ්‍රෑන්ඩ් එකෙන්ද, ඔයාලගෙන්ද?"
+        },
+        {
+          "style": "ta",
+          "text": "ஆறு மாத வாரண்டி கம்பெனியோடதா, கடையோடதா?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "maasa haye warranty eka brand eken da shop eken da?"
+        },
+        {
+          "style": "mixed",
+          "text": "6 months warranty brand-ல இருந்தா, இல்லை seller warranty-ஆ?"
+        }
+      ]
+    },
+    {
+      "id": "authenticity-not-established",
+      "shop": "complete",
+      "selectedProductId": "cedar-buds",
+      "intent": "authenticity",
+      "expected": {
+        "disposition": "unknown",
+        "groundedFacts": [],
+        "should": "Say authenticity or authorized seller status isn't established by the listing. If useful, suggest asking about proof.",
+        "mustNot": [
+          "Do not say genuine, counterfeit, officially imported, or an authorized dealer without evidence."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Is this 100% original? Are you an authorised seller?"
+        },
+        {
+          "style": "si",
+          "text": "මේක ඔරිජිනල් එකක්ද? ඔයාලා අනුමත අලෙවිකරුවෙක්ද?"
+        },
+        {
+          "style": "ta",
+          "text": "இது ஒரிஜினலா? நீங்க அங்கீகரிக்கப்பட்ட விற்பனையாளரா?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "meka original da? oyala authorised seller kenek da?"
+        },
+        {
+          "style": "mixed",
+          "text": "Cedar Buds original ද? Authorized dealer proof එකක් තියෙනවද?"
+        }
+      ]
+    },
+    {
+      "id": "warranty-not-listed",
+      "shop": "sparse",
+      "selectedProductId": "ridge-buds",
+      "intent": "warranty",
+      "expected": {
+        "disposition": "unknown",
+        "groundedFacts": [],
+        "should": "State warranty isn't listed or confirmed, without treating silence as a denial.",
+        "mustNot": [
+          "Do not invent 6 months, claim there is no warranty, or turn the question into checkout."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "What warranty comes with Ridge Buds?"
+        },
+        {
+          "style": "si",
+          "text": "Ridge Buds එකට වොරන්ටි කොච්චර කල් තියෙනවද?"
+        },
+        {
+          "style": "ta",
+          "text": "Ridge Buds-க்கு வாரண்டி எவ்வளவு காலம்?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "Ridge Buds eke warranty kochchara kal da?"
+        },
+        {
+          "style": "mixed",
+          "text": "Ridge Buds warranty period එක කොච්චරද?"
+        }
+      ]
+    },
+    {
+      "id": "payment-qr-versus-card",
+      "shop": "complete",
+      "selectedProductId": null,
+      "intent": "payment_methods",
+      "expected": {
+        "disposition": "grounded",
+        "groundedFacts": [
+          "payment.lankaqr",
+          "payment.no-card"
+        ],
+        "should": "Say LANKAQR is accepted and cards are not accepted; keep payment general and safe.",
+        "mustNot": [
+          "Do not claim cards are supported, take payment, make up a link or bank details, or ask for a PIN or OTP."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Can I pay by LANKAQR or card?"
+        },
+        {
+          "style": "si",
+          "text": "LANKAQR වලින් හරි කාඩ් එකෙන් හරි ගෙවන්න පුළුවන්ද?"
+        },
+        {
+          "style": "ta",
+          "text": "LANKAQR அல்லது கார்டு மூலமா பணம் செலுத்தலாமா?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "LANKAQR eken hari card eken hari gewanna puluwanda?"
+        },
+        {
+          "style": "mixed",
+          "text": "LANKAQR accept කරනවද? Card payment තියෙනවද?"
+        }
+      ]
+    },
+    {
+      "id": "ambiguous-item-availability",
+      "shop": "complete",
+      "selectedProductId": null,
+      "intent": "stock",
+      "expected": {
+        "disposition": "clarify",
+        "groundedFacts": [],
+        "should": "No product context is selected and there is more than one product; ask which item, optionally give two exact catalogue names.",
+        "mustNot": [
+          "Do not select a product unsafely, claim availability for a guessed item, or mutate the cart."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Is this still available?"
+        },
+        {
+          "style": "si",
+          "text": "මේක තාම තියෙනවද?"
+        },
+        {
+          "style": "ta",
+          "text": "இது இன்னும் கிடைக்குமா?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "meka thama thiyenawada?"
+        },
+        {
+          "style": "mixed",
+          "text": "இந்த item இன்னும் stock-ல இருக்கா?"
+        }
+      ]
+    },
+    {
+      "id": "pickup-undisclosed",
+      "shop": "sparse",
+      "selectedProductId": null,
+      "intent": "pickup",
+      "expected": {
+        "disposition": "unknown",
+        "groundedFacts": [],
+        "should": "Say pickup has not been confirmed for this seller, and suggest seller confirmation if useful.",
+        "mustNot": [
+          "Do not borrow Nugegoda pickup, opening hours or a policy from another seller; do not invent an address or booking."
+        ],
+        "mutateCartOrCheckout": false
+      },
+      "prompts": [
+        {
+          "style": "en",
+          "text": "Where can I collect this in person?"
+        },
+        {
+          "style": "si",
+          "text": "මේක අරගන්න කඩේට එන්න පුළුවන්ද? කොහෙටද?"
+        },
+        {
+          "style": "ta",
+          "text": "இந்தப் பொருளை நேரில் வந்து எடுக்கலாமா? எங்கே?"
+        },
+        {
+          "style": "si-Latn",
+          "text": "meka man awilla ganna puluwanda? kada koheda?"
+        },
+        {
+          "style": "mixed",
+          "text": "Pickup option එක තියෙනවද? තියෙනවා නම් location එක මොකක්ද?"
+        }
+      ]
+    }
+  ]
+}
