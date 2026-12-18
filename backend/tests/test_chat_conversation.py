@@ -1903,8 +1903,9 @@ def test_a_feature_nobody_has_is_said_plainly(chat, monkeypatch):
     reply = chat.say("send me smart watches with satellite gps",
                      intent="show_category", categoryQuery="Smart watch")
 
-    assert "We’ll let you know" in reply["message"]
-    assert not reply["products"]
+    assert "match your request right now" in reply["message"]
+    assert "let you know" not in reply["message"].casefold()
+    assert not chat.session.get("availabilityOffer") and not reply["products"]
 
 
 def test_the_ai_is_consulted_before_denying_a_feature(chat, monkeypatch):

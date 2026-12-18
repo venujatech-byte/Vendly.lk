@@ -1131,9 +1131,15 @@ def request_ai_text(prompt, max_tokens=1200, task="answer", history=None, *, sho
     catalogue, so they go to `AI_FAST_MODEL` when one is set. Classification is
     the bulk of the traffic, so this is most of the token bill.
     """
-    # Only explicitly allowed shopping calls can use AI from a WhatsApp webhook.
-    if has_request_context() and getattr(g, "whatsapp_pilot", False):
-        if not shopping or not getattr(g, "whatsapp_shopping", False):
+    if has_request_context():
+        # Storefront text that looks like contact or order data stays local,
+        # including answer generation after intent classification was bypassed.
+        if getattr(g, "shopping_private_input", False):
+            return None
+        # Only explicitly allowed shopping calls can use AI from a Meta webhook.
+        if getattr(g, "whatsapp_pilot", False) and (
+            not shopping or not getattr(g, "whatsapp_shopping", False)
+        ):
             return None
     if shopping:
         prompt = "Report inventory only as in stock or out of stock. Never disclose exact stock counts.\n\n" + prompt

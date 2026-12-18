@@ -3438,6 +3438,11 @@ def _answer_chat_receipt_amount(database, session_reference, session, draft, mes
     return {"message": reply, "state": session["state"], "language": language}
 
 
+# Reuse the same conservative identifier screen for all storefront channels.
+# This is a local privacy guard, not a general-purpose PII detector.
+_PRIVATE_CHAT_TEXT = re.compile(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", re.I)
+
+
 def answer_public_message(database, session_id, provided_token, payload, *,
                           whatsapp_product_id=None, whatsapp_button=False):
     session_snapshot, session = authorize_public_chat_session(
@@ -3461,6 +3466,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # Including it twice makes the prompt read as though it was asked twice.
     current_state = session.get("state", "browsing")
     private_reply = current_state in PRIVATE_REPLY_STATES or current_state.startswith("editing-draft-")
+    private_input = bool(_PRIVATE_CHAT_TEXT.search(message))
     is_meta_chat = session.get("channel") in META_CHAT_CHANNELS
     whatsapp_webhook = is_meta_chat and has_request_context() and getattr(g, "whatsapp_pilot", False)
     shopping_ai_enabled = whatsapp_webhook and (
@@ -3470,6 +3476,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if has_request_context():
         g.shopping_context = None
         g.shopping_vectors = None
+        g.shopping_private_input = private_input
     if whatsapp_webhook:
         # Restrict provider calls to public shopping and screen common contact/order identifiers.
         whatsapp_shopping = (
@@ -3477,21 +3484,21 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             and current_state in {"browsing", "clarifying-scope"}
             and not (is_order_enquiry(message) and (session.get("orderId") or re.search(r"\b(?:my order|track|tracking|waybill)\b", message, re.I)))
             and not is_cancel_order_request(message)
-            and not re.search(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", message, re.I)
+            and not private_input
         )
         g.whatsapp_shopping = whatsapp_shopping
         g.whatsapp_ai_deadline = monotonic() + 18 if shopping_ai_enabled else None
     # Compact only the provider copy. Keep the full window for session writes.
     conversation_history = [
         {**turn, "text": turn["text"][:200]} for turn in remembered_turns(session)
-        if not re.search(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", turn.get("text", ""), re.I)
+        if not _PRIVATE_CHAT_TEXT.search(turn.get("text", ""))
     ][-6:]
     save_chat_message(
         session_snapshot.reference,
         "customer",
         message,
         session=session,
-        remember_for_ai=not private_reply,
+        remember_for_ai=not (private_reply or private_input),
     )
 
     if session.get("aiPaused", False):
@@ -3667,7 +3674,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # below stays as the fallback for when the provider is unavailable.
     budget_reply = preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
     skip_intent = (comparison_index is not None or local_followup or overview_id or private_reply
-                   or checkout_reply or whatsapp_button or budget_reply or explicit_payment_policy)
+                   or checkout_reply or whatsapp_button or budget_reply or explicit_payment_policy or private_input)
     ai_intent = {} if skip_intent else storefront_intent(
         message,
         products,
@@ -3723,7 +3730,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         message,
         "si" if short_romanized else session.get("language", "en"),
         detected_language,
-        allow_ai=comparison_index is None and not (private_reply or checkout_reply or explicit_payment_policy),
+        allow_ai=comparison_index is None and not (private_reply or checkout_reply or explicit_payment_policy or private_input),
     )
 
     def intent_is(*names):
@@ -3832,7 +3839,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             localized_message,
             msg_metadata,
             session=session,
-            remember_for_ai=not (private_reply or private_values),
+            remember_for_ai=not (private_reply or private_values or private_input),
         )
         changes = {
             "updatedAt": firestore.SERVER_TIMESTAMP,
