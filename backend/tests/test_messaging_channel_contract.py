@@ -32,6 +32,16 @@ def _wa_change(messages, phone_id=SETTINGS["PHONE_NUMBER_ID"]):
     return {"field": "messages", "value": {"metadata": {"phone_number_id": phone_id}, "messages": messages}}
 
 
+def _inbound_question(client, monkeypatch, channel, mid="same-event"):
+    question = "Does this phone support quick charging?"
+    if channel == "messenger":
+        return messenger_event(client, monkeypatch, mid, {"text": question})
+    payload = {"object": "whatsapp_business_account", "entry": [
+        {"changes": [_wa_change([_wa_message(mid, text={"body": question})])]},
+    ]}
+    return _signed_post(client, WEBHOOK, payload)
+
+
 def test_whatsapp_accepts_valid_siblings_in_a_signed_mixed_batch(pilot, monkeypatch):
     app, store, send = pilot
     answer = Mock(return_value={"message": "Product answer"})
@@ -168,20 +178,10 @@ def test_rejected_photo_falls_back_to_text_without_replaying_photo_or_order_turn
         return httpx.Response(200, request=request)
 
     send.side_effect = send_response
-    question = "Does this phone support quick charging?"
     client = app.test_client()
-
-    def inbound():
-        if channel == "messenger":
-            return messenger_event(client, monkeypatch, "same-event", {"text": question})
-        payload = {"object": "whatsapp_business_account", "entry": [
-            {"changes": [_wa_change([_wa_message("same-event", text={"body": question})])]},
-        ]}
-        return _signed_post(client, WEBHOOK, payload)
-
-    assert inbound().status_code == 503
-    assert inbound().status_code == 200
-    assert inbound().status_code == 200
+    assert _inbound_question(client, monkeypatch, channel).status_code == 503
+    assert _inbound_question(client, monkeypatch, channel).status_code == 200
+    assert _inbound_question(client, monkeypatch, channel).status_code == 200
     answer.assert_called_once()
     if channel == "whatsapp":
         assert outgoing == ["The answer.", "image", photo, photo, "More details."]
@@ -205,3 +205,65 @@ def test_manual_messenger_reply_distinguishes_unknown_delivery_from_rejection(pi
     expected = "messenger_delivery_unknown" if ambiguous else "messenger_delivery_failed"
     assert error.value.code == expected
     send.assert_called_once()
+
+
+@pytest.mark.parametrize("channel", ["whatsapp", "messenger"])
+def test_seller_pause_during_first_question_suppresses_the_automated_reply(pilot, monkeypatch, channel):
+    app, store, send = pilot
+
+    def pause_while_preparing_reply(database, session_id, token, payload):
+        path = f"publicChatSessions/{session_id}"
+        store.put(path, {**store.documents[path], "aiPaused": True})
+        return {"message": "This reply is no longer wanted."}
+
+    answer = Mock(side_effect=pause_while_preparing_reply)
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    client = app.test_client()
+    assert _inbound_question(client, monkeypatch, channel).status_code == 200
+    assert _inbound_question(client, monkeypatch, channel).status_code == 200
+    answer.assert_called_once()
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("channel", ["whatsapp", "messenger"])
+@pytest.mark.parametrize("replace_session", [False, True])
+def test_retry_never_replays_reply_after_seller_pause_or_conversation_replacement(
+    pilot, monkeypatch, channel, replace_session,
+):
+    app, store, send = pilot
+    answer = Mock(return_value={"message": "The reply to the original conversation."})
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    send.side_effect = httpx.ReadTimeout("synthetic")
+    client = app.test_client()
+    assert _inbound_question(client, monkeypatch, channel).status_code == 503
+    sender_path, = (path for path in store.documents if path.startswith(f"{channel}Conversations/") and path.count("/") == 1)
+    sender = store.documents[sender_path]
+    session_path = f"publicChatSessions/{sender['sessionId']}"
+    if replace_session:
+        store.put("publicChatSessions/replacement", {**store.documents[session_path], "aiPaused": False})
+        store.put(sender_path, {**sender, "sessionId": "replacement"})
+    else:
+        store.put(session_path, {**store.documents[session_path], "aiPaused": True})
+
+    send.side_effect = None
+    assert _inbound_question(client, monkeypatch, channel).status_code == 200
+    assert _inbound_question(client, monkeypatch, channel).status_code == 200
+    answer.assert_called_once()
+    send.assert_called_once()
+
+
+def test_worker_with_superseded_sender_lease_cannot_checkpoint_or_send(pilot, monkeypatch):
+    app, store, send = pilot
+
+    def replace_lease(database, session_id, token, payload):
+        path, = (key for key in store.documents if key.startswith("whatsappConversations/") and key.count("/") == 1)
+        store.put(path, {**store.documents[path], "lease": "new-worker"})
+        return {"message": "The expired worker no longer owns the reply."}
+
+    answer = Mock(side_effect=replace_lease)
+    monkeypatch.setattr(whatsapp_service, "answer_public_message", answer)
+    assert _inbound_question(app.test_client(), monkeypatch, "whatsapp").status_code == 503
+    answer.assert_called_once()
+    send.assert_not_called()
+    event, = (data for path, data in store.documents.items() if "/whatsappEvents/" in path)
+    assert event["state"] == "processing"

@@ -123,9 +123,29 @@ def _claim_event(database, sender_ref, event_ref, lease):
         transaction.set(sender_ref, {"lease": lease, "leaseUntil": now + timedelta(minutes=3)}, merge=True)
         if state == "new":
             transaction.set(event_ref, {"state": "processing", "expiresAt": now + timedelta(days=7)})
-        return state, event.get("reply", ""), sender.get("sessionId")
+        # Event records from before replySessionId was introduced still use the current session.
+        session_id = event.get("replySessionId", sender.get("sessionId")) if state == "ready" else sender.get("sessionId")
+        return state, event.get("reply", ""), session_id
 
     return claim(database.transaction())
+
+
+def _checkpoint_reply(database, sender_ref, event_ref, lease, reply, session_id):
+    @firestore.transactional
+    def checkpoint(transaction):
+        sender = sender_ref.get(transaction=transaction).to_dict() or {}
+        if sender.get("lease") != lease:
+            raise ApiError("messaging_busy", "Please retry this messaging event.", 503)
+        # Bind an unsent reply to the exact conversation that produced it.
+        transaction.update(event_ref, {"state": "ready", "reply": reply, "replySessionId": session_id})
+        if sender.get("sessionId") != session_id or isinstance(reply, dict) and reply.get("preserveMenu"):
+            return
+        menu = reply.get("menu", {}) if isinstance(reply, dict) else {}
+        minutes = 2 if any(choice.get("voicePreview") for choice in menu.values()) else 20
+        transaction.update(sender_ref, {"menu": menu,
+                                        "menuExpiresAt": datetime.now(timezone.utc) + timedelta(minutes=minutes) if menu else None})
+
+    checkpoint(database.transaction())
 
 
 def _release_event(database, sender_ref, lease):
@@ -180,14 +200,11 @@ def _conversation(database, settings, sender_ref, business_id, sender_number, re
     return session["sessionId"], token, {"newWhatsAppChat": True, "state": "browsing"}
 
 
-def _reply(database, settings, sender_ref, business_id, message):
+def _reply(database, settings, sender_ref, business_id, message, conversation):
     storefront = _store_url(settings)
     channel = settings.get("CHANNEL", "whatsapp")
     kind = message.get("type")
-    session_id, token, session = _conversation(
-        database, settings, sender_ref, business_id, message["from"],
-        datetime.fromtimestamp(int(message["timestamp"]), timezone.utc),
-    )
+    session_id, token, session = conversation
     if session.get("aiPaused"):
         # A seller taking over should still see customer messages, with no automated response.
         content = message.get("text") or {}
@@ -588,32 +605,34 @@ def handle_meta_message_event(database, settings, message, business_id):
                 reply = "That message was interrupted. Ask for your order status before submitting an order again."
             else:
                 try:
-                    reply = _reply(database, settings, sender_ref, business_id, message)
+                    conversation = _conversation(
+                        database, settings, sender_ref, business_id, sender,
+                        datetime.fromtimestamp(int(timestamp), timezone.utc),
+                    )
+                    session_id = conversation[0]
+                    reply = _reply(database, settings, sender_ref, business_id, message, conversation)
                 except ApiError as error:
                     reply = (str(error) if error.code == "whatsapp_image_invalid" else
                              "Vendly could not finish that message. Ask for your order status or reply 'seller' for help.")
-            # Persist the reply and its controls together. A later turn supersedes the menu.
-            batch = database.batch()
-            batch.update(event_ref, {"state": "ready", "reply": reply})
-            if not isinstance(reply, dict) or not reply.get("preserveMenu"):
-                menu = reply.get("menu", {}) if isinstance(reply, dict) else {}
-                minutes = 2 if any(choice.get("voicePreview") for choice in menu.values()) else 20
-                batch.update(sender_ref, {"menu": menu,
-                                          "menuExpiresAt": datetime.now(timezone.utc) + timedelta(minutes=minutes) if menu else None})
-            batch.commit()
+            _checkpoint_reply(database, sender_ref, event_ref, lease, reply, session_id)
         if reply is not None:
             # A seller may pause the conversation while a reply is being prepared or retried.
+            current_sender = sender_ref.get().to_dict() or {}
+            if current_sender.get("lease") != lease:
+                raise ApiError("messaging_busy", "Please retry this messaging event.", 503)
             active_session = (
                 database.collection("publicChatSessions").document(session_id).get().to_dict()
-                if session_id else None
+                if session_id and current_sender.get("sessionId") == session_id else None
             )
-            if not (active_session or {}).get("aiPaused"):
+            if current_sender.get("sessionId") == session_id and (
+                not session_id or active_session and not active_session.get("aiPaused")
+            ):
                 if channel == "messenger":
                     from app.services.messenger_service import send_messenger_reply
 
                     send_messenger_reply(settings, sender, reply, event_ref)
                 else:
                     _send_reply(settings, sender, reply, event_ref)
-        event_ref.update({"state": "sent", "reply": None})
+        event_ref.update({"state": "sent", "reply": None, "replySessionId": None})
     finally:
         _release_event(database, sender_ref, lease)
