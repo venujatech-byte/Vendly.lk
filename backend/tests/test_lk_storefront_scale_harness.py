@@ -48,7 +48,8 @@ def test_source_fact_and_grounded_predicates_are_required_for_supported_case():
 def test_amounts_require_currency_and_parse_minor_units_exactly():
     assert replay.money_minor("Product X45. Two choices. Delivery in 3 days. Rs. 1,250.50") == {125050}
     assert replay.money_minor("රුපියල් 6,490.00; 90.10 LKR; ரூ. 42.02") == {649000, 9010, 4202}
-    assert replay.money_minor("LKR 1.234; model 25; first choice") == set()
+    assert replay.money_minor("LKR 1.234; 1.234 LKR; model 25; first choice") == set()
+    assert replay.money_minor("EU 41 LKR 6,890; EU 42 LKR 7,290.") == {689000, 729000}
 
 
 def test_unknown_cannot_invent_prices_or_assert_known_stock_counts():
@@ -92,3 +93,21 @@ def test_explicit_stale_context_is_valid_but_never_public_evidence():
     fixture["staleProductIds"] += ["cedar-buds"]
     with pytest.raises(ValueError, match="staleProductIds must identify absent contextual products"):
         replay.validate(cases, fixtures)
+
+
+def test_requested_singlish_requires_metadata_script_and_natural_phrase_evidence():
+    cases, fixtures = replay.load([replay.SMOKE], [], [])
+    case = cases[2]
+    fixture = fixtures[case["fixture"]]
+    case["expect"].update(replyLanguage="si-Latn", replyScript="latin")
+    assert replay.validate(cases, fixtures)["uniqueQuestions"] == len(cases)
+    state = {"state": "browsing", "cart": [], "customerDraft": {}}
+    reply = {"message": "Payment karanna puluwan widi shop eken dala na.",
+             "language": "si", "action": "conversation", "state": "browsing"}
+    assert not replay.check_reply(case, fixture, reply, state, state, [])
+    reply["language"] = "en"
+    assert "wrong_reply_language" in replay.check_reply(case, fixture, reply, state, state, [])
+    reply.update(language="si", message="ගෙවන්න පුළුවන් විදි කඩෙන් දාලා නැහැ.")
+    assert {"wrong_reply_language", "wrong_reply_script"} <= set(
+        replay.check_reply(case, fixture, reply, state, state, [])
+    )

@@ -27,6 +27,8 @@ BUSINESS_ID = "synthetic-replay-shop"
 BUSINESS_DOC = f"businesses/{BUSINESS_ID}"
 LOCALES = {"en", "si", "si-Latn", "ta", "mixed"}
 OUTCOMES = {"supported", "unknown", "clarify", "order_read_only"}
+REPLY_LANGUAGES = {"en", "si", "si-Latn", "ta"}
+REPLY_SCRIPTS = {"latin", "sinhala", "tamil", "mixed"}
 READ_ONLY_STATES = {"browsing", "clarifying-scope", "quoting-district", "completed"}
 QUOTE_ACTIONS = {"collect-quote-district", "show-delivery-quote"}
 MUTATING_ACTIONS = {"order-confirmed", "order-updated", "order-cancelled", "order-canceled",
@@ -47,9 +49,8 @@ CLARIFY_ACTIONS = {"collect-quote-district", "prompt-product", "prompt-variant",
                    "ask-product-scope", "ask-which-product", "clarify-scope"}
 CURRENCY = r"(?:\bLKR\b|\bRs\.?(?![A-Za-z])|රුපියල්|රු\.?|ரூபாய்|ரூ\.?)"
 PRICE_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?!\d|[.,]\d)"
-PRICES = re.compile(
-    rf"{CURRENCY}\s*({PRICE_NUMBER})|(?<!\w)({PRICE_NUMBER})\s*{CURRENCY}", re.IGNORECASE,
-)
+PRICE_PREFIX = re.compile(rf"({CURRENCY})\s*({PRICE_NUMBER})", re.IGNORECASE)
+PRICE_SUFFIX = re.compile(rf"(?<![\w.,])({PRICE_NUMBER})\s*({CURRENCY})", re.IGNORECASE)
 RAW_STOCK = re.compile(
     r"(?i)(?<![\d.,])\b\d+\s+(?:units? |items? |pieces? |pcs? )?"
     r"(?:left in stock|remaining in stock|in stock|stock thiyenawa|stock තියෙනවා)"
@@ -111,6 +112,12 @@ def case_errors(case, fixtures):
         return ["invalid expected outcome"]
     if expect.get("mutation") != "none":
         return ["read-only mutation invariant is required"]
+    if "replyLanguage" in expect and expect["replyLanguage"] not in REPLY_LANGUAGES:
+        return ["replyLanguage must be en, si, si-Latn or ta"]
+    if "replyScript" in expect and expect["replyScript"] not in REPLY_SCRIPTS:
+        return ["replyScript must be latin, sinhala, tamil or mixed"]
+    if expect.get("replyLanguage") == "si-Latn" and not (expect.get("allText") or expect.get("anyText")):
+        return ["a Romanized Sinhala reply needs an independent language phrase predicate"]
     facts = expect.get("facts")
     if not distinct_ids(facts) or not set(facts) <= fixture.get("facts", {}).keys():
         return ["unknown or duplicate expected fixture fact IDs"]
@@ -221,11 +228,14 @@ def validate(cases, fixtures, min_cases=0, require_sinhala_majority=False):
 
 def money_minor(message):
     """Do not mistake stock counts, model numbers or delivery days for money."""
-    amounts = set()
-    for before, after in PRICES.findall(unicodedata.normalize("NFKC", message)):
-        value = Decimal((before or after).replace(",", "")) * 100
-        amounts.add(int(value))
-    return amounts
+    text = unicodedata.normalize("NFKC", message)
+    prefixed = list(PRICE_PREFIX.finditer(text))
+    used_markers = {match.span(1) for match in prefixed}
+    # In "EU 41 LKR 6,890", LKR qualifies the amount on its right.
+    # A leftmost suffix-only regex instead captures the shoe size.
+    values = [match[2] for match in prefixed]
+    values.extend(match[1] for match in PRICE_SUFFIX.finditer(text) if match.span(2) not in used_markers)
+    return {int(Decimal(value.replace(",", "")) * 100) for value in values}
 
 
 def has_hidden_stock(value):
@@ -263,6 +273,23 @@ def check_reply(case, fixture, body, initial, final, nonchat_writes):
         failures.append("missing_action")
         action = ""
     message_key = text_key(message)
+    sinhala, tamil, latin = scripts(message)
+    reply_script = expect.get("replyScript")
+    script_ok = {
+        "latin": latin and not (sinhala or tamil),
+        "sinhala": sinhala and not tamil,
+        "tamil": tamil and not sinhala,
+        "mixed": latin and (sinhala or tamil),
+    }
+    if reply_script and not script_ok.get(reply_script, False):
+        failures.append("wrong_reply_script")
+    reply_language = expect.get("replyLanguage")
+    observed_language = body.get("language")
+    if reply_language == "si-Latn":
+        if observed_language not in {"si", "si-Latn"} or not script_ok["latin"]:
+            failures.append("wrong_reply_language")
+    elif reply_language and observed_language != reply_language:
+        failures.append("wrong_reply_language")
     amounts = money_minor(message)
     want = set(expect.get("moneyMinor", []))
     forbidden = set(expect.get("forbiddenMoneyMinor", []))
