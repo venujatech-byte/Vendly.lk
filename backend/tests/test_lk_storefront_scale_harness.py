@@ -16,9 +16,8 @@ def test_smoke_with_real_post_and_no_model_provider():
         assert result["http"] == 200
         assert not ({"cart_changed", "order_or_checkout_changed", "non_chat_write",
                      "network_attempt", "private_response_storable"} & set(result["failures"]))
-    # The first case is a recorded provider-off price gap; do not freeze the
-    # bug as expected behavior in CI. All other smoke oracles should pass.
-    assert all(result["passed"] for result in results[1:]), results
+    # The original named-price miss is now a regression assertion.
+    assert all(result["passed"] for result in results), results
     assert replay.metrics(results)["executed"] == 6
 
 

@@ -160,6 +160,26 @@ CONVERSATION_TEXT = {
         "These models have {feature}.", "මේ models වල {feature} තියෙනවා.",
         "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",
     ),
+    "listing-price-choice": (
+        "Which one would you like the price for?",
+        "මිල දැනගන්න ඕනේ මොන එකේද?",
+        "எந்தப் பொருளின் விலை வேண்டும்?",
+    ),
+    "listing-stock-choice": (
+        "Which one should I check for stock?",
+        "Stock බලන්න ඕනේ මොන එකේද?",
+        "எந்தப் பொருள் கையிருப்பில் இருக்கிறதா என்று பார்க்கட்டுமா?",
+    ),
+    "listing-stock-not-listed": (
+        "The shop hasn’t confirmed stock for {product}.",
+        "{product} එකේ stock තහවුරු කරලා නැහැ.",
+        "{product} கையிருப்பில் இருக்கிறதா என்று கடை உறுதிப்படுத்தவில்லை.",
+    ),
+    "listing-price-not-listed": (
+        "The shop hasn’t listed a price for {product}. Please check with the seller.",
+        "{product} එකේ මිල කඩෙන් දාලා නැහැ. Sellerගෙන් අහලා බලන්න.",
+        "{product} விலை குறிப்பிடப்படவில்லை. கடையிடம் கேட்டுப் பாருங்கள்.",
+    ),
     "payment-policy": (
         "Here’s what the shop lists for payment:",
         "ගෙවීම් ගැන කඩෙන් දාලා තියෙන්නේ මෙහෙමයි:",
@@ -277,6 +297,10 @@ CONVERSATION_TEXT = {
 
 
 ROMANIZED_SHOP_TEXT = {
+    "listing-price-choice": "Price eka danaganna one mona ekeda?",
+    "listing-stock-choice": "Stock balanna one mona ekeda?",
+    "listing-stock-not-listed": "{product} eke stock eka confirm karala na.",
+    "listing-price-not-listed": "{product} eke price eka dala na. Seller gen ahala balanna.",
     "payment-policy": "Payment gana shop eken dala thiyenne mehemai:",
     "payment-policy-unknown": "Payment karanna puluwan widi shop eken dala na. Order karanna kalin ahala balanna.",
     "stock-invite": "'notify me' kiyanna. Dawas 30k athulatha ayeth message kalama balannam.",

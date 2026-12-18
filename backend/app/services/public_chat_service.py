@@ -86,6 +86,9 @@ from app.services.review_service import (
     list_public_seller_reviews,
     write_order_review,
 )
+from app.services.shopping_clarification import (
+    MAX_CHOICES as MAX_LISTING_CHOICES, listing_choice, listing_detail_text, listing_topic,
+)
 from app.services.storefront_policies import (
     STORE_POLICY_QUESTIONS, is_payment_methods_question, match_store_policy_question,
 )
@@ -3663,6 +3666,37 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         }
     # An explicit checkout reply should take precedence over an AI guess.
     checkout_reply = current_state == "browsing" and bool(cart_summary) and is_finished_selecting_items(message)
+    # Repair only a price/stock follow-up about the shortlist already shown.
+    # This never captures quantities from a cart or interferes with checkout.
+    listing_shortlist = shown_products[:MAX_LISTING_CHOICES]
+    detail_topic, detail_locale = listing_topic(message)
+    listing_pending = session.get("pendingListingQuestion")
+    listing_pick, listing_id = False, None
+    listing_options = []
+    listing_eligible = current_state == "browsing" and not cart and not pending
+    if listing_eligible and listing_pending and listing_pending["expiresAt"] > datetime.now(timezone.utc):
+        current_options = {p["id"]: p for p in products_by_ids(products, listing_pending["choices"])}
+        # Keep number slots stable even when a previously shown product disappears.
+        listing_slots = [current_options.get(key) for key in listing_pending["choices"]]
+        listing_options = [item for item in listing_slots if item is not None]
+        listing_tap = overview_id or (whatsapp_product_id if message == "show selected product" else None)
+        if not whatsapp_button or listing_tap:
+            listing_pick, listing_id = listing_choice(message, listing_slots, listing_tap)
+    direct_listing = None
+    if listing_eligible and not (overview_id or whatsapp_button or private_input or listing_pick):
+        if detail_topic:
+            if current_listing_id := ((linked_product_id if new_product_link else None)
+                                      or session.get("selectedProductId") or session.get("productId")):
+                direct_listing = next((p for p in products if p["id"] == current_listing_id), None)
+        else:
+            exact_listings = exact_product_mentions(message, products)
+            if len(exact_listings) == 1:
+                detail_topic, detail_locale = listing_topic(message, exact_listings[0]["name"])
+                if detail_topic:
+                    direct_listing = exact_listings[0]
+    listing_question = bool(listing_eligible and detail_topic and len(listing_shortlist) > 1
+                            and not (direct_listing or session.get("selectedProductId") or session.get("productId")
+                                     or linked_product_id or overview_id or whatsapp_button or private_input))
     explicit_payment_policy = (
         current_state in {"browsing", "completed"} and not checkout_reply
         and not whatsapp_button and not order_number_in_message(message)
@@ -3674,7 +3708,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # below stays as the fallback for when the provider is unavailable.
     budget_reply = preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
     skip_intent = (comparison_index is not None or local_followup or overview_id or private_reply
-                   or checkout_reply or whatsapp_button or budget_reply or explicit_payment_policy or private_input)
+                   or checkout_reply or whatsapp_button or budget_reply or explicit_payment_policy
+                   or private_input or listing_question or listing_pick or direct_listing)
     ai_intent = {} if skip_intent else storefront_intent(
         message,
         products,
@@ -3730,7 +3765,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         message,
         "si" if short_romanized else session.get("language", "en"),
         detected_language,
-        allow_ai=comparison_index is None and not (private_reply or checkout_reply or explicit_payment_policy or private_input),
+        allow_ai=comparison_index is None and not (
+            private_reply or checkout_reply or explicit_payment_policy or private_input or listing_question or listing_pick or direct_listing
+        ),
     )
 
     def intent_is(*names):
@@ -3739,6 +3776,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     selection_ids = None
     next_alternative_search = None
     next_comparison = None
+    next_listing_question = None
     listing_gap = None
 
     def respond(
@@ -3853,6 +3891,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if listing_gap:
             changes["listingGap"] = listing_gap
             changes["listingGaps"] = [*session.get("listingGaps", [])[-19:], listing_gap]
+        if next_listing_question or listing_pending:
+            changes["pendingListingQuestion"] = next_listing_question
         if next_comparison or session.get("pendingCapacityComparison"):
             changes["pendingCapacityComparison"] = next_comparison
         if next_alternative_search or session.get("alternativeSearch"):
@@ -4070,6 +4110,39 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                             products_by_ids(bank_choices(products, pending["missing"]), offered))
         selected = offered[comparison_index]
         return compare_banks(pending["capacities"], {**pending["resolved"], pending["missing"]: selected})
+
+    if direct_listing is not None:
+        reply_locale = detail_locale or shopping_reply_language(language, message)
+        language = "si" if reply_locale == "si-Latn" else reply_locale
+        return respond(
+            listing_detail_text(direct_listing, detail_topic, reply_locale), "product-answer",
+            product=direct_listing, selected_product_id=direct_listing["id"], is_translated=True,
+        )
+
+    if listing_question or listing_pick:
+        topic = detail_topic if listing_question else listing_pending["topic"]
+        reply_locale = (
+            detail_locale or shopping_reply_language(language, message)
+            if listing_question else listing_pending["locale"]
+        )
+        locale_code = "si" if reply_locale == "si-Latn" else reply_locale
+        language = locale_code
+        options = listing_shortlist if listing_question else listing_options
+        item = next((product for product in options if product["id"] == listing_id), None)
+        if item is not None:
+            return respond(
+                listing_detail_text(item, topic, reply_locale), "product-answer",
+                product=item, selected_product_id=item["id"], is_translated=True,
+            )
+        if not options:
+            return respond(conversation_text("shown-item-unavailable", reply_locale), "conversation", is_translated=True)
+        next_listing_question = {
+            "topic": topic, "locale": reply_locale, "choices": [p["id"] for p in options],
+            "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=10),
+        }
+        prompt = conversation_text(f"listing-{topic}-choice", reply_locale)
+        numbered = "\n".join(f"{n}. {p['name']}" for n, p in enumerate(options, 1))
+        return respond(f"{prompt}\n{numbered}", "show-category", response_products=options, is_translated=True)
 
     tapped_id = overview_id or (whatsapp_product_id if message == "show selected product" else None)
     if tapped_id:
@@ -7277,21 +7350,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 facts_text = "\n".join(f"• {fact}" for fact in facts[:4])
                 response_message += f"\n\n{conversation_text('seller-specs', reply_language)}\n{facts_text}"
             variants = selected_product.get("variants") or []
-            if re.fullmatch(r"(?:(?:is )?(?:it|this) )?(?:in stock|available|stock)(?: now)?", lowered_message.rstrip("?!. ")):
-                in_stock = (
-                    any(item.get("availableStock", 0) > 0 for item in variants)
-                    if variants else selected_product.get("availableStock", 0) > 0
-                )
-                key = "in-stock" if in_stock else "out-of-stock"
-                response_message = conversation_text(key, reply_language, product=selected_product["name"])
+            if detail_topic and not multiple_questions:
+                response_message = listing_detail_text(selected_product, detail_topic, reply_language)
                 answer_is_uncertain = False
-            if re.fullmatch(r"(?:price|how much(?: is (?:it|this))?|price eka kiyada)", lowered_message.rstrip("?!. ")):
-                prices = {item["sellingPriceMinor"] for item in variants if item.get("sellingPriceMinor", 0) > 0}
-                price = min(prices, default=selected_product.get("sellingPriceMinor", 0))
-                if price > 0:
-                    response_message = conversation_text("price-from" if len(prices) > 1 else "price", reply_language,
-                                                         product=selected_product["name"], amount=money_text(price))
-                    answer_is_uncertain = False
             if re.fullmatch(r"(?:warranty|what(?:'s| is) the warranty|warranty eka kohomada)", lowered_message.rstrip("?!. ")):
                 months = selected_product.get("warrantyPeriodMonths")
                 if months and months > 0:
