@@ -15,7 +15,7 @@ import sys
 from time import perf_counter
 import unicodedata
 from unittest.mock import patch
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -176,8 +176,12 @@ def validate(cases, fixtures, min_cases=0, require_sinhala_majority=False):
             *fixture.get("shownProductIds", []), fixture.get("selectedProductId"),
             fixture.get("detailProductId"), *fixture.get("previousShownProductIds", []),
         ]
-        if any(value is not None and value not in products for value in references):
-            raise ValueError(f"{name}: product context references another seller or missing product")
+        stale = fixture.get("staleProductIds", [])
+        if (not distinct_ids(stale) or set(stale) & set(products)
+                or not set(stale) <= set(references)):
+            raise ValueError(f"{name}: staleProductIds must identify absent contextual products")
+        if any(value is not None and value not in products and value not in stale for value in references):
+            raise ValueError(f"{name}: undeclared missing product context")
         if "orders" in fixture and not isinstance(fixture["orders"], dict):
             raise ValueError(f"{name}: orders must map synthetic order IDs to fixture rows")
         if fixture.get("orderId") and fixture["orderId"] not in fixture.get("orders", {}):
@@ -331,6 +335,23 @@ def check_reply(case, fixture, body, initial, final, nonchat_writes):
     return failures
 
 
+@contextmanager
+def offline_sockets(on_attempt=None):
+    """Disable Python connections and DNS; keep transport mistakes observable."""
+    def reject_network(*_args, **_kwargs):
+        if on_attempt is not None:
+            on_attempt()
+        raise RuntimeError("Synthetic replay cannot contact a network")
+
+    with ExitStack() as stack:
+        for name in ("connect", "connect_ex", "sendto", "sendmsg"):
+            if hasattr(socket.socket, name):
+                stack.enter_context(patch.object(socket.socket, name, reject_network))
+        for name in ("create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
+            stack.enter_context(patch.object(socket, name, reject_network))
+        yield
+
+
 class Replay:
     """Real Flask/app/authorization with only synthetic stores and transport boundaries."""
 
@@ -339,14 +360,9 @@ class Replay:
         self.network_attempts = 0
         self.domain_attempts = []
         try:
-            def reject_network(*_args, **_kwargs):
+            def count_network_attempt():
                 self.network_attempts += 1
-                raise RuntimeError("Synthetic replay cannot contact a network")
-            for name in ("connect", "connect_ex", "sendto", "sendmsg"):
-                if hasattr(socket.socket, name):
-                    stack.enter_context(patch.object(socket.socket, name, reject_network))
-            for name in ("create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
-                stack.enter_context(patch.object(socket, name, reject_network))
+            stack.enter_context(offline_sockets(count_network_attempt))
             stack.enter_context(patch.dict(os.environ, {}, clear=True))
             stack.enter_context(patch.object(sys, "path", [str(BACKEND), str(BACKEND / "tests"), *sys.path]))
             from app import create_app
@@ -378,6 +394,8 @@ class Replay:
                 "SHOPPING_VECTOR_SHOP": "", "WHATSAPP_PILOT": {}, "USE_BREVO": False,
             })
             self.client = self.app.test_client()
+            if self.network_attempts:
+                raise RuntimeError("Synthetic replay startup attempted network access")
             return self
         except BaseException:
             stack.close()
@@ -388,6 +406,8 @@ class Replay:
 
     def case(self, case, fixture):
         self.fixture = fixture
+        self.domain_attempts.clear()
+        self.network_attempts = 0
         self.store = self.store_class()
         state = fixture.get("sessionState", "browsing")
         order = fixture.get("orderId")
@@ -410,8 +430,6 @@ class Replay:
         for order_id, snapshot in fixture.get("orders", {}).items():
             self.store.put(f"{BUSINESS_DOC}/orders/{order_id}", snapshot)
         versions = dict(self.store.versions)
-        self.domain_attempts.clear()
-        self.network_attempts = 0
         body, failures, response_status, detail = {}, [], None, None
         started = perf_counter()
         try:
@@ -447,6 +465,8 @@ class Replay:
         return {
             **{key: case[key] for key in ("id", "locale", "intent", "fixture", "question")},
             "expectedOutcome": case["expect"]["outcome"], "evidenceFacts": case["expect"]["facts"],
+            "expectedChecks": {key: value for key, value in case["expect"].items()
+                               if key not in {"outcome", "facts", "mutation"}},
             "http": response_status, "action": body.get("action"), "replyLanguage": body.get("language"),
             "state": body.get("state"), "reply": body.get("message"), "latencyMs": elapsed,
             "passed": not failures, "failures": list(dict.fromkeys(failures)),
@@ -471,9 +491,10 @@ def load(sources, jsonl, fixture_manifests):
     for path in sources:
         if path.suffix == ".py":
             # Only trusted, reviewed repo data generators belong here.
-            module = runpy.run_path(str(path))
-            cases.extend(module["cases"]())
-            merge_fixtures(fixtures, module["fixtures"](), path)
+            with offline_sockets(), patch.dict(os.environ, {}, clear=True):
+                module = runpy.run_path(str(path))
+                cases.extend(module["cases"]())
+                merge_fixtures(fixtures, module["fixtures"](), path)
         else:
             data = json.loads(path.read_text(encoding="utf-8"))
             cases.extend(data["cases"])

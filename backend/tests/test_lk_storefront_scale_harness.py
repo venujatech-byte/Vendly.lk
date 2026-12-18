@@ -74,3 +74,21 @@ def test_empty_reply_does_not_suppress_write_failure_or_entered_checkout():
     failures = replay.check_reply(case, fixtures[case["fixture"]], reply, original, changed, ["fixture/path"])
     assert {"empty_reply", "cart_changed", "non_chat_write", "order_or_checkout_changed",
             "entered_mutating_flow"} <= set(failures)
+
+
+def test_explicit_stale_context_is_valid_but_never_public_evidence():
+    cases, fixtures = replay.load([replay.SMOKE], [], [])
+    case = cases[0]
+    fixture = fixtures[case["fixture"]]
+    fixture["selectedProductId"] = "removed-card"
+    with pytest.raises(ValueError, match="undeclared missing product context"):
+        replay.validate(cases, fixtures)
+    fixture["staleProductIds"] = ["removed-card"]
+    assert replay.validate(cases, fixtures)["uniqueQuestions"] == len(cases)
+    state = {"state": "browsing", "cart": [], "selectedProductId": "removed-card"}
+    reply = {"message": "Cedar Buds costs LKR 6,490.00.", "action": "product-answer",
+             "state": "browsing", "product": {"id": "removed-card"}}
+    assert "product_outside_fixture" in replay.check_reply(case, fixture, reply, state, state, [])
+    fixture["staleProductIds"] += ["cedar-buds"]
+    with pytest.raises(ValueError, match="staleProductIds must identify absent contextual products"):
+        replay.validate(cases, fixtures)
