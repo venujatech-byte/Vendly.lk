@@ -7141,15 +7141,19 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             # Quote matching seller facts when AI is unavailable, without estimating missing runtime.
             terms = {term for key in keywords & FEATURE_SYNONYMS.keys() for term in FEATURE_SYNONYMS[key]}
             direct_facts = direct_spec_evidence(message, selected_product)
+            direct_reply = False
+            multiple_questions = bool(re.search(r"[?？؟]+\s*\w", message))
             if direct_facts:
                 facts = direct_facts
                 generated_answer = ""
                 answer_is_uncertain = False
+                direct_reply = True
             elif noise_facts:
                 facts = list(dict.fromkeys(line for values in noise_facts.values() for line in values))
                 answer_is_uncertain = bool(generated_answer) or any(
                     len(product_spec_support(values, noise_features[name])) != 1 for name, values in noise_facts.items()
                 )
+                direct_reply = not answer_is_uncertain
             elif battery_question:
                 runtime = product_description_lines(selected_product, BATTERY_RUNTIME)
                 runtime = [line for line in runtime if re.search(r"\d+(?:\.\d+)?\s*(?:h(?:rs?)?\b|hours?\b)", line, re.I)]
@@ -7157,6 +7161,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 battery_details = product_description_lines(selected_product, re.compile(r"\bbatter(?:y|ies)\b", re.I))
                 facts = list(dict.fromkeys([*runtime, *capacity, *battery_details]))
                 asks_runtime = bool(re.search(r"\b(?:life|runtime|playback|playtime|hours?|lasts?|how long)\b", lowered_message))
+                # "How many hours?" is not a request for capacity or charging
+                # specs. Keep those as context when the actual duration is absent.
+                focused_runtime = asks_runtime and not multiple_questions and not re.search(
+                    r"\b(?:and|also|plus|capacity|m\s*ah|charg\w*|warranty|price)\b", lowered_message,
+                )
+                if runtime and focused_runtime:
+                    facts = runtime
+                    direct_reply = True
                 answer_is_uncertain = bool(generated_answer) or not (runtime if asks_runtime else facts)
             else:
                 # Find seller passages for features outside the built-in spec list.
@@ -7167,12 +7179,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 ))
             if not generated_answer:
                 # Finding one spec cannot settle a second question during a provider outage.
-                multiple_questions = bool(re.search(r"[?？؟]+\s*\w", message))
                 answer_is_uncertain = answer_is_uncertain or multiple_questions
                 label = "seller-specs" if facts else "unknown"
                 response_message = conversation_text(label, reply_language)
                 if len(facts) == 1:
-                    response_message += f" {facts[0]}"
+                    if direct_reply and not answer_is_uncertain and reply_language == "en":
+                        response_message = facts[0]
+                    else:
+                        response_message += f" {facts[0]}"
                 elif facts:
                     response_message += "\n" + "\n".join(f"• {fact}" for fact in facts[:4])
                 if facts and multiple_questions:
@@ -7184,7 +7198,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 response_message += f"\n\n{conversation_text('seller-specs', reply_language)}\n{facts_text}"
             variants = selected_product.get("variants") or []
             if re.fullmatch(r"(?:(?:is )?(?:it|this) )?(?:in stock|available|stock)(?: now)?", lowered_message.rstrip("?!. ")):
-                key = "in-stock" if any(item.get("availableStock", 0) > 0 for item in variants) else "out-of-stock"
+                in_stock = (
+                    any(item.get("availableStock", 0) > 0 for item in variants)
+                    if variants else selected_product.get("availableStock", 0) > 0
+                )
+                key = "in-stock" if in_stock else "out-of-stock"
                 response_message = conversation_text(key, reply_language, product=selected_product["name"])
                 answer_is_uncertain = False
             if re.fullmatch(r"(?:price|how much(?: is (?:it|this))?|price eka kiyada)", lowered_message.rstrip("?!. ")):
