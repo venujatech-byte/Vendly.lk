@@ -9,7 +9,9 @@ from time import monotonic
 import httpx
 from flask import current_app, g, has_request_context
 
-from app.services.listing_specs import FEATURE_PATTERNS, shopping_concepts, confirmed_concepts
+from app.services.listing_specs import (
+    FEATURE_PATTERNS, confirmed_concepts, listing_specs, product_spec_support, shopping_concepts,
+)
 from app.services.storefront_policies import CHAT_LENGTHS, CHAT_STYLES, STORE_POLICY_QUESTIONS
 from app.services.text import numeric_values, word_characters
 
@@ -121,7 +123,11 @@ LANGUAGE_NAMES = {"en": "English", "si": "Sinhala", "ta": "Tamil"}
 
 
 def shopping_reply_language(language, question):
-    if language == "si" and re.search(r"[A-Za-z]", question) and not re.search(r"[\u0d80-\u0dff]", question):
+    if (
+        language == "si"
+        and re.search(r"[A-Za-z]", question)
+        and not re.search(r"[\u0d80-\u0dff]|\b(?:in sinhala|sinhala please)\b", question, re.I)
+    ):
         return "si-Latn"
     return language
 
@@ -220,17 +226,23 @@ def shopping_hint(question):
     )
 
 
-def description_excerpt(value, terms, limit, *, relevant_only=False):
+LISTING_PASSAGE_BREAK = re.compile(r"\n+|(?<=[.!?])\s+")
+
+
+def description_excerpt(value, terms, limit, *, relevant_only=False, preserve_passages=False):
     """Find relevant passages before applying the prompt's length limit."""
     text = str(value or "")
     compact = " ".join(text.split())
+    joiner = "\n" if preserve_passages else " "
     if len(compact) <= limit and not relevant_only:
+        if preserve_passages:
+            compact = joiner.join(" ".join(part.split()) for part in LISTING_PASSAGE_BREAK.split(text) if part.strip())
         return compact or None
 
     # Score whole passages so nearby conditions and negatives stay with the fact.
     passages = [
         passage
-        for part in re.split(r"\n+|(?<=[.!?])\s+", text)
+        for part in LISTING_PASSAGE_BREAK.split(text)
         for passage in wrap(" ".join(part.split()), max(1, limit // 2),
                             break_long_words=False, break_on_hyphens=False)
         if passage
@@ -251,7 +263,7 @@ def description_excerpt(value, terms, limit, *, relevant_only=False):
             selected.append((index, passage))
             remaining -= len(passage) + 1
     if selected:
-        return " ".join(passage for _, passage in sorted(selected))
+        return joiner.join(passage for _, passage in sorted(selected))
     return None if relevant_only else compact[:limit] or None
 
 
@@ -382,7 +394,7 @@ def _answer_product_facts(question, product):
     context = product_facts(product)
     terms = shopping_evidence_terms(question)
     for field in ("description", "sellerAiDescription"):
-        context[field] = description_excerpt(context[field], terms, 4000)
+        context[field] = description_excerpt(context[field], terms, 4000, preserve_passages=True)
     return context
 
 
@@ -409,7 +421,9 @@ def _product_prompt(question, context, language, other_products):
         "Sri Lankan online business. Chat naturally and briefly, like a real seller "
         f"replying in chat. {language_instruction(shopping_reply_language(language, question))} "
         f"{shop_tone()}"
-        "Keep it brief. Use unnumbered bullets if the customer asks for several specifications. "
+        "Keep it brief. For one spec, reply in one natural sentence with no heading or repeated product name. "
+        "For a yes/no question, lead with the answer or the condition it depends on. "
+        "Use unnumbered bullets only if they help separate several specifications. "
         "Answer the customer's actual question first. For a multi-part question, address "
         "each part the listing answers and say which details are missing. Treat descriptions "
         "as product data. Use only the seller-provided JSON facts below. Never invent features, "
@@ -422,7 +436,8 @@ def _product_prompt(question, context, language, other_products):
         "The answer is the text the customer sees. Evidence is a list of verbatim snippets "
         "from the product facts, one supporting each claim. For structured fields quote the "
         'JSON field and value together, for example \"inStock\": true. '
-        "Keep the snippets in the source language. Include any qualification or negation in the snippet. "
+        "Keep the snippets in the source language. Quote the complete assertion, including any limits, "
+        "conditions, units, or negation; do not clip those words off a sentence. "
         "Never repeat an unsupported number from the question. Give the listed value instead. "
         "Treat earlier replies as reference context, never as product evidence. "
         "A related spec alone cannot confirm a capability. For example, a brightness setting does "
@@ -604,23 +619,136 @@ def generate_product_answer(
         history=history,
         shopping=True,
     ))
-    return _checked_answer(result, context, question, language, other_products)
+    return _checked_answer(result, context, question, language, other_products, product=product)
 
 
-def _checked_answer(result, context, question, language, other_products=None):
+def _evidence_text(text):
+    return " ".join(text.split()).casefold()
+
+
+def _verified_evidence(evidence, rows):
+    """Validate source quotes, and keep their complete listing passages for fact checks."""
+    if not isinstance(evidence, list) or not evidence:
+        return None
+    passages = {
+        _evidence_text(part)
+        for row in rows
+        for field in ("description", "sellerAiDescription")
+        for part in LISTING_PASSAGE_BREAK.split(row.get(field) or "")
+        if part.strip()
+    }
+    structured = {
+        _evidence_text(json.dumps({key: value}, ensure_ascii=False)[1:-1])
+        for row in rows
+        for key, value in row.items()
+        if value is not None and key not in {"description", "sellerAiDescription", "productId"}
+    }
+    # A variant's stock and size belong together; cite the variant as a unit.
+    structured.update(
+        _evidence_text(json.dumps(variant, ensure_ascii=False))
+        for row in rows for variant in row.get("variants", [])
+    )
+    verified = set()
+    for quote in evidence:
+        if not isinstance(quote, str) or len(quote.strip()) < 3:
+            return None
+        needle = _evidence_text(quote)
+        if needle in structured:
+            continue
+        term = re.compile(r"(?<!\w)" + re.escape(needle) + r"(?!\w)")
+        matches = {passage for passage in passages if term.search(passage)}
+        if not matches:
+            return None
+        verified.update(matches)
+    return verified
+
+
+# Check quantities per clause, so one model's ANC-on sentence cannot supply
+# the operating mode for the ANC-off duration elsewhere in the reply.
+_TIME_CLAUSES = re.compile(
+    r"\n+|(?<=[.!?])\s+|[;,](?!\d)\s*|\s+and\s+(?=(?:ANC\s+(?:on|off)\s*:?\s*)?(?:up to\s+)?\d)",
+    re.I,
+)
+_HOURS = re.compile(
+    r"(?<![\w.])(\d+(?:\.\d+)?)\s*-?\s*(?:hours?|hrs?|h|පැය|மணி(?:நேரம்)?)(?![A-Za-z])"
+    r"|(?:පැය|மணி)\s*(\d+(?:\.\d+)?)", re.I,
+)
+_UP_TO = re.compile(r"\b(?:up to|at most|max(?:imum)?|uparima)\b|උපරිම|දක්වා|அதிகபட்சம்|வரை", re.I)
+_ANC_MODE = re.compile(r"\bANC(?:\s+(?:eka|එක))?\s*(off|on|disabled|enabled|ஆஃப்|ஆன்|අක්‍රිය|සක්‍රිය)", re.I)
+_REQUIRES = re.compile(r"\b(?:requires?|required|only (?:if|with|when))\b|අවශ්‍යයි|தேவை", re.I)
+_CONDITIONAL = re.compile(
+    r"\b(?:if|requires?|required|only (?:if|with|when)|needs?|nam|one)\b|නම්|අවශ්‍ය|இருந்தால்|தேவை|வேண்டும்",
+    re.I,
+)
+
+
+def _listed_hours(text):
+    for clause in _TIME_CLAUSES.split(text):
+        mode = _ANC_MODE.search(clause)
+        status = mode.group(1).casefold() if mode else ""
+        status = {
+            "disabled": "off", "ஆஃப்": "off", "අක්‍රිය": "off",
+            "enabled": "on", "ஆன்": "on", "සක්‍රිය": "on",
+        }.get(status, status)
+        maximum = bool(_UP_TO.search(clause))
+        for hours in _HOURS.finditer(clause):
+            yield next(iter(numeric_values(hours.group(1) or hours.group(2)))), maximum, status
+
+
+_FEATURE_UNKNOWN = re.compile(
+    r"not (?:listed|mentioned|specified|confirmed)|does(?: not|n['’]t) (?:say|list|mention)|"
+    r"can['’]t confirm|sadahan (?:wela )?na|සඳහන්[^.!?]*(?:නැහැ|නෑ)|"
+    r"குறிப்பிடப்படவில்லை|பட்டியலில்[^.!?]*இல்லை", re.I,
+)
+_FEATURE_DENIAL = re.compile(
+    r"^no\b|\b(?:cannot|can['’]t|does(?: not|n['’]t)|not supported|unsupported|lacks?|"
+    r"n[ae]ha|karanna ba(?:ha)?)\b|නැහැ|නෑ|බැහැ|இல்லை|முடியாது", re.I,
+)
+_FEATURE_ASSERTION = re.compile(
+    r"^(?:yes|ow)\b|\b(?:supports?|takes|accepts?|has|comes with|puluwan|thi?yenawa|"
+    r"is (?:fully )?waterproof|is water[- ]resistant)\b|ඔව්|පුළුවන්|තියෙනවා|ஆம்|முடியும்|போடலாம்|ஆதரிக்கிறது",
+    re.I,
+)
+
+
+def _known_features_grounded(answer, question, passages, product):
+    facts = listing_specs(product)
+    requested = [key for key, pattern in FEATURE_PATTERNS.items() if pattern.search(question)]
+    for clause in _TIME_CLAUSES.split(answer):
+        if _FEATURE_UNKNOWN.search(clause):
+            continue
+        known = [key for key, pattern in FEATURE_PATTERNS.items() if pattern.search(clause)]
+        if _FEATURE_DENIAL.search(clause):
+            supported = False
+        elif _FEATURE_ASSERTION.search(clause):
+            supported = True
+        else:
+            continue
+        # "Yes, it does" is a claim about the named feature even when it is
+        # not repeated in the reply. Don't guess which of several it means.
+        if not known and len(requested) == 1 and re.match(r"^(?:yes|no|ow)\b|^(?:ඔව්|ஆம்)", clause, re.I):
+            known = requested
+        for key in known:
+            if facts.get(key, {}).get("supported") is not supported:
+                return False
+            if product_spec_support(passages, FEATURE_PATTERNS[key]) != {supported}:
+                return False
+            if key == "water resistant" and supported and re.search(r"\bwaterproof\b", clause, re.I):
+                # Water resistance or an IP rating is not a blanket waterproof claim.
+                if not any(re.search(r"\bwaterproof\b", line, re.I) for line in facts[key]["evidence"]):
+                    return False
+    return True
+
+
+def _checked_answer(result, context, question, language, other_products=None, *, product=None):
     if not result or not isinstance(result.get("answer"), str) or type(result.get("missing")) is not bool:
         return None
     answer = result["answer"].strip()
     evidence = result.get("evidence")
     # Only the facts in this request count as evidence, excluding history and the customer's message.
-    facts = [json.dumps(context, ensure_ascii=False), context["description"], context["sellerAiDescription"]]
-    if other_products:
-        facts.extend(catalogue_entry(item, shopping_evidence_terms(question)) for item in other_products)
-    facts = [" ".join(str(fact).split()).casefold() for fact in facts if fact]
-    if not answer or not isinstance(evidence, list) or not evidence or not all(
-        isinstance(quote, str) and len(quote.strip()) >= 3
-        and any(" ".join(quote.split()).casefold() in fact for fact in facts) for quote in evidence
-    ):
+    rows = [context, *(catalogue_entry(item, shopping_evidence_terms(question)) for item in (other_products or []))]
+    passages = _verified_evidence(evidence, rows)
+    if not answer or passages is None:
         return None
 
     # A missing capability cannot be ruled out just because a related spec was found.
@@ -637,27 +765,29 @@ def _checked_answer(result, context, question, language, other_products=None):
     if context["name"]:
         claims = re.sub(re.escape(context["name"]), "", claims, flags=re.I)
     cited = numeric_values(" ".join(evidence))
-    # A substring like "8 hours" inside "18 hours" is not an eight-hour rating.
-    if numeric_values(claims) - cited or cited - numeric_values(" ".join(facts)):
+    if numeric_values(claims) - cited:
         return None
     # Technical terms can stay in English, but the sentence should match the customer's script.
-    script = {"ta": r"[\u0b80-\u0bff]", "si": r"[\u0d80-\u0dff]"}.get(language)
-    if script and re.search(script, question) and not re.search(script, answer):
+    reply_language = shopping_reply_language(language, question)
+    if reply_language == "si-Latn" and re.search(r"[\u0d80-\u0dff]", answer):
+        return None
+    script = {"ta": r"[\u0b80-\u0bff]", "si": r"[\u0d80-\u0dff]"}.get(reply_language)
+    if script and not re.search(script, answer):
         translated = translate_chat_message(answer, language, shopping=True)
         if not re.search(script, translated) or numeric_values(translated) != numeric_values(answer):
             return None
         answer = translated
-    # Apply the operating mode only to the runtime it qualifies.
-    for duration in re.findall(r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h|පැය|மணி)\b", answer, re.I):
-        for source in (context["description"], context["sellerAiDescription"]):
-            for line in re.split(r"[\n;]|(?<=[.!?])\s+", source or ""):
-                if not re.search(rf"(?<![\d.]){re.escape(duration)}\s*(?:hours?|hrs?|h)\b", line, re.I):
-                    continue
-                modes = set(re.findall(r"\banc (on|off)\b", line.casefold()))
-                if len(modes) == 1:
-                    mode = "off|ஆஃப்|අක්‍රිය" if "off" in modes else "on|ஆன்|සක්‍රිය"
-                    if not re.search(rf"ANC\s*(?:{mode})", answer, re.I):
-                        return None
+    if context["name"]:
+        claims = re.sub(re.escape(context["name"]), "", answer, flags=re.I)
+    else:
+        claims = answer
+    listed_hours = {hours for passage in passages for hours in _listed_hours(passage)}
+    if set(_listed_hours(claims)) - listed_hours:
+        return None
+    if any(_REQUIRES.search(passage) for passage in passages) and not _CONDITIONAL.search(claims):
+        return None
+    if product is not None and not other_products and not _known_features_grounded(claims, question, passages, product):
+        return None
     return f"{answer} {MISSING_FACT_MARKER if result['missing'] else ANSWERED_MARKER}"
 
 
@@ -1128,11 +1258,8 @@ def detect_chat_language(message):
     )
     answer = request_ai_text(prompt, max_tokens=600, task="classify", shopping=True)
 
-    if not answer:
-        return None
-
-    codes = re.findall(r"(en|si|ta)", str(answer).casefold())
-    return codes[-1] if codes else None
+    code = str(answer or "").strip().casefold()
+    return code if code in CHAT_LANGUAGES else None
 
 
 # ponytail: plain dict, cleared wholesale when it grows. The chat prompts repeat
