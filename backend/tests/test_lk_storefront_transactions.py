@@ -113,7 +113,7 @@ def public_storefront(chat, monkeypatch):
     })
     client = app.test_client()
 
-    def send(case, prompt):
+    def send(case, prompt, *, storefront_overrides=None):
         shop = deepcopy(CORPUS["shops"][case["shop"]])
         products = public_products(shop)
 
@@ -122,6 +122,7 @@ def public_storefront(chat, monkeypatch):
                 "name": shop["storefront"]["name"],
                 "storefrontFaq": shop["storefront"]["faq"],
                 "storefrontPolicyAnswers": shop["storefront"].get("policyAnswers", {}),
+                **(storefront_overrides or {}),
             }, "products": products}
 
         def courier_quotes(_db, _business, weight, district):

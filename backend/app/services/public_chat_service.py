@@ -1213,46 +1213,100 @@ LOCATION_QUESTION_PHRASES = (
 )
 
 
+PICKUP_QUESTION_PHRASES = (
+    "pickup", "pick up", "self collection", "collect in person", "collect this in person",
+    "collect it in person", "can i collect", "collect from the shop", "gihin ganna",
+    "awilla ganna", "collect karanna", "pickup karanna",
+    "ගිහින් ගන්න", "ඇවිත් ගන්න", "කඩේට එන්න",
+    "நேரில் வந்து", "நேரில வந்து", "எடுத்துக்கலாமா", "எடுக்கலாமா",
+)
+_PICKUP_POLICY_HEADING = re.compile(r"^\s*(?:[-*]\s*)?(?:store\s+)?(?:pick[ -]?up|self.collection|collection)\s*:\s*(.+)$", re.I)
+
+
+def _has_phrase(message, phrases):
+    padded = f" {' '.join(word_characters(message).split())} "
+    return any(f" {' '.join(word_characters(phrase).split())} " in padded for phrase in phrases)
+
+
 def is_location_question(message):
-    """Recognise "where are you", "do you have a shop", "can I come there"."""
-    return any(
-        phrase in str(message).casefold() for phrase in LOCATION_QUESTION_PHRASES
-    )
+    """Recognize shop visits with Unicode word boundaries, not substrings."""
+    return _has_phrase(message, LOCATION_QUESTION_PHRASES + PICKUP_QUESTION_PHRASES)
 
 
-def store_location_message(location, business_name):
-    """Answer where the shop is, or say plainly that there is nowhere to visit.
+def published_pickup_note(policy_answers, policy_notes):
+    """Read pickup-specific seller text without guessing from opening times."""
+    opening_hours = policy_answers.get("openingHours") or ""
+    if _has_phrase(opening_hours, PICKUP_QUESTION_PHRASES):
+        return opening_hours.strip()
+    for line in str(policy_notes or "").splitlines():
+        match = _PICKUP_POLICY_HEADING.fullmatch(line)
+        if match and match[1].strip():
+            return match[1].strip()
+    return ""
 
-    A customer planning to travel needs a straight answer either way. Silence
-    or a vague reply is what makes them phone the seller.
-    """
-    location = location or {}
-    parts = [
-        piece
-        for piece in (
-            location.get("addressLine", ""),
-            location.get("city", ""),
-            location.get("district", ""),
-        )
-        if piece
-    ]
 
-    if location.get("isOnlineOnly") or not parts:
-        return (
-            f"{business_name} is an online store, so there is no shop to visit. "
-            "Everything is ordered here and delivered to your address by courier."
-        )
+_LOCATION_REPLIES = {
+    "en": {
+        "unknown": "I don't have a confirmed shop address or pickup details for {name}. Please check with the seller before travelling.",
+        "online": "{name} is an online store, so there is no shop to visit.",
+        "address": "{name} lists this address: {address}.",
+        "hours": "Listed hours: {hours}.",
+        "map": "Map: {url}",
+        "pickup": "{note}",
+        "confirm": "Please confirm pickup with the seller before travelling.",
+    },
+    "si": {
+        "unknown": "{name} එකේ ලිපිනය හෝ ඇවිත් ගන්න පුළුවන්ද කියලා තහවුරු කරලා නැහැ. යන්න කලින් විකුණුම්කරුගෙන් අහන්න.",
+        "online": "{name} online වෙළඳසැලක්. යන්න පුළුවන් සාප්පුවක් නැහැ.",
+        "address": "{name} දීලා තියෙන ලිපිනය: {address}.",
+        "hours": "සඳහන් වෙලාව: {hours}.",
+        "map": "සිතියම: {url}",
+        "pickup": "Pickup ගැන විකුණුම්කරු සඳහන් කරලා තියෙන්නේ: {note}",
+        "confirm": "යන්න කලින් pickup ගැන විකුණුම්කරුගෙන් තහවුරු කරගන්න.",
+    },
+    "si-Latn": {
+        "unknown": "{name} eke shop address eka hari pickup karanna puluwanda kiyala hari confirm karala naha. Yanna kalin seller gen ahanna.",
+        "online": "{name} online store ekak. Yanna puluwan shop ekak naha.",
+        "address": "{name} deela thiyena address eka: {address}.",
+        "hours": "Deela thiyena welaawa: {hours}.",
+        "map": "Map eka: {url}",
+        "pickup": "Pickup gana seller kiyala thiyenne: {note}",
+        "confirm": "Yanna kalin pickup eka seller gen confirm karaganna.",
+    },
+    "ta": {
+        "unknown": "{name} கடையின் முகவரியோ நேரில் பொருளைப் பெற்றுக்கொள்ள முடியுமா என்பதோ உறுதிப்படுத்தப்படவில்லை. போகும் முன் விற்பனையாளரிடம் கேளுங்கள்.",
+        "online": "{name} ஓர் ஆன்லைன் கடை. நேரில் செல்லக் கடை இல்லை.",
+        "address": "{name} கொடுத்துள்ள முகவரி: {address}.",
+        "hours": "குறிப்பிட்ட நேரம்: {hours}.",
+        "map": "வரைபடம்: {url}",
+        "pickup": "நேரில் பொருளைப் பெறுவது பற்றி விற்பனையாளர் குறிப்பிட்டது: {note}",
+        "confirm": "போகும் முன் நேரில் பொருளைப் பெற முடியுமா என்று விற்பனையாளரிடம் உறுதிப்படுத்துங்கள்.",
+    },
+}
 
-    lines = [f"You can visit {business_name} at {', '.join(parts)}."]
 
+def store_location_message(location, business_name, *, language="en", pickup=False, pickup_note=""):
+    """Keep unknown, online-only policy, and published pickup facts distinct."""
+    location = location if isinstance(location, dict) else {}
+    text = _LOCATION_REPLIES.get(language, _LOCATION_REPLIES["en"])
+    if location.get("isOnlineOnly") is True:
+        return text["online"].format(name=business_name)
+    if pickup and pickup_note:
+        # Keep the seller's timing, confirmation and other conditions verbatim.
+        return text["pickup"].format(note=pickup_note)
+
+    street = str(location.get("addressLine") or "").strip()
+    if not street:
+        return text["unknown"].format(name=business_name)
+    parts = [street, *(str(location.get(key) or "").strip() for key in ("city", "district"))]
+    lines = [text["address"].format(name=business_name, address=", ".join(filter(None, parts)))]
     if location.get("openingHours"):
-        lines.append(f"Open {location['openingHours']}.")
+        lines.append(text["hours"].format(hours=location["openingHours"]))
     if location.get("mapUrl"):
-        lines.append(f"Map: {location['mapUrl']}")
-
-    lines.append("You can also order here and have it delivered.")
+        lines.append(text["map"].format(url=location["mapUrl"]))
+    if pickup:
+        lines.append(text["confirm"])
     return " ".join(lines)
-
 
 SUPERLATIVE_PHRASES = (
     "best", "which one", "recommend", "suggest", "top", "good one",
@@ -5263,11 +5317,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     ):
         return respond(
             store_location_message(
-                catalog["business"].get("storeLocation"),
-                catalog["business"].get("name", "This store"),
+                business.get("storeLocation"),
+                business.get("name", "This store"),
+                language=shopping_reply_language(language, message),
+                pickup=_has_phrase(message, PICKUP_QUESTION_PHRASES),
+                pickup_note=published_pickup_note(policy_answers, policy_notes),
             ),
             "show-store-location",
             next_state=current_state,
+            is_translated=True,
         )
 
     if is_deposit_request(message) or intent_is("payment_question"):

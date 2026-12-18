@@ -911,6 +911,8 @@ def test_location_questions_are_recognised():
     assert is_location_question("shop eka kohedha") is True
     assert is_location_question("කඩේ කොහෙද") is True
     assert is_location_question("where is my order") is False
+    assert is_location_question("கடைசி விலை என்ன?") is False
+    assert is_location_question("நேரில வந்து எடுத்துக்கலாமா? எங்கே?") is True
 
 
 def test_a_physical_shop_is_given_with_its_address():
@@ -944,12 +946,13 @@ def test_an_online_only_shop_says_so_plainly():
     assert "no shop to visit" in message
 
 
-def test_an_unconfigured_location_is_treated_as_online_only():
+def test_an_unconfigured_location_does_not_invent_an_online_only_policy():
     from app.services.public_chat_service import store_location_message
 
-    # Better a correct default than an empty address block.
-    for location in ({}, None, {"isOnlineOnly": False}):
-        assert "online store" in store_location_message(location, "VS Tech Store")
+    for location in ({}, None, {"isOnlineOnly": False}, {"city": "Colombo"}):
+        message = store_location_message(location, "VS Tech Store")
+        assert "confirmed shop address or pickup details" in message
+        assert "online store" not in message
 
 
 def mixed_catalogue():
