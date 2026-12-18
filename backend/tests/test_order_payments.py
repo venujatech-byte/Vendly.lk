@@ -120,6 +120,16 @@ def test_zero_is_refused(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("value", [45000.5, True])
+def test_invalid_minor_unit_payment_is_rejected_before_a_transaction(value):
+    order = {"totalAmountMinor": 180000, "paidAmountMinor": 10000, "balanceAmountMinor": 170000}
+    database, store = make_database(order)
+    with pytest.raises(ApiError, match="whole number"):
+        record_order_payment(database, "biz", "order-1", "seller-1", {"paidAmountMinor": value})
+    assert store.attempts == 0
+    assert store.documents["businesses/biz/orders/order-1"] == order
+
+
 def test_the_receipt_is_kept_for_later_viewing(monkeypatch):
     order = {"totalAmountMinor": 180000, "fulfilmentStatus": "needs-confirmation"}
     database, store = make_database(order)

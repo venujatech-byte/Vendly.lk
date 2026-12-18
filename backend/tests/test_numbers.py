@@ -60,3 +60,14 @@ def test_valid_weight_and_integer_boundaries_remain_accepted():
     assert kilograms_to_grams("9223372036854775.8074") == 2**63 - 1
     assert non_negative_integer(2**63 - 1, "Stock") == 2**63 - 1
     assert integer_value(-(2**63), "Adjustment") == -(2**63)
+
+
+def test_exact_minor_rounding_for_an_amount_just_below_half_a_cent():
+    assert money_to_minor_units("0.004999999999999999999999999999999999999", "Price") == 0
+    assert money_to_minor_units("0.005", "Price") == 1
+
+
+def test_positive_weight_must_not_be_saved_as_zero_grams():
+    with pytest.raises(ValueError, match="at least one gram"):
+        kilograms_to_grams("0.000499999999999999999999999999999999999")
+    assert kilograms_to_grams("0.0005") == 1

@@ -1853,11 +1853,12 @@ def record_order_payment(
         )
 
     try:
-        received_minor = int(payload.get("paidAmountMinor") or 0)
-    except (TypeError, ValueError) as error:
+        amount = payload.get("paidAmountMinor")
+        received_minor = non_negative_integer(0 if amount is None else amount, "Paid amount")
+    except ValueError as error:
         raise ApiError(
             "validation_error",
-            "Paid amount must be a number.",
+            str(error),
             422,
         ) from error
 

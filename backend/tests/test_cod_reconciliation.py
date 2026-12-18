@@ -1,6 +1,13 @@
 from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock
 
-from app.services.cod_reconciliation_service import build_cod_reconciliation
+import pytest
+
+from app.core.errors import ApiError
+from app.services.cod_reconciliation_service import (
+    build_cod_reconciliation, update_bulk_cod_settlements, update_cod_settlement,
+)
+from firestore_memory import MemoryFirestore
 
 
 def test_cod_reconciliation_calculates_partial_settlement_and_skips_ineligible_orders():
@@ -41,9 +48,6 @@ def test_cod_reconciliation_marks_old_unrecorded_orders_overdue():
 
 
 def test_update_bulk_cod_settlements_records_multiple_orders(monkeypatch):
-    from unittest.mock import MagicMock
-    from app.services.cod_reconciliation_service import update_bulk_cod_settlements
-
     mock_db = MagicMock()
     mock_batch = MagicMock()
     mock_db.batch.return_value = mock_batch
@@ -117,4 +121,59 @@ def test_update_bulk_cod_settlements_records_multiple_orders(monkeypatch):
     assert mock_batch.set.call_count == 2
     assert mock_batch.commit.call_count == 1
     assert "summary" in result
+    assert [call.args[1]["receivedSettlementMinor"] for call in mock_batch.set.call_args_list] == [465000, 265000]
+
+
+@pytest.fixture
+def cod_store():
+    store = MemoryFirestore()
+    store.put("businesses/biz/orders/o1", {
+        "fulfilmentStatus": "delivered", "paymentMethod": "cod", "totalAmountMinor": 500000,
+    })
+    store.put("businesses/biz/codSettlements/o1", {
+        "orderId": "o1", "amountCollectedMinor": 490000,
+        "courierChargeMinor": 25000, "receivedSettlementMinor": 400000,
+    })
+    return store
+
+
+def test_bulk_manual_note_does_not_overwrite_amounts_or_infer_cash(cod_store):
+    result = update_bulk_cod_settlements(cod_store.client, "biz", {"settlements": [{
+        "orderId": "o1", "note": "Bank entry checked", "courierChargeMinor": 30000,
+    }]}, "seller")
+    assert result["entries"][0]["receivedSettlementMinor"] == 400000
+    assert result["entries"][0]["status"] == "partial"
+    settlement = cod_store.documents["businesses/biz/codSettlements/o1"]
+    assert settlement["note"] == "Bank entry checked"
+    assert settlement["amountCollectedMinor"] == 490000
+    assert settlement["courierChargeMinor"] == 30000
+
+
+def test_bulk_manual_expected_amount_does_not_record_received_money(cod_store):
+    cod_store.put("businesses/biz/orders/o2", {
+        "fulfilmentStatus": "delivered", "paymentMethod": "deposit",
+        "totalAmountMinor": 500000, "paidAmountMinor": 100000,
+    })
+    result = update_bulk_cod_settlements(cod_store.client, "biz", {"settlements": [{
+        "orderId": "o2", "amountCollectedMinor": 400000, "courierChargeMinor": 25000,
+    }]}, "seller")
+    entry = next(row for row in result["entries"] if row["orderId"] == "o2")
+    assert entry["expectedSettlementMinor"] == 375000
+    assert entry["receivedSettlementMinor"] == 0
+    assert entry["status"] == "pending"
+
+
+def test_bulk_amount_validation_runs_before_any_batch_is_started():
+    database = MagicMock()
+    settlements = [{"orderId": f"o{number}", "receivedSettlementMinor": 200000} for number in range(400)]
+    settlements.append({"orderId": "last", "receivedSettlementMinor": 2000.5})
+    with pytest.raises(ApiError, match="whole number"):
+        update_bulk_cod_settlements(database, "biz", {"settlements": settlements}, "seller")
+    database.batch.assert_not_called()
+
+
+def test_single_cod_settlement_rejects_fractional_minor_units(cod_store):
+    with pytest.raises(ApiError, match="whole number"):
+        update_cod_settlement(cod_store.client, "biz", "o1", {"courierChargeMinor": 25000.5}, "seller")
+    assert cod_store.commits == 0
 

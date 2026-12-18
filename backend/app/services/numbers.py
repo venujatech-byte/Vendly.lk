@@ -24,7 +24,7 @@ def money_to_minor_units(value, field_name, allow_zero=True):
 
     # Preserve half-up rounding while converting unrepresentable results into validation failures.
     try:
-        result = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        result = int(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) * 100)
     except DecimalException as error:
         raise ValueError(f"{field_name} is outside the supported range.") from error
     if result > MAX_INTEGER:
@@ -47,11 +47,13 @@ def kilograms_to_grams(value, field_name="Product weight"):
 
     # Reject values that cannot be stored without changing the existing gram rounding.
     try:
-        result = int((kilograms * 1000).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        result = int(kilograms.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP) * 1000)
     except DecimalException as error:
         raise ValueError(f"{field_name} is outside the supported range.") from error
     if result > MAX_INTEGER:
         raise ValueError(f"{field_name} is outside the supported range.")
+    if result == 0:
+        raise ValueError(f"{field_name} must round to at least one gram.")
     return result
 
 

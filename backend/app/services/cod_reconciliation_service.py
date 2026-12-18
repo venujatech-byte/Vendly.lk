@@ -6,6 +6,20 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from app.core.errors import ApiError
 from app.core.serialization import serialize_snapshot
 from app.services.analytics_service import as_datetime, stream_report_snapshots
+from app.services.numbers import non_negative_integer
+
+
+SETTLEMENT_AMOUNTS = ("amountCollectedMinor", "courierChargeMinor", "receivedSettlementMinor")
+
+
+def _settlement_amount_changes(payload):
+    try:
+        return {
+            field: non_negative_integer(payload[field], "Settlement amount")
+            for field in SETTLEMENT_AMOUNTS if field in payload
+        }
+    except ValueError as error:
+        raise ApiError("validation_error", str(error), 422) from error
 
 
 def _minor(value):
@@ -130,16 +144,7 @@ def update_cod_settlement(database, business_id, order_id, payload, user_id):
     if order.get("fulfilmentStatus") != "delivered" or _cod_balance(order) <= 0:
         raise ApiError("invalid_cod_settlement", "Only a delivered order with a COD balance can be reconciled.", 422)
 
-    changes = {}
-    for field in ("amountCollectedMinor", "courierChargeMinor", "receivedSettlementMinor"):
-        if field in payload:
-            try:
-                value = int(payload[field])
-            except (TypeError, ValueError) as error:
-                raise ApiError("validation_error", "Enter valid settlement amounts.", 422) from error
-            if value < 0:
-                raise ApiError("validation_error", "Settlement amounts cannot be negative.", 422)
-            changes[field] = value
+    changes = _settlement_amount_changes(payload)
     for field, limit in (("settlementDate", 20), ("settlementReference", 120), ("note", 500)):
         if field in payload:
             changes[field] = str(payload[field] or "").strip()[:limit]
@@ -168,6 +173,8 @@ def update_bulk_cod_settlements(database, business_id, payload, user_id):
     if isinstance(raw_settlements, list) and len(raw_settlements) > 0:
         settlements_to_apply = raw_settlements
     elif isinstance(order_ids, list) and len(order_ids) > 0:
+        if not isinstance(shared_data, dict):
+            raise ApiError("validation_error", "Enter valid settlement data.", 422)
         for oid in order_ids:
             item = dict(shared_data)
             item["orderId"] = oid
@@ -175,16 +182,20 @@ def update_bulk_cod_settlements(database, business_id, payload, user_id):
     else:
         raise ApiError("validation_error", "No orders specified for bulk settlement.", 422)
 
-    if not settlements_to_apply:
-        raise ApiError("validation_error", "No settlements provided.", 422)
+    # Validate every amount before committing the first chunk.
+    prepared = []
+    for item in settlements_to_apply:
+        if not isinstance(item, dict):
+            raise ApiError("validation_error", "Enter valid settlement data.", 422)
+        prepared.append((item, _settlement_amount_changes(item)))
 
     # Process settlements in batches of 400
     chunk_size = 400
-    for i in range(0, len(settlements_to_apply), chunk_size):
-        chunk = settlements_to_apply[i : i + chunk_size]
+    for i in range(0, len(prepared), chunk_size):
+        chunk = prepared[i : i + chunk_size]
         batch = database.batch()
 
-        for item in chunk:
+        for item, amounts in chunk:
             order_id = item.get("orderId")
             if not order_id:
                 continue
@@ -200,31 +211,18 @@ def update_bulk_cod_settlements(database, business_id, payload, user_id):
                 continue
 
             changes = {
+                **amounts,
                 "orderId": order_id,
                 "updatedAt": firestore.SERVER_TIMESTAMP,
                 "updatedBy": user_id,
             }
 
-            # If auto-full-settlement is requested or specific amounts
-            auto_full = item.get("autoFullSettlement") or item.get("fullSettlement")
-            collected = _minor(item.get("amountCollectedMinor", balance if auto_full else None))
-            if "amountCollectedMinor" in item:
-                collected = _minor(item["amountCollectedMinor"])
-            elif auto_full:
-                collected = balance
-
-            courier_charge = _minor(item.get("courierChargeMinor", 0))
-
-            if auto_full and "receivedSettlementMinor" not in item:
-                received = max(collected - courier_charge, 0)
-            elif "receivedSettlementMinor" in item:
-                received = _minor(item["receivedSettlementMinor"])
-            else:
-                received = max(collected - courier_charge, 0)
-
-            changes["amountCollectedMinor"] = collected
-            changes["courierChargeMinor"] = courier_charge
-            changes["receivedSettlementMinor"] = received
+            # Manual edits keep omitted amounts unchanged. Only explicit full
+            # settlement records receipt of the difference automatically.
+            if item.get("autoFullSettlement") is True or item.get("fullSettlement") is True:
+                collected = changes.setdefault("amountCollectedMinor", balance)
+                courier_charge = changes.setdefault("courierChargeMinor", 0)
+                changes.setdefault("receivedSettlementMinor", max(collected - courier_charge, 0))
 
             for field, limit in (("settlementDate", 20), ("settlementReference", 120), ("note", 500)):
                 if field in item:
