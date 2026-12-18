@@ -100,3 +100,155 @@ def listing_detail_text(product, topic, locale):
         "price-from" if len(prices) > 1 else "price", locale,
         product=product["name"], amount=money_text(min(prices)),
     )
+
+
+# Only interpret a read-only variant enquiry after the caller resolves a
+# single seller product. The checkout router still owns actual order requests.
+_VARIANT_PRICE = re.compile(
+    r"\b(?:prices?|how much|costs?|kiyada|keeyada|keeyak|mila)\b|\bgaa?na\s+(?:kiyada|keeyada|kiyak|keeyak|kochcharada)\b|මිල|ගාණ|ගාන|කීයද|விலை|எவ்வளவு|காசு",
+    re.I,
+)
+_VARIANT_STOCK = re.compile(
+    r"\b(?:in stock|stock|available|thiyenawada|tiyenawada|thiyenavada|tiyenavada|tiyenwda|thiyenwda|ganna puluwanda)\b|"
+    r"තියෙනවද|ගන්න පුළුවන්ද|ගන්න තියෙන|කඩේ තියෙන|கையிருப்பில்|இருக்கா|இருக்கிறதா|கிடைக்குமா",
+    re.I,
+)
+_EXCLUDED_SHIPPING = re.compile(
+    r"\b(?:without (?:delivery|shipping|postage)|excluding (?:delivery|shipping|postage)|"
+    r"(?:delivery|shipping|postage) (?:not included|nathuwa|nethuwa|nogaha|neme|nemei))\b"
+    r"|(?:delivery|ඩිලිවරි) නැතුව|டெலிவரி இல்லாமல்",
+    re.I,
+)
+_SHIPPING_QUERY = re.compile(r"\b(?:delivery|shipping|courier|postage)\b|ඩිලිවරි|டெலிவரி", re.I)
+_SUBTOTAL = re.compile(
+    r"\b(?:sub[- ]?total|items total|total for|okkoma(?:ta)?|"
+    r"(?:\d{1,2}|two|three|dekak|thunak)\s*(?:kata|units|pcs|items))\b|එකතුව|மொத்தம்",
+    re.I,
+)
+_NON_VARIANT = re.compile(
+    r"\b(?:cash on delivery|cod|lankaqr|refund|return policy|warranty|"
+    r"(?:shipping|delivery|courier) (?:fee|charge|time|cost))\b|ගාස්තු|වගකීම්|உத்தரவாத|கட்டணம்",
+    re.I,
+)
+_BUY_NOW = re.compile(
+    r"\b(?:place (?:an |the |this |my )?order|buy (?:it|this|now)|add\b[^.?!]{0,90}\bto (?:the |my )?cart|"
+    r"cart ekata danna|order karanna|order karamu)\b|order කරන්න|ඇණවුම් කරන්න|ஆர்டர் செய்|கூடையில் சேர்",
+    re.I,
+)
+_BEFORE_BUYING = re.compile(
+    r"\b(?:before (?:buying|ordering)|order karanna kalin)\b|(?:order|ඇණවුම්) කරන්න කලින්|ஆர்டர் செய்வதற்கு முன்",
+    re.I,
+)
+_OPTION_CONTEXT = re.compile(
+    r"\b(?:option|variant|version|sz|size|colour|color|eke|eka|ekata|ekaen)\b|එකේ|එකෙන්|එකට|"
+    r"அளவு|நிறம்|மாடல்|(?:දැනට|දැන්) ගන්න",
+    re.I,
+)
+_COMMON_VARIANT_COLOURS = {
+    "black": "Black", "white": "White", "silver": "Silver", "grey": "Grey", "gray": "Gray",
+    "blue": "Blue", "red": "Red", "green": "Green", "brown": "Brown", "cream": "Cream",
+    "orange": "Orange", "pink": "Pink", "purple": "Purple", "navy": "Navy", "yellow": "Yellow", "beige": "Beige",
+}
+_EXPLICIT_NUMERIC_OPTION = re.compile(
+    r"(?<!\w)(?P<before>\d{1,4}(?:\.\d{1,2})?[- ]?(?:inches|inch|mm|cm|ml|kg|gb|tb|pack))"
+    r"(?=\s+(?:variant|option|size|version)\b)"
+    r"|\b(?:variant|option|size|version)\s+(?P<after>\d{1,4}(?:\.\d{1,2})?[- ]?(?:inches|inch|mm|cm|ml|kg|gb|tb|pack))\b"
+)
+_VARIANT_NEGATION = re.compile(
+    r"(?:\b(?:not|except|instead of|other than|nathuwa)\b|නැතුව|හැර|தவிர)\s+(?:the\s+)?$",
+    re.I,
+)
+
+
+_VARIANT_CORRECTION = re.compile(
+    r"^\s+(?:(?:eka|eke|one|gana|gaana|colou?r|එක|ගැන)\s+){0,2}"
+    r"(?:neme|nemei|nemeyi|නෙවෙයි|නෙමෙයි|வேண்டாம்)(?=[\s.!?,]|$)",
+    re.I,
+)
+
+
+def variant_question(message, product):
+    """Resolve requested options using public seller SKU/size labels, without ordering."""
+    original = unicodedata.normalize("NFC", str(message))
+    text = plain_text(original)
+    name = plain_text(product["name"])
+    if name:
+        text = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", " ", text)
+    item_text = _EXCLUDED_SHIPPING.sub(" ", text)
+    price, stock = bool(_VARIANT_PRICE.search(item_text)), bool(_VARIANT_STOCK.search(item_text))
+    if not (price or stock) or _NON_VARIANT.search(item_text) or _SHIPPING_QUERY.search(item_text) or _SUBTOTAL.search(item_text):
+        return None
+    if _BUY_NOW.search(text) and not _BEFORE_BUYING.search(text):
+        return None
+    # Exclude frictionless "I want the White one" and comparisons not about
+    # price/stock; these continue to the normal intent ladder.
+    variants = product.get("variants") or []
+    if not variants and not product.get("hasSizes"):
+        return None
+
+    def locate(label):
+        token = plain_text(label)
+        if not token:
+            return None
+        if len(token) == 1 and not _OPTION_CONTEXT.search(text) and not (
+            token in {"s", "m", "l"} and re.search(r"(?<!\w)" + token.upper() + r"(?!\w)", original)
+        ):
+            return None
+        phrase = re.escape(token).replace(r"\ ", r"[\s-]+").replace(r"\-", r"[\s-]+")
+        matches = list(re.finditer(r"(?<!\w)" + phrase + r"(?!\w)", text))
+        if any(_VARIANT_CORRECTION.search(text[match.end():]) for match in matches):
+            return None
+        return next((match for match in matches if not _VARIANT_NEGATION.search(text[:match.start()])), None)
+
+    found = {}
+    documented_labels = set()
+    for item in variants:
+        labels = [str(value) for value in (item.get("size"), item.get("sku")) if value]
+        documented_labels.update(plain_text(label) for label in labels)
+        mentions = [(match.start(), label) for label in labels if (match := locate(label))]
+        if mentions:
+            start, matching = min(mentions)
+            found[item["id"]] = (start, item.get("size") or matching, item)
+    if _OPTION_CONTEXT.search(text):
+        # A recognised but unlisted colour is not currently offered. The
+        # public projection omits unavailable options, so do not claim that
+        # it was previously stocked or guess a price for it.
+        for token, label in _COMMON_VARIANT_COLOURS.items():
+            if token not in documented_labels and (match := locate(token)):
+                overlaps = any(
+                    (listed := locate(name)) and listed.start() <= match.start() < listed.end()
+                    for name in documented_labels if token in name.split()
+                )
+                if not overlaps:
+                    found[f"unlisted-{token}"] = (match.start(), label, None)
+        for match in _EXPLICIT_NUMERIC_OPTION.finditer(text):
+            label = match["before"] or match["after"]
+            def unit_key(value):
+                return re.sub(r"[-\s]+", "", value)
+            if not any(unit_key(label) == unit_key(option) for option in documented_labels):
+                found.setdefault(f"unlisted-{unit_key(label)}", (match.start(), label, None))
+    if not found or len(found) > MAX_CHOICES:
+        return None
+    return ("price" if price else "stock"), [(label, item) for _, label, item in sorted(found.values())]
+
+
+def variant_detail_text(product, ask, locale):
+    topic, options = ask
+    lines = []
+    for label, option in options:
+        label = f"{product['name']} · {label}"
+        if option is None:
+            lines.append(conversation_text("listing-option-unavailable", locale, product=label))
+            continue
+        item = {**product, "name": label, "variants": [option]}
+        price = option.get("sellingPriceMinor")
+        if topic == "price" and option.get("availableStock") == 0 and type(price) is int and price > 0:
+            # If the seller still provides an exact listed price, distinguish
+            # it from an offer to buy the currently unavailable variant.
+            lines.append(
+                conversation_text("price", locale, product=label, amount=money_text(price)) + " "
+                + conversation_text("listing-option-unavailable", locale, product=label)
+            )
+        else:
+            lines.append(listing_detail_text(item, topic, locale))
+    return "\n".join(lines)

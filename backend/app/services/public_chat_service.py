@@ -88,6 +88,7 @@ from app.services.review_service import (
 )
 from app.services.shopping_clarification import (
     MAX_CHOICES as MAX_LISTING_CHOICES, listing_choice, listing_detail_text, listing_topic,
+    variant_detail_text, variant_question,
 )
 from app.services.storefront_policies import (
     STORE_POLICY_QUESTIONS, is_payment_methods_question, match_store_policy_question,
@@ -3683,17 +3684,24 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if not whatsapp_button or listing_tap:
             listing_pick, listing_id = listing_choice(message, listing_slots, listing_tap)
     direct_listing = None
+    variant_ask = None
     if listing_eligible and not (overview_id or whatsapp_button or private_input or listing_pick):
+        current_listing_id = ((linked_product_id if new_product_link else None)
+                              or session.get("selectedProductId") or session.get("productId"))
+        selected_listing = next((p for p in products if p["id"] == current_listing_id), None)
         if detail_topic:
-            if current_listing_id := ((linked_product_id if new_product_link else None)
-                                      or session.get("selectedProductId") or session.get("productId")):
-                direct_listing = next((p for p in products if p["id"] == current_listing_id), None)
+            direct_listing = selected_listing
         else:
             exact_listings = exact_product_mentions(message, products)
-            if len(exact_listings) == 1:
-                detail_topic, detail_locale = listing_topic(message, exact_listings[0]["name"])
-                if detail_topic:
-                    direct_listing = exact_listings[0]
+            product_scope = exact_listings[0] if len(exact_listings) == 1 else None
+            if product_scope:
+                detail_topic, detail_locale = listing_topic(message, product_scope["name"])
+            elif not exact_listings:
+                product_scope = selected_listing
+            if product_scope:
+                variant_ask = variant_question(message, product_scope) if not detail_topic else None
+                if detail_topic or variant_ask:
+                    direct_listing = product_scope
     listing_question = bool(listing_eligible and detail_topic and len(listing_shortlist) > 1
                             and not (direct_listing or session.get("selectedProductId") or session.get("productId")
                                      or linked_product_id or overview_id or whatsapp_button or private_input))
@@ -3741,7 +3749,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # Recognize common Romanized wording when the optional provider is unavailable.
         shopping_words = set(word_characters(message).casefold().split())
         if {"ekak", "ona"} <= shopping_words or shopping_words & {
-            "thiyenawada", "tiyenawada", "thiyenavada", "tiyenavada", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
+            "thiyenawada", "tiyenawada", "thiyenavada", "tiyenavada", "tiyenwda", "thiyenwda", "puluwanda", "oyalage", "oyalaga", "oyalalaga", "oyalalanga",
             "walata", "valata", "meka", "meke", "mavagen", "mewagen", "mevagen", "hodama", "hondama", "ewanna", "eke", "koheda",
             "mokakda", "kiyak", "oneda", "enawada", "hambenawada", "karanawada", "kochchara",
             "deweni", "dewani", "wenakan", "venakan", "eliye", "sadde", "dahadiyata", "nathuwa", "thiyena",
@@ -3760,7 +3768,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         ):
             detected_language = "en"
     # Two-word feature questions such as "ENC thiyenawada" have a clear language signal.
-    short_romanized = len(shopping_words) >= 2 and bool(shopping_words & {"thiyenawada", "tiyenawada", "puluwanda"})
+    short_romanized = len(shopping_words) >= 2 and bool(shopping_words & {"thiyenawada", "tiyenawada", "tiyenwda", "thiyenwda", "puluwanda"})
     language = session.get("language", "en") if whatsapp_button else conversation_language(
         message,
         "si" if short_romanized else session.get("language", "en"),
@@ -4115,7 +4123,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         reply_locale = detail_locale or shopping_reply_language(language, message)
         language = "si" if reply_locale == "si-Latn" else reply_locale
         return respond(
-            listing_detail_text(direct_listing, detail_topic, reply_locale), "product-answer",
+            variant_detail_text(direct_listing, variant_ask, reply_locale) if variant_ask
+            else listing_detail_text(direct_listing, detail_topic, reply_locale), "product-answer",
             product=direct_listing, selected_product_id=direct_listing["id"], is_translated=True,
         )
 

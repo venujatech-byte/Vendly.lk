@@ -147,3 +147,78 @@ def test_named_listing_fact_is_answered_without_optional_ai(shortlist, monkeypat
     reply = ask(question)
     assert reply["action"] == "product-answer" and reply["product"]["id"] == "buds"
     assert expected in reply["message"] and reply["language"] == locale and not chat.cart
+
+
+@pytest.mark.parametrize("question,expected,absent,language", [
+    ("Wela Commute මට ඕන White එකෙන්. ඒ option එක දැනට ගන්න තියෙනවද?", "දැනට ගන්න බැහැ", "7,490.00", "si"),
+    ("Is the White option of Wela Commute in stock?", "isn’t available to order", "7,490.00", "en"),
+    ("Wela Commute White option eka dan thiyenawada?", "dan ganna ba", "7,490.00", "si"),
+    ("Wela Commute White நிறம் இப்போது கிடைக்குமா?", "ஆர்டர் செய்யக் கிடைக்கவில்லை", "7,490.00", "ta"),
+    ("Indigo option එකට Wela Commute එක ගත්තොත් අනිත් colour එකේ මිල නෙවෙයි, ඒකේම මිල කියන්න", "7,490.00", "6,490.00", "si"),
+    ("Wela Commute Indigo eke gaana kiyada? delivery nathuwa", "7,490.00", "6,490.00", "si"),
+    ("How much is the Indigo option of Wela Commute?", "7,490.00", "6,490.00", "en"),
+])
+def test_variant_facts_do_not_enter_order_flow_or_quote_another_option(shortlist, question, expected, absent, language):
+    ask, chat, products = shortlist
+    products[0] |= {
+        "name": "Wela Commute", "sellingPriceMinor": 649000,
+        "variants": [
+            {"id": "g-variant", "size": "Graphite", "availableStock": 5, "sellingPriceMinor": 649000},
+            {"id": "i-variant", "size": "Indigo", "availableStock": 3, "sellingPriceMinor": 749000},
+        ],
+    }
+    answer = ask(question)
+    assert answer["action"] == "product-answer" and answer["state"] == "browsing"
+    assert expected in answer["message"] and absent not in answer["message"]
+    assert answer["language"] == language
+    assert not chat.cart and not chat.session.get("pendingVariantId") and not chat.session.get("orderId")
+
+
+def test_variants_can_be_compared_without_quoting_an_unavailable_price_as_purchasable(shortlist):
+    ask, chat, products = shortlist
+    products[1]["variants"][0]["availableStock"] = 0
+    answer = ask("What are the prices of S and XL for Runner Shoes?")
+    assert answer["action"] == "product-answer" and answer["state"] == "browsing"
+    assert "S" in answer["message"] and "XL" in answer["message"]
+    assert "9,000.00" in answer["message"] and "9,500.00" in answer["message"]
+    assert "isn’t available to order" in answer["message"] and not chat.cart
+
+
+def test_the_only_available_different_size_is_not_substituted_in_an_availability_question(shortlist):
+    ask, chat, products = shortlist
+    products[0] |= {
+        "name": "Tala Desk Fan",
+        "variants": [{"id": "8-v", "size": "8-inch", "availableStock": 4, "sellingPriceMinor": 400000}],
+    }
+    answer = ask("Tala Desk Fan 6-inch variant eka tiyenwda dan? order karanna kalin balanne")
+    assert answer["action"] == "product-answer" and answer["state"] == "browsing"
+    assert "6-inch" in answer["message"] and "8-inch" not in answer["message"]
+    assert "dan ganna ba" in answer["message"] and not chat.cart
+
+
+def test_the_variant_route_does_not_steal_shipping_and_subtotal_queries(shortlist):
+    from app.services.shopping_clarification import variant_question
+
+    ask, chat, products = shortlist
+    products[0]["variants"][0]["size"] = "Black"
+    product = products[0]
+    chat.session["selectedProductId"] = product["id"]
+    question = "GM2 Pro Earbuds Black Colombo walata delivery kiyada?"
+    assert variant_question(question, product) is None
+    reply = ask(question)
+    assert reply["action"] == "show-delivery-quote" and "4,500.00" not in reply["message"]
+    assert variant_question(
+        "GM2 Pro Earbuds Black 3kata items subtotal eka kiyada? delivery nathuwa", product,
+    ) is None
+    assert variant_question("Add the Black option to my cart; is it available?", product) is None
+    assert not chat.cart
+
+
+def test_a_correction_does_not_turn_stock_into_a_price_question(shortlist):
+    ask, chat, products = shortlist
+    products[0]["variants"][0]["size"] = "Black"
+    products[0]["variants"].append({"id": "white", "size": "White", "sellingPriceMinor": 650000, "availableStock": 2})
+    reply = ask("GM2 Pro Earbuds Black eka da White eka da available? White gana neme")
+    assert reply["action"] == "product-answer" and "Black" in reply["message"]
+    assert "White" not in reply["message"] and "LKR" not in reply["message"]
+    assert not chat.cart

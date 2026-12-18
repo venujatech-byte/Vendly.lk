@@ -170,6 +170,11 @@ CONVERSATION_TEXT = {
         "Stock බලන්න ඕනේ මොන එකේද?",
         "எந்தப் பொருள் கையிருப்பில் இருக்கிறதா என்று பார்க்கட்டுமா?",
     ),
+    "listing-option-unavailable": (
+        "{product} isn’t available to order right now.",
+        "{product} option එක දැනට ගන්න බැහැ.",
+        "{product} இப்போது ஆர்டர் செய்யக் கிடைக்கவில்லை.",
+    ),
     "listing-stock-not-listed": (
         "The shop hasn’t confirmed stock for {product}.",
         "{product} එකේ stock තහවුරු කරලා නැහැ.",
@@ -299,6 +304,7 @@ CONVERSATION_TEXT = {
 ROMANIZED_SHOP_TEXT = {
     "listing-price-choice": "Price eka danaganna one mona ekeda?",
     "listing-stock-choice": "Stock balanna one mona ekeda?",
+    "listing-option-unavailable": "{product} option eka dan ganna ba.",
     "listing-stock-not-listed": "{product} eke stock eka confirm karala na.",
     "listing-price-not-listed": "{product} eke price eka dala na. Seller gen ahala balanna.",
     "payment-policy": "Payment gana shop eken dala thiyenne mehemai:",
