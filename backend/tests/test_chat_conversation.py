@@ -1784,6 +1784,7 @@ def test_storefront_availability_uses_the_named_feature(
 ):
     lite = {**catalogue()[0], "name": "Buds Lite Earbuds", "description": "ENC for calls. No ANC."}
     pro = {**lite, "id": "pro", "name": "Buds Pro ANC Earbuds", "sellingPriceMinor": 600000,
+           "variants": [{**lite["variants"][0], "id": "v-pro", "sellingPriceMinor": 600000}],
            "description": "Active noise cancellation is supported."}
     monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
         "business": {"name": "Test shop"},
@@ -2205,10 +2206,13 @@ def followup_catalogue(chat, monkeypatch):
     earbuds, other = catalogue()
     items = [
         {**earbuds, "id": "pro", "name": "Pro Earbuds", "sellingPriceMinor": 800000,
+         "variants": [{**earbuds["variants"][0], "id": "v-pro", "sellingPriceMinor": 800000}],
          "description": "ANC. Water-resistant housing."},
         {**earbuds, "id": "lite", "name": "Lite Earbuds", "sellingPriceMinor": 400000,
+         "variants": [{**earbuds["variants"][0], "id": "v-lite", "sellingPriceMinor": 400000}],
          "description": "ANC available. Water resistance: not supported."},
         {**earbuds, "id": "unseen", "name": "Sport Earbuds", "sellingPriceMinor": 300000,
+         "variants": [{**earbuds["variants"][0], "id": "v-unseen", "sellingPriceMinor": 300000}],
          "description": "Water resistant."},
         {**other, "id": "bank", "name": "Travel Power Bank", "categoryName": "PowerBanks"},
     ]

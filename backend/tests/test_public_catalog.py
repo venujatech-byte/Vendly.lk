@@ -626,10 +626,10 @@ def test_a_digit_inside_a_product_name_is_not_a_quantity():
     assert quantity_from_message("GM2 pro 3") == 3
 
 
-def test_a_quantity_reply_is_clamped():
+def test_an_out_of_range_quantity_reply_is_not_silently_reduced():
     from app.services.public_chat_service import quantity_from_message
 
-    assert quantity_from_message("500") == 99
+    assert quantity_from_message("500") == 0
     assert quantity_from_message("0") == 0
 
 

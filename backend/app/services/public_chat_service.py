@@ -4,6 +4,7 @@ import re
 import unicodedata
 import secrets
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from time import monotonic
 
 from firebase_admin import auth as firebase_auth, firestore
@@ -64,6 +65,7 @@ from app.services.courier_service import (
     recommend_couriers,
 )
 from app.services.operations_service import sync_ai_failure_notification
+from app.services.numbers import non_negative_integer
 from app.services.order_service import (
     can_report_chat_transfer,
     add_items_to_order,
@@ -840,6 +842,21 @@ def describe_missing_variant(database, business_id, variant_id, products):
     return f"{name} ({size})" if size else name
 
 
+CHAT_LINE_QUANTITY_LIMIT = 99
+QUANTITY_TOKEN = re.compile(r"(?<![0-9A-Za-z.,+-])[+-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?![0-9A-Za-z]|[.,]\d)")
+
+
+def stated_quantity(message):
+    """Return whether a number was typed, and its supported whole count if valid."""
+    match = QUANTITY_TOKEN.search(str(message))
+    if not match:
+        return False, None
+    token = match[0]
+    if not token.isdecimal() or len(token) > 2:
+        return True, None
+    return True, int(token)
+
+
 def quantity_from_message(message, ai_quantity=0):
     """Read a quantity sent as its own reply: "2", "two", "dekak".
 
@@ -848,12 +865,10 @@ def quantity_from_message(message, ai_quantity=0):
     "2ak" deliberately fall through to the classifier, which reads them as
     numbers rather than guessing from the digits.
     """
-    digits = re.search(r"(?<![0-9A-Za-z])\d+(?![0-9A-Za-z])", str(message))
-
-    if digits:
-        return max(0, min(int(digits.group()), 99))
-
-    return max(0, min(int(ai_quantity or 0), 99))
+    typed, quantity = stated_quantity(message)
+    if typed:
+        return quantity or 0
+    return ai_quantity if type(ai_quantity) is int and 0 <= ai_quantity <= CHAT_LINE_QUANTITY_LIMIT else 0
 
 
 def find_variant(products, variant_id):
@@ -939,6 +954,9 @@ def set_variant_quantity(cart, variant_id, quantity, available_stock, mode="tota
     A rejected quantity returns the original cart and no quantity. The order
     transaction checks stock again before committing.
     """
+    if type(quantity) is not int or not 0 <= quantity <= CHAT_LINE_QUANTITY_LIMIT:
+        return cart, None
+
     updated = [dict(line) for line in cart]
     existing = next(
         (line for line in updated if line["variantId"] == variant_id),
@@ -947,23 +965,24 @@ def set_variant_quantity(cart, variant_id, quantity, available_stock, mode="tota
     current_quantity = existing["quantity"] if existing else 0
 
     if mode == "add":
-        requested = current_quantity + max(1, quantity)
+        if quantity == 0:
+            return cart, None
+        requested = current_quantity + quantity
     else:
         requested = quantity if quantity > 0 else (0 if existing else 1)
 
     if requested <= 0:
         return [line for line in updated if line["variantId"] != variant_id], 0
 
-    if min(requested, 99) > available_stock:
+    if requested > min(available_stock, CHAT_LINE_QUANTITY_LIMIT):
         return cart, None
-    capped = min(requested, 99)
 
     if existing:
-        existing["quantity"] = capped
+        existing["quantity"] = requested
     else:
-        updated.append({"variantId": variant_id, "quantity": capped})
+        updated.append({"variantId": variant_id, "quantity": requested})
 
-    return updated, capped
+    return updated, requested
 
 
 # Below this many products, asking the customer to narrow down is friction:
@@ -1675,35 +1694,64 @@ PRICE_CONSTRAINT_PATTERN = re.compile(
 )
 
 # Read a budget from an explicit upper limit or the answer to the budget prompt.
-PRICE_AMOUNT = r"(?:lkr|rs\.?|රු\.?)?\s*(\d{1,3}(?:,\d{3})+|\d{1,7}k|\d{2,8})"
+PRICE_AMOUNT = r"(?:lkr|rs\.?|රු\.?)?\s*(\d{1,7}(?:\.\d{1,5})?k|(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,8})(?:\.\d{1,2})?)"
 SHOPPING_BUDGET = re.compile(
     r"\b(?:under|below|less than|up to|within|max(?:imum)?|budget(?: is)?|අඩුවෙන්|வரை)\s*" + PRICE_AMOUNT
-    + r"(?![\w,]|\s*(?:mah|watts?|hours?|hrs?)\b)", re.I,
+    + r"(?![\w,]|\.\d|\s*(?:mah|watts?|hours?|hrs?)\b)", re.I,
 )
 PRICE_SUFFIX = re.compile(
-    r"(?<!\w)" + PRICE_AMOUNT + r"\s*(?:or less|wenakan|venakan|ta adu(?:wen)?|ට අඩු(?:වෙන්)?|க்கு கீழ்|வரை)(?!\w)", re.I,
+    r"(?<![\w.,+-])" + PRICE_AMOUNT + r"\s*(?:or less|wenakan|venakan|ta adu(?:wen)?|ට අඩු(?:වෙන්)?|க்கு கீழ்|வரை)(?!\w)", re.I,
 )
+
+
+def budget_minor_amount(match):
+    token = match[1].lower().replace(",", "")
+    if token.endswith("k"):
+        return int(Decimal(token[:-1]) * 100_000)
+    return int(Decimal(token) * 100)
 
 
 def budget_amount(match):
-    return int(match[1].lower().replace(",", "").replace("k", "000"))
+    # Preserve old whole-rupee preferences; represent fractional amounts exactly.
+    major, minor = divmod(budget_minor_amount(match), 100)
+    return f"{major}.{minor:02d}" if minor else major
 
 
 def budget_ceiling(match):
-    ceiling = budget_amount(match) * 100
+    ceiling = budget_minor_amount(match)
     if re.search(r"under|below|less than|ta adu|ට අඩු|க்கு கீழ்|අඩුවෙන්", match[0], re.I):
         ceiling -= 1
     return ceiling
 
 
 def within_budget(items, match):
-    ceiling = budget_ceiling(match)
-    return [item for item in items if 0 < item.get("sellingPriceMinor", 0) <= ceiling
-            and (item.get("availableStock", 0) > 0 or item.get("variants"))]
+    return priced_stock(items, budget_ceiling(match))
+
+
+def priced_stock(items, ceiling):
+    """Use the buyable variant's current price, not the catalogue's base price."""
+    def eligible(item):
+        price = item.get("sellingPriceMinor")
+        return (type(price) is int and price > 0 and item.get("availableStock", 0) > 0
+                and (ceiling is None or price <= ceiling))
+
+    result = []
+    for item in items:
+        variants = item.get("variants", [])
+        if variants:
+            available = [variant for variant in variants if eligible(variant)]
+            if available:
+                # Project the offer for this response only. Leave the original
+                # catalogue and checkout's independent variant quote unchanged.
+                result.append({**item, "sellingPriceMinor": min(v["sellingPriceMinor"] for v in available),
+                               "variants": available})
+        elif eligible(item):
+            result.append(item)
+    return result
 
 
 CAPACITY_TERM = re.compile(r"[1-9]\d{1,7}mah")
-WHATSAPP_AMOUNT = re.compile(r"(?:lkr|rs\.?|රු\.?)?\s*([0-9][0-9,]{1,7})", re.I)
+WHATSAPP_AMOUNT = re.compile(PRICE_AMOUNT, re.I)
 WHATSAPP_PREFERENCES = {"black", "white", "blue", "red", "pink", "green", "anc", "waterproof", "fast charging"} | set(FEATURE_PATTERNS)
 WHATSAPP_COUNTS = {"one": 1, "two": 2, "three": 3, "ekak": 1, "dekak": 2, "thunak": 3,
                    "ஒன்று": 1, "இரண்டு": 2, "மூன்று": 3, "එකක්": 1, "දෙකක්": 2, "තුනක්": 3}
@@ -1953,12 +2001,10 @@ def products_with_features(products, terms):
 
 def availability_match(watch, products):
     scope = category_products(products, watch["category"])
-    ceiling = watch.get("ceilingMinor")
-    for item in products_with_features(scope, watch["terms"]):
-        price = item.get("sellingPriceMinor", 0)
-        if price > 0 and (ceiling is None or price <= ceiling) and item.get("availableStock", 0) > 0:
-            return item
-    return None
+    # An out-of-stock product should not trigger a one-shot alert even if a
+    # contradictory stale variant summary still reports inventory.
+    candidates = (p for p in products_with_features(scope, watch["terms"]) if p.get("availableStock", 0) > 0)
+    return next(iter(priced_stock(candidates, watch.get("ceilingMinor"))), None)
 
 
 def claim_availability_alert(database, reference, watch):
@@ -2424,17 +2470,19 @@ def normalize_chat_cart(value):
         if not isinstance(item, dict):
             continue
         variant_id = str(item.get("variantId") or "").strip()
+        if not variant_id:
+            continue
 
         try:
-            quantity = int(item.get("quantity", 0))
-        except (TypeError, ValueError):
-            quantity = 0
+            quantity = non_negative_integer(item.get("quantity", 0), "Draft item quantity")
+        except ValueError as error:
+            raise ApiError("validation_error", str(error), 422) from error
 
-        if variant_id and 0 < quantity <= 999:
-            quantities[variant_id] = min(
-                999,
-                quantities.get(variant_id, 0) + quantity,
-            )
+        if quantity:
+            total = quantities.get(variant_id, 0) + quantity
+            if total > 999:
+                raise ApiError("validation_error", "Draft item quantity cannot exceed 999.", 422)
+            quantities[variant_id] = total
 
     return [
         {"variantId": variant_id, "quantity": quantity}
@@ -3481,9 +3529,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     shopping_budget = SHOPPING_BUDGET.search(catalogue_query) or PRICE_SUFFIX.search(catalogue_query)
     # Build context from this store's current public products and bounded shopping fields.
     stored = session.get("whatsappPreferences") or {}
+    saved_budget = stored.get("budget")
     preferences = {
         "ceilingMinor": stored.get("ceilingMinor") if type(stored.get("ceilingMinor")) is int else None,
-        "budget": stored.get("budget") if type(stored.get("budget")) is int else None,
+        "budget": saved_budget if (type(saved_budget) is int or (
+            isinstance(saved_budget, str) and re.fullmatch(r"\d{1,10}\.\d{2}", saved_budget)
+        )) else None,
         "features": [item for item in stored.get("features", [])
                      if isinstance(item, str) and (item in WHATSAPP_PREFERENCES or CAPACITY_TERM.fullmatch(item))],
         "budgetCategory": stored.get("budgetCategory"),
@@ -3991,9 +4042,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if answer in {"ok", "okay", "yes", "yes please", "sure", "hari", "ow", "හරි", "ඔව්", "ஆம்", "சரி"}:
             ceiling = pending_search["ceilingMinor"]
             candidates = category_products(products, pending_search["category"])
-            matches = [p for p in products_with_features(candidates, pending_search["terms"])
-                       if p["id"] not in shown_ids and (ceiling is None or 0 < p.get("sellingPriceMinor", 0) <= ceiling)
-                       and (p.get("availableStock", 0) > 0 or any(v.get("availableStock", 0) > 0 for v in p.get("variants", [])))]
+            matches = priced_stock([p for p in products_with_features(candidates, pending_search["terms"])
+                                    if p["id"] not in shown_ids], ceiling)
             key = "other-options" if matches else "no-other-options"
             return respond(conversation_text(key, pending_search["language"]),
                            "suggest-alternatives" if matches else "conversation",
@@ -4129,7 +4179,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             preferences.update(budget=budget, ceilingMinor=budget_ceiling(budget_match), budgetCategory=category, features=features, needsBudget=not matches)
             return respond(
                 conversation_text("budget-matches" if matches else "budget-missing", language,
-                                  amount=money_text(budget * 100)),
+                                  amount=money_text(budget_minor_amount(budget_match))),
                 "show-category", response_products=matches[:MAX_RESPONSE_PRODUCTS], is_translated=True,
             )
         if budget_category and not shopping_budget and re.search(
@@ -6159,9 +6209,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             preferences["budget"] if category == preferences["budgetCategory"] else None)
         preferences.update(features=terms, budgetCategory=category, ceilingMinor=ceiling,
                            budget=budget, needsBudget=False)
-        eligible = [p for p in products_with_features(candidates, terms)
-                    if 0 < p.get("sellingPriceMinor", 0) and (ceiling is None or p["sellingPriceMinor"] <= ceiling)
-                    and (p.get("availableStock", 0) > 0 or any(v.get("availableStock", 0) > 0 for v in p.get("variants", [])))]
+        eligible = priced_stock(products_with_features(candidates, terms), ceiling)
         reply_language = shopping_reply_language(language, message)
         if not eligible:
             if points_to_list or ceiling is not None:
@@ -6209,7 +6257,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         matches = category_products(products, scope_name) if scope_name else products
         ceiling = preferences["ceilingMinor"]
         if ceiling is not None:
-            matches = [item for item in matches if 0 < item.get("sellingPriceMinor", 0) <= ceiling]
+            matches = priced_stock(matches, ceiling)
         if terms:
             matches = products_with_features(matches, terms)
         matches = [item for item in matches if item.get("availableStock", 0) > 0 or any(
@@ -6225,8 +6273,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             labels = ", ".join(t.upper() if t.upper() in NOISE_FEATURES else t for t in terms)
             text = conversation_text("feature-matches", reply_language, feature=labels)
         else:
+            budget = preferences["budget"]
+            display_minor = int(Decimal(budget) * 100) if budget is not None else ceiling
             text = conversation_text("budget-matches" if matches else "budget-missing", reply_language,
-                                     amount=money_text((preferences["budget"] or (ceiling + 1) // 100) * 100))
+                                     amount=money_text(display_minor))
         selection = "unchanged"
         if capacity:
             selection = matches[0]["id"] if len(matches) == 1 else None
@@ -6264,7 +6314,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 v.get("availableStock", 0) > 0 for v in p.get("variants", []))]
             keep_filters = not category and not reference and preferences["budgetCategory"] == shared_category_name(scope)
             if keep_filters and not shopping_budget and preferences["ceilingMinor"] is not None:
-                scope = [p for p in scope if 0 < p.get("sellingPriceMinor", 0) <= preferences["ceilingMinor"]]
+                scope = priced_stock(scope, preferences["ceilingMinor"])
             if shopping_budget:
                 scope = within_budget(scope, shopping_budget)
             required = list(concepts)
@@ -6321,7 +6371,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if len(named_items) == 1:
             scope = [item for item in scope if item["id"] == named_items[0]["id"]]
         if shopping_budget:
-            amount = budget_amount(shopping_budget) * 100
+            amount = budget_minor_amount(shopping_budget)
             scope = within_budget(scope, shopping_budget)
             shown_query = shown_query.replace(shopping_budget[0], "")
 
@@ -6392,7 +6442,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             if preferences["features"]:
                 scope = products_with_features(scope, preferences["features"])
             if preferences["ceilingMinor"] is not None:
-                scope = [p for p in scope if 0 < p.get("sellingPriceMinor", 0) <= preferences["ceilingMinor"]]
+                scope = priced_stock(scope, preferences["ceilingMinor"])
         seen = set(session.get("seenProductIds") or [])
         remaining = [item for item in scope if item.get("id") not in seen]
 
@@ -6496,7 +6546,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             products,
             target_line["variantId"],
         )
-        asked_quantity = ai_intent.get("quantity", 0)
+        typed, exact_quantity = stated_quantity(message)
+        if typed and exact_quantity is None:
+            return respond("Please send a whole quantity from 0 to 99.", "edit-cart")
+        asked_quantity = exact_quantity if typed else ai_intent.get("quantity", 0)
         cart, line_quantity = set_variant_quantity(
             cart,
             target_line["variantId"],
@@ -6570,7 +6623,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                                         needsBudget=not matches)
             if not matches and not noise_features:
                 return respond(conversation_text("budget-missing", language, amount=money_text(
-                    budget_amount(shopping_budget) * 100)), "conversation", is_translated=True)
+                    budget_minor_amount(shopping_budget))), "conversation", is_translated=True)
         requested_features = feature_terms(feature_message, category_name)
         if concepts:
             preferences.update(features=concepts, budgetCategory=category_name)
@@ -6614,7 +6667,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         if shopping_budget and not requested_features:
             return respond(conversation_text("budget-matches", shopping_reply_language(language, message),
-                                             amount=money_text(budget_amount(shopping_budget) * 100)),
+                                             amount=money_text(budget_minor_amount(shopping_budget))),
                            "show-category", response_products=matches[:MAX_RESPONSE_PRODUCTS], is_translated=True)
         if not requested_features:
             return respond(
@@ -6761,11 +6814,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 )
 
             if variant:
-                asked_quantity = ai_intent.get("quantity") or 0
                 if ordinal_order:
                     asked_quantity = WHATSAPP_COUNTS.get(ordinal_order[2]) or int(ordinal_order[2])
                 else:
                     asked_quantity = ai_intent.get("quantity") or 0
+                    typed, exact_quantity = stated_quantity(message)
+                    if typed and exact_quantity is None:
+                        asked_quantity = 0
                 size_label = (
                     f" ({variant["size"]})" if variant.get("size") else ""
                 )
