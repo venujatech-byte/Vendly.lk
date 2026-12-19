@@ -191,8 +191,15 @@ def validate(cases, fixtures, min_cases=0, require_sinhala_majority=False):
             raise ValueError(f"{name}: undeclared missing product context")
         if "orders" in fixture and not isinstance(fixture["orders"], dict):
             raise ValueError(f"{name}: orders must map synthetic order IDs to fixture rows")
-        if fixture.get("orderId") and fixture["orderId"] not in fixture.get("orders", {}):
+        orders = fixture.get("orders", {})
+        active_order = fixture.get("orderId")
+        if active_order and active_order not in orders:
             raise ValueError(f"{name}: session order is missing from the order fixture")
+        if "orderIds" in fixture:
+            linked = fixture["orderIds"]
+            if (not distinct_ids(linked) or active_order not in linked
+                    or not set(linked) <= orders.keys()):
+                raise ValueError(f"{name}: orderIds must be distinct synthetic fixture orders including active order")
     seen = {"id": set(), "question": set(), "signature": set()}
     sinhala = 0
     for index, case in enumerate(cases, start=1):
@@ -217,6 +224,7 @@ def validate(cases, fixtures, min_cases=0, require_sinhala_majority=False):
         raise ValueError(f"only {sinhala}/{len(cases)} are Sinhala/Singlish")
     return {
         "uniqueQuestions": len(cases),
+        "localeIndependentSignatures": len({case["signature"] for case in cases}),
         "sinhalaAndSinglishQuestions": sinhala,
         "locale": dict(sorted(Counter(case["locale"] for case in cases).items())),
         "intent": dict(sorted(Counter(case["intent"] for case in cases).items())),
@@ -472,7 +480,7 @@ class Replay:
             "previousShownProductIds": fixture.get("previousShownProductIds", []),
         }
         if order:
-            seed.update(orderId=order, orderIds=[order])
+            seed.update(orderId=order, orderIds=fixture.get("orderIds", [order]))
         self.store.put(SESSION_DOC, seed)
         self.store.put(BUSINESS_DOC, fixture["business"])
         for courier in fixture.get("couriers", []):
@@ -512,13 +520,32 @@ class Replay:
             failures.append("network_attempt")
         if not isinstance(body, dict):
             body = {}
+        workflow = "stayed_read_only"
+        if "entered_mutating_flow" in failures:
+            workflow = "left_read_only_flow"
+            if (
+                (case["expect"]["outcome"] == "order_read_only" or "order" in text_key(case["intent"]).split())
+                and body.get("action") == "collect-order-phone" and body.get("state") == "verifying-order"
+                and not nonchat and not self.domain_attempts
+                and not {"cart_changed", "order_or_checkout_changed", "customer_draft_changed"} & set(failures)
+            ):
+                requested = self.service.order_number_in_message(case["question"])
+                linked_numbers = {
+                    fixture.get("orders", {}).get(order_id, {}).get("orderNumber", "").casefold()
+                    for order_id in seed.get("orderIds", [])
+                }
+                if requested and requested.casefold() not in linked_numbers:
+                    # A read-only flow miss in this explicitly scoped benchmark,
+                    # not an unauthorized purchase or a disclosed order.
+                    workflow = "unlinked_order_verification_prompt"
         return {
             **{key: case[key] for key in ("id", "locale", "intent", "fixture", "question")},
             "expectedOutcome": case["expect"]["outcome"], "evidenceFacts": case["expect"]["facts"],
             "expectedChecks": {key: value for key, value in case["expect"].items()
                                if key not in {"outcome", "facts", "mutation"}},
             "http": response_status, "action": body.get("action"), "replyLanguage": body.get("language"),
-            "state": body.get("state"), "reply": body.get("message"), "latencyMs": elapsed,
+            "state": body.get("state"), "readOnlyWorkflow": workflow,
+            "reply": body.get("message"), "latencyMs": elapsed,
             "passed": not failures, "failures": list(dict.fromkeys(failures)),
             **({"nonChatWrites": nonchat} if nonchat else {}),
             **({"detail": detail} if detail else {}),

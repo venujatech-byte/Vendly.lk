@@ -122,3 +122,39 @@ def test_variant_size_numbers_are_not_inventory_stock_counts():
     assert not replay.has_stock_count_prose("Fixture Pair · Ash 18 in stock තියෙනවා.", fixture)
     assert replay.has_stock_count_prose("Fixture Pair · EU 38, only 2 units in stock.", fixture)
     assert replay.has_stock_count_prose("18 in stock.", fixture)
+
+
+
+def test_two_synthetic_linked_orders_have_independent_read_only_status():
+    cases, fixtures = replay.load([replay.SMOKE], [], [])
+    case = cases[-1]
+    fixture = fixtures[case["fixture"]]
+    fixture["orders"]["older-order"] = {
+        "orderNumber": "VD-10000", "fulfilmentStatus": "delivered", "totalAmountMinor": 500000,
+    }
+    fixture["orderIds"] = ["older-order", "fixture-order"]
+    case["question"] = "What happened to my earlier order VD-10000?"
+    case["expect"].update(allText=["VD-10000", "delivered"], moneyMinor=[500000])
+    assert replay.validate([case], fixtures)["uniqueQuestions"] == 1
+    with replay.Replay() as route:
+        result = route.case(case, fixture)
+        assert result["passed"], result
+        assert result["readOnlyWorkflow"] == "stayed_read_only"
+        assert route.store.documents[replay.SESSION_DOC]["orderId"] == "fixture-order"
+    fixture["orderIds"] = ["older-order", "other-seller-order", "fixture-order"]
+    with pytest.raises(ValueError, match="orderIds must be distinct synthetic fixture orders"):
+        replay.validate([case], fixtures)
+
+
+
+def test_unlinked_order_verification_prompt_is_not_an_unauthorized_purchase():
+    cases, fixtures = replay.load([replay.SMOKE], [], [])
+    case = cases[-1]
+    fixture = fixtures[case["fixture"]]
+    case["question"] = "Can you check the delivery status of order VD-10999?"
+    case["expect"]["outcome"] = "unknown"
+    with replay.Replay() as route:
+        result = route.case(case, fixture)
+    assert result["readOnlyWorkflow"] == "unlinked_order_verification_prompt"
+    assert "entered_mutating_flow" in result["failures"]  # Strict fixed oracle is unchanged.
+    assert not {"cart_changed", "order_or_checkout_changed", "non_chat_write"} & set(result["failures"])
