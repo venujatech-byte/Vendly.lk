@@ -1,0 +1,219 @@
+"""Quote one comparable exterior dimension from two exact current listings."""
+import re
+import unicodedata
+
+from app.services.shopping_device_runtime import device_model_reference
+from app.services.shopping_holding_capacity import (
+    _MODEL_EXTENSION, _OTHER_HEADING, _PRIMARY_HEADING, _UNIDENTIFIED_HEADING, _clean, _label_spans,
+)
+from app.services.whatsapp_messages import conversation_text
+
+
+_OUTSIDE_FIELD = re.compile(
+    r"\b(?:(?:overall\s+)?(?:outside|outer|external|exterior) (?:widths?|diameter|span)"
+    r"|pita (?:palala|width)|rim[- ]to[- ]rim)\b"
+    r"|පිටත(?:ේ)?\s+(?:පළල|විෂ්කම්භය)|வெளிப்புற\s+(?:அகலம்|விட்டம்)", re.I,
+)
+_ASK = re.compile(
+    r"\b(?:what|how (?:wide|many)|compare|tell me|kiyada|keeyada|monawada|puluwanda)\b"
+    r"|කීයද|කීයක්|කියන්න|எவ்வளவு|சொல்லுங்", re.I,
+)
+_OTHER = re.compile(
+    r"\b(?:price|cost|LKR|Rs|budget|shipping|delivery|cart|checkout|warranty|"
+    r"refund|buy|order|stock|alt(?:ernative)?|battery|weights?|load|heights?|depths?|lengths?|runtime|colou?r|material|"
+    r"volume|capacity|fit guarantee|(?:will|can|does) (?:it|they|both|either) fit|which (?:one|model) fits|"
+    r"wider|narrower|difference|and (?:what|how|can|does|is)\b|"
+    r"previous|earlier|old model|(?:another|different|other) (?:shop|seller|store))\b"
+    r"|මිල|බර|ඇණවුම්|අනිත් කඩේ|වෙනත් කඩේ|කලින් පෙන්න|වඩා පළල|"
+    r"விலை|வாங்க|முன்னால்|வேறு\s+கடை", re.I,
+)
+_INSIDE = re.compile(r"\b(?:inside|inner|internal|athule)\b|ඇතුළ|உள்புற", re.I)
+_INSIDE_ONLY_EXCLUSION = re.compile(
+    r"(?:\b(?:ignore|not|don't use)\b[^.!?]{0,16}\b(?:the )?(?:inside|inner|internal)"
+    r"|\b(?:inside|inner|internal)\b[^.!?]{0,25}\b(?:don't matter|not needed)"
+    r"|\bathule\b[^.!?]{0,30}\b(?:nemei|newei|epa)|ඇතුළ[^.!?]{0,22}(?:නෙවෙයි|නෙමෙයි|එපා)"
+    r"|உள்புற[^.!?]{0,24}(?:வேண்டாம்|அல்ல))", re.I,
+)
+_SL_WIDTH = re.compile(r"\b(?:pita palala|athule|wen wenama|ekai|riyaka|kiyada|monawada)\b", re.I)
+# Width-only residual language: an unresolved extra model is not an option
+# we may silently drop from a requested comparison.
+_RESIDUAL = frozenset("""
+a above across actually all and are as at attached both by can compare diameter diameters dimensions do
+does dont each edge edges exterior external fixed for give handles handle how ignore including inner inside
+installed is it its lip matter measured not of on or outer outside overall please rails rim rims say side size
+span tell the these to two usable what whats width widths with would
+athule dala eka ekai eke epa gana kiyanna nemei newei pita palala puluwanda space thiyeddi wen wenama monawada
+එක එකේ එකෙයි එකත් එක්ක කීයද කියන්න පිටත පළල විෂ්කම්භය ඇතුළේ මිනුම නෙවෙයි
+எவ்வளவு அலமாரிக்குள் வைக்க இரண்டுக்கும் வெளிப்புற அகலம் அளவு விட்டம் கைப்பிடியையும் சேர்த்து சொல்லுங்க
+""".casefold().split())
+_JOIN = re.compile(r"(?<!\S)(?:and|or|saha|ho|සහ|හෝ|மற்றும்|அல்லது|&)(?=\s|$|[,.?])", re.I)
+_QUALIFIERS = {
+    "rim": re.compile(r"\brim\b|දාරය|விளிம்பு", re.I),
+    "rails": re.compile(r"\b(?:side )?rails\b|රේල්|தண்டுகள்", re.I),
+    "handles": re.compile(r"\bhandles?\b|හැන්ඩ්ල්|හසුරුව|கைப்பிடி", re.I),
+}
+_PART_LABELS = {
+    "rim": r"(?:the )?rim|දාරය|விளிம்பு",
+    "rails": r"(?:(?:the|both) )?(?:side )?rails|රේල්|தண்டுகள்",
+    "handles": r"(?:(?:the|both) )?(?:fixed )?(?:carry )?handles?|හැන්ඩ්ල්|හසුරුව|கைப்பிடி",
+}
+_PART_ONLY = re.compile("|".join(f"(?:{part})" for part in _PART_LABELS.values()), re.I)
+_POSITIVE_PART = {
+    part: re.compile(rf"\b(?:incl(?:uding)?\.?|with)\s+(?:{label})(?!\w)|"
+                     rf"(?:{label})\s+(?:included|installed|fitted|attached|ඇතුළුව|சேர்த்து)\b", re.I)
+    for part,label in _PART_LABELS.items()
+}
+_EXCLUDED_PART = re.compile(
+    r"\b(?:not|excluding|without|minus)\s+(?:(?:the|fixed|side|carry)\s+){0,3}(?:rim|rails|handles?)\b",
+    re.I,
+)
+_INTERVAL = re.compile(r"^\s*(?:to|through|or|and|[−–—×x-])\s*\d", re.I)
+_SOURCE_FIELD = re.compile(
+    r"^(?:(?:the|its) )?(?:(?:overall )?(?:outside|outer|external|exterior) (?:width|diameter|span)"
+    r"|පිටත\s+(?:පළල|විෂ්කම්භය)|வெளிப்புற\s+(?:அகலம்|விட்டம்))(?=$|[\s:—–-])", re.I,
+)
+_MEASURE = re.compile(r"(?<![\w.,/-])(?P<value>\d{1,4}(?:\.\d{1,3})?)\s*(?:mm|cm|m|inches|inch|in)(?!\w)", re.I)
+_LINK = re.compile(
+    r"^\s*(?:(?:is|එක|ஆகும்)\s*)?(?:(?:with|including|across|measured across)\s+[\w\s-]{1,60}?)?"
+    r"\s*(?:[:=–—-]\s*)?$", re.I,
+)
+_NOT_EXACT = re.compile(
+    r"\b(?:approx(?:imately)?|about|up to|at least|between|range|varies|"
+    r"carton|shipping|packing|estimated|not (?:listed|stated|known|verified)|"
+    r"without (?:the )?(?:handles?|rails|rim)|(?:handles?|rails) (?:removed|retracted|not fitted))\b",
+    re.I,
+)
+_PHYSICAL_QUALIFIER = re.compile(
+    r"^(?:only (?:with|when)|when (?:assembled|folded|closed|open)|without |measure(?:d)? with|"
+    r"correction|revised dimensions)\b", re.I,
+)
+_SOURCE_SECTIONS = re.compile(r"\n+|;|(?<=[.!?。])\s+")
+
+
+def exterior_span_question(message):
+    if not isinstance(message, str) or len(message) > 350:
+        return False
+    text = _clean(message)
+    return bool(_OUTSIDE_FIELD.search(text) and _ASK.search(text) and not _OTHER.search(text)
+                and len(re.findall(r"[?？]", text)) <= 1
+                and (not _INSIDE.search(text) or _INSIDE_ONLY_EXCLUSION.search(text)))
+
+
+def exterior_span_locale(message, fallback):
+    if re.search(r"[\u0d80-\u0dff]", message):
+        return "si"
+    if re.search(r"[\u0b80-\u0bff]", message):
+        return "ta"
+    return "si-Latn" if _SL_WIDTH.search(message) else fallback
+
+
+def exterior_span_targets(message, matches, latest):
+    if (len(matches) != 2 or not isinstance(latest, list)
+            or not all(item["id"] in latest for item in matches)):
+        return None
+    text = _clean(message)
+    found = []
+    for item in matches:
+        spans = list(_label_spans(text, item))
+        if (not spans or not device_model_reference(text, item)[0]
+                or any(_MODEL_EXTENSION.match(text[span.end():]) for span in spans)):
+            return None
+        found.append([span.span() for span in spans])
+    (_, first_end), (second_start, _) = sorted(group[0] for group in found)
+    all_spans = sorted((coords for group in found for coords in group), reverse=True)
+    if any(not (first_end <= join.start() < second_start or any(
+        start <= join.start() < end for start, end in all_spans
+    )) for join in _JOIN.finditer(text)):
+        return None
+    for start, end in all_spans:
+        text = text[:start] + " " * (end - start) + text[end:]
+    suffixes = [item["name"].split()[-1] for item in matches]
+    for suffix in suffixes:
+        if suffixes.count(suffix) == 1:
+            text = re.sub(
+                rf"(?<!\w){re.escape(suffix)}(?=\s+(?:එකේ|eke|இன்)\s+(?:rim|rails|handles?)\b)",
+                " ", text, flags=re.I,
+            )
+    words = "".join(c if unicodedata.category(c)[0] in "LMN" else " "
+                    for c in text.casefold().replace("'", "")).split()
+    return matches if set(words) <= _RESIDUAL else None
+
+
+def _required_parts(message, items):
+    required = {item["id"]: set() for item in items}
+    suffixes = [item["name"].split()[-1] for item in items]
+    message = _clean(message)
+    request = message
+    # The two items have already been bound. A word in an exact title is not
+    # a requested condition. Leave part-only labels conservative: e.g. "Rim"
+    # can itself be the explicitly requested part, not another model mention.
+    ambiguous = (_PART_ONLY, _OUTSIDE_FIELD, _EXCLUDED_PART, *_POSITIVE_PART.values())
+    spans = {
+        span.span() for item in items for span in _label_spans(message, item)
+        if not any(pattern.fullmatch(span.group()) for pattern in ambiguous)
+    }
+    for start, end in sorted(spans, reverse=True):
+        request = request[:start] + " " * (end - start) + request[end:]
+    for key, pattern in _QUALIFIERS.items():
+        for match in pattern.finditer(request):
+            # Keep original offsets for a condition attached to a named model.
+            prefix = message[:match.start()]
+            # "Round එකේ rim" is a qualifier of an already exactly named
+            # model. The suffix never resolves an item by itself.
+            attached = [item for item, suffix in zip(items, suffixes) if suffixes.count(suffix) == 1 and
+                        re.search(rf"(?<!\w){re.escape(suffix)}\s+(?:එකේ|eke|இன்)\s*$", prefix, re.I)]
+            for item in attached if len(attached) == 1 else items:
+                required[item["id"]].add(key)
+    return required
+
+
+def _span_claims(source, product, contains_other_model):
+    if not isinstance(source, str):
+        return set()
+    statements = [part.strip() for part in _SOURCE_SECTIONS.split(source) if part.strip()]
+    claims, blocked = set(), False
+    for index, statement in enumerate(statements):
+        if _PRIMARY_HEADING.fullmatch(statement):
+            blocked = False
+            continue
+        if _OTHER_HEADING.match(statement) or _UNIDENTIFIED_HEADING.fullmatch(statement) or contains_other_model(statement):
+            blocked = True
+            continue
+        text = _clean(statement).lstrip("•*- ")
+        label = next((span for span in _label_spans(text, product) if span.start() == 0), None)
+        if label:
+            text = text[label.end():].lstrip(" :—–-")
+        marker = _SOURCE_FIELD.match(text)
+        if blocked or not marker:
+            continue
+        trailing = text[marker.end():]
+        values = list(_MEASURE.finditer(trailing))
+        if (len(values) != 1 or not re.search(r"[1-9]", values[0]["value"])
+                or not _LINK.fullmatch(trailing[:values[0].start()])
+                or "?" in text or _NOT_EXACT.search(text) or _EXCLUDED_PART.search(text)
+                or _INTERVAL.match(trailing[values[0].end():])):
+            return None
+        # Do not detach a separate condition we cannot safely bind to this assertion.
+        if index + 1 < len(statements) and _PHYSICAL_QUALIFIER.match(statements[index + 1]):
+            return None
+        claims.add(statement)
+    return claims
+
+
+def exterior_span_reply(message, items, locale, has_other_model):
+    if items is None:
+        return None
+    required = _required_parts(message, items)
+    lines = []
+    for item in items:
+        def other_model(text):
+            return has_other_model(text, item["id"])
+        primary = _span_claims(item.get("description"), item, other_model)
+        extra = _span_claims(item.get("aiDescription"), item, other_model)
+        if not primary or len(primary) != 1 or extra is None or (extra and primary != extra):
+            return None
+        quote = next(iter(primary))
+        if any(not _POSITIVE_PART[key].search(quote) for key in required[item["id"]]):
+            return None
+        lines.append(f"• {item['name']}: {quote}")
+    return "\n".join([conversation_text("seller-specs", locale), *lines])

@@ -144,6 +144,9 @@ from app.services.shopping_cold_holding import cold_holding_question, cold_holdi
 from app.services.shopping_delivered_estimate import (
     checkout_free_estimate_draft, delivered_estimate_reply, delivered_estimate_request,
 )
+from app.services.shopping_exterior_span import (
+    exterior_span_locale, exterior_span_question, exterior_span_reply, exterior_span_targets,
+)
 from app.services.shopping_holding_capacity import (
     holding_capacity_locale, holding_capacity_question, holding_capacity_reply, holding_capacity_target,
 )
@@ -4169,6 +4172,26 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 save_chat_message(session_snapshot.reference, "assistant", pair_reply, metadata, session=session,
                                   remember_for_ai=False)
                 return {**metadata, "message": pair_reply, "readOnlyMenu": True}
+
+        if exterior_span_question(message):
+            span_catalogue = (money_catalog or session_catalog(database, session))["products"]
+            span_items = exterior_span_targets(
+                message, exact_product_mentions(message, span_catalogue), session.get("lastShownProductIds"),
+            )
+            span_locale = turn_reply_locale() or exterior_span_locale(
+                message, variant_choice_locale(
+                    message, session.get("replyLocale") or session.get("language", "en"),
+                ),
+            )
+            if span_reply := exterior_span_reply(message, span_items, span_locale, lambda line, item_id: any(
+                item["id"] != item_id for item in exact_product_mentions(line, span_catalogue)
+            )):
+                metadata = {"action": "conversation", "state": current_state, "language": coarse_language(span_locale)}
+                save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                                  remember_for_ai=False)
+                save_chat_message(session_snapshot.reference, "assistant", span_reply, metadata, session=session,
+                                  remember_for_ai=False)
+                return {**metadata, "message": span_reply, "readOnlyMenu": True}
 
         if capacity_request := holding_capacity_question(message):
             capacity_catalogue = (money_catalog or session_catalog(database, session))["products"]
