@@ -54,6 +54,10 @@ ALLOWED_ORDER_SOURCES = {
     "mini-store",
 }
 
+# A customer can cancel only before the seller confirms. The transactional
+# write must recheck this narrower window even if the chat already checked.
+CUSTOMER_CANCELLABLE_STATUSES = {"needs-confirmation"}
+
 STATUS_TRANSITIONS = {
     "needs-confirmation": {"confirmed", "cancelled"},
     "confirmed": {"packed", "cancelled"},
@@ -1001,6 +1005,9 @@ def update_order_status(database, business_id, order_id, uid, payload):
         .document(order_id)
     )
     business_reference = database.collection("businesses").document(business_id)
+    chat_cancel_reference = None
+    if new_status == "cancelled" and str(uid).startswith("public-chat:"):
+        chat_cancel_reference = database.collection("publicChatSessions").document(uid.split(":", 1)[1])
     # Allocated outside the transaction, as create_order does: a document
     # reference must not be created during a retry.
     status_notification_reference = business_reference.collection(
@@ -1011,12 +1018,21 @@ def update_order_status(database, business_id, order_id, uid, payload):
     @google_firestore.transactional
     def update_in_transaction(current_transaction):
         order_snapshot = order_reference.get(transaction=current_transaction)
+        if chat_cancel_reference is not None:
+            chat_snapshot = chat_cancel_reference.get(transaction=current_transaction)
+            chat = chat_snapshot.to_dict() if chat_snapshot.exists else {}
+            if (chat.get("businessId") != business_id or chat.get("state") != "confirming-cancel"
+                    or chat.get("orderId") != order_id or chat.get("pendingCancelOrderId") != order_id
+                    or chat.get("aiPaused")):
+                raise ApiError("chat_cancellation_mismatch", "Cancellation confirmation is no longer active.", 409)
 
         if not order_snapshot.exists:
             raise ApiError("order_not_found", "Order not found.", 404)
 
         order = order_snapshot.to_dict()
         current_status = order.get("fulfilmentStatus")
+        if chat_cancel_reference is not None and current_status not in CUSTOMER_CANCELLABLE_STATUSES:
+            raise ApiError("chat_cancellation_advanced", "The order is no longer awaiting confirmation.", 409)
         allowed_next_statuses = STATUS_TRANSITIONS.get(current_status, set())
 
         if new_status not in allowed_next_statuses:
@@ -1238,6 +1254,8 @@ def update_order_status(database, business_id, order_id, uid, payload):
             order_changes["stockReservationStatus"] = "sold"
 
         current_transaction.update(order_reference, order_changes)
+        if chat_cancel_reference is not None:
+            current_transaction.update(chat_cancel_reference, {"pendingCancelOrderId": None})
         mark_cache_changed(database, business_id, "orders", current_transaction)
 
         # A customer cancelling is news to the seller: stock has just been

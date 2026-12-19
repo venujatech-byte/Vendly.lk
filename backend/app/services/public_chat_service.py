@@ -84,7 +84,11 @@ from app.services.shopping_parcel_estimate import (
     MAX_ESTIMATE_KG, parcel_estimate_request, parcel_fee_label, parcel_weight_label,
 )
 from app.services.order_privacy_reply import private_order_scope_text, requests_other_shoppers_order_data
+from app.services.order_cancellation_reply import (
+    cancellation_locale, cancellation_text, confirms_cancellation,
+)
 from app.services.order_service import (
+    CUSTOMER_CANCELLABLE_STATUSES,
     can_report_chat_transfer,
     add_items_to_order,
     create_order,
@@ -783,6 +787,7 @@ PRIVATE_REPLY_STATES = CHECKOUT_DETAIL_STATES | {
     "editing-district",
     "editing-city",
     "verifying-order",
+    "confirming-cancel",
 }
 
 INTENT_CLASSIFIED_STATES = {
@@ -1062,14 +1067,6 @@ CANCEL_ORDER_PHRASES = (
     "ଇரத்து",
     "ரத்து செய்",
 )
-
-# Deliberately narrower than the seller's own STATUS_TRANSITIONS, which also
-# permit packed -> cancelled. A packed order is work the seller has already
-# done: picked, boxed and often labelled. They should decide whether to undo it,
-# so the bot escalates instead of cancelling. Add "packed" here if you would
-# rather let customers cancel right up to dispatch.
-CUSTOMER_CANCELLABLE_STATUSES = {"needs-confirmation"}
-
 
 def is_cancel_order_request(message):
     text = str(message).casefold()
@@ -3580,8 +3577,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # history or language-detection input. Keep the authorized transcript.
     local_payment_choice = (session.get("state") == "choosing-payment"
                             and bool(payment_choice_from_message(message)))
+    local_cancellation = session.get("state") == "confirming-cancel"
+    if (not local_cancellation and not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id
+                                       or payload.get("overviewProductId")) and confirms_cancellation(message)):
+        locale = cancellation_locale(message, session.get("replyLocale") or session.get("language", "en"))
+        reply = cancellation_text("mismatch", locale)
+        metadata = {"action": "conversation", "state": session.get("state", "browsing"), "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", message, session=session, remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
+        return {"message": reply, **metadata, "readOnlyMenu": True}
+
     private_input = (private_payment_input or order_change_input or deterministic_confirmation
-                     or local_payment_choice or bool(_PRIVATE_CHAT_TEXT.search(message)))
+                     or local_payment_choice or local_cancellation or bool(_PRIVATE_CHAT_TEXT.search(message)))
     if has_request_context():
         g.shopping_private_input = private_input
 
@@ -4391,6 +4398,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         preserve_checkout=False,
         remember_reply_for_ai=True,
         publish_checkout_quote=False,
+        pending_cancel_order_id=None,
     ):
         state = next_state or current_state
         quote = new_checkout_quote(cart) if publish_checkout_quote and cart and not is_meta_chat else None
@@ -4503,6 +4511,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         }
 
         changes.update(turn_metrics(action))
+        if pending_cancel_order_id is not None:
+            changes["pendingCancelOrderId"] = pending_cancel_order_id
+        elif state != "confirming-cancel" and session.get("pendingCancelOrderId") is not None:
+            changes["pendingCancelOrderId"] = None
         if quote or invalidates_quote:
             changes["checkoutQuote"] = quote
         if preserve_checkout:
@@ -4654,6 +4666,20 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         language = coarse_language(locale)
         return respond(recorded_order_status_text(order, locale), "show-order-info", next_state="completed",
                        is_translated=True, remember_reply_for_ai=False)
+
+    def cancellation_reply(kind, order=None, *, ask=False):
+        nonlocal language
+        locale = cancellation_locale(
+            message, session.get("replyLocale") or language, preferred_locale,
+        )
+        language = coarse_language(locale)
+        return respond(
+            cancellation_text(kind, locale, (order or {}).get("orderNumber", "")),
+            "confirm-cancel-order" if ask else "show-order-info",
+            next_state="confirming-cancel" if ask else "completed",
+            pending_cancel_order_id=order["id"] if ask else None,
+            is_translated=True, preserve_checkout=True, remember_reply_for_ai=False,
+        )
 
     if session.get("photoSearchUntil"):
         session_snapshot.reference.update({"photoSearchUntil": None})
@@ -5587,70 +5613,44 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # still allow. Only a session that already proved ownership - by placing the
     # order or by passing the phone check - can reach this.
     if current_state == "confirming-cancel":
+        if whatsapp_button or not confirms_cancellation(message):
+            return cancellation_reply("declined")
+        pending_id = session.get("pendingCancelOrderId")
+        if not isinstance(pending_id, str) or not pending_id or pending_id != session.get("orderId"):
+            return cancellation_reply("mismatch")
         cancel_order = latest_order_for_session(database, session)
-        confirms_cancel = intent_is("confirm_order") or bool(
-            set(word_characters(lowered_message).split())
-            & {"yes", "confirm", "cancel", "ow", "ඔව්", "හරි", "ஆம்", "சரி"}
-        )
-
-        if not cancel_order:
-            return respond(
-                "I could not find that order any more. Please contact the "
-                "seller so they can check it.",
-                "show-order-info",
-                next_state="completed",
-            )
-
-        if not confirms_cancel:
-            return respond(
-                f"Order {cancel_order.get('orderNumber', '')} has not been "
-                "cancelled. Tell me if there is anything else I can help with.",
-                "show-order-info",
-                next_state="completed",
-            )
+        if not cancel_order or cancel_order["id"] != pending_id:
+            return cancellation_reply("mismatch")
 
         try:
             update_order_status(
                 database,
                 session["businessId"],
-                cancel_order["id"],
+                pending_id,
                 f"public-chat:{session_id}",
                 {
                     "status": "cancelled",
                     "note": "Cancelled by the customer in the storefront chat.",
                 },
             )
-        except ApiError:
-            # Most likely it was dispatched between the question and the answer.
-            notify_seller_attention(
-                database,
-                session_snapshot.reference,
-                session["businessId"],
-                f"Customer asked to cancel {cancel_order.get('orderNumber', '')}",
-            )
-            return respond(
-                f"I could not cancel order {cancel_order.get('orderNumber', '')} "
-                "because it has already moved on. I have told the seller, and "
-                "they will contact you.",
-                "show-order-info",
-                next_state="completed",
-            )
+        except ApiError as error:
+            if error.code == "chat_cancellation_mismatch":
+                return cancellation_reply("mismatch")
+            if error.code in {"chat_cancellation_advanced", "invalid_status_transition"}:
+                # The affirmative request still belongs to this confirmed
+                # session, but the merchant must handle the changed order.
+                notify_seller_attention(
+                    database, session_snapshot.reference, session["businessId"],
+                    f"Customer asked to cancel {cancel_order.get('orderNumber', '')}",
+                )
+                return cancellation_reply("advanced", cancel_order)
+            return cancellation_reply("failed", cancel_order)
 
-        # The seller has stock to put back on the shelf and may want to follow
-        # up, so this is never a silent change.
         notify_seller_attention(
-            database,
-            session_snapshot.reference,
-            session["businessId"],
+            database, session_snapshot.reference, session["businessId"],
             f"Customer cancelled {cancel_order.get('orderNumber', '')} in chat",
         )
-        return respond(
-            f"Order {cancel_order.get('orderNumber', '')} has been cancelled "
-            "and the items are back in stock. Would you like to order something "
-            "else?",
-            "show-order-info",
-            next_state="completed",
-        )
+        return cancellation_reply("cancelled", cancel_order)
 
     # Skip the pending selection before interpreting whole-order cancellation.
     if current_state == "awaiting-item-quantity" and " ".join(word_characters(message).split()) in {
@@ -6164,12 +6164,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "",
         )
 
-        if not order_to_cancel:
-            return respond(
-                "I could not find an order on this conversation to cancel.",
-                "show-order-info",
-                next_state="completed",
-            )
+        if not order_to_cancel or order_to_cancel.get("id") != session["orderId"]:
+            return cancellation_reply("mismatch")
 
         if current_order_status not in CUSTOMER_CANCELLABLE_STATUSES:
             notify_seller_attention(
@@ -6187,13 +6183,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 next_state="completed",
             )
 
-        return respond(
-            f"Just to confirm - you want to cancel order "
-            f"{order_to_cancel.get('orderNumber', '')}? This cannot be undone. "
-            "Reply 'yes cancel' to go ahead.",
-            "confirm-cancel-order",
-            next_state="confirming-cancel",
-        )
+        return cancellation_reply("prompt", order_to_cancel, ask=True)
 
     # Customer edits are allowed only while the order is still waiting for the
     # seller. The status is checked again by update_order so a seller
