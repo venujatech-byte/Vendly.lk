@@ -105,6 +105,33 @@ _PLACE_ORDER = re.compile(
     r"cart ekata danna)\b|ඇණවුම තහවුරු|කූඩයට දාන්න|கூடையில் சேர்க்க|ஆர்டரை உறுதி",
     re.I,
 )
+# Simultaneity is its own capability; separate input/output ratings do not
+# establish it. Match an explicit question about both operations, not just
+# ordinary phone charging or a mention of "pass-through" video.
+_PASS_THROUGH_ASK = re.compile(
+    r"\bpass[- ]?through charging\b"
+    r"|\b(?:charging )?input and output (?:at the same time|simultaneously)\b"
+    r"|\bcharge\b[^.!?]{1,76}\bfrom (?:a |the )?(?:wall (?:plug|socket|outlet|charger)|mains|ac (?:adapter|outlet))"
+    r"\s+while (?:it|this (?:unit|device|power bank)) charges (?:my|a|the) (?:phone|tablet)\b"
+    r"|\bcharg(?:e|ing) (?:my|a|the) (?:phone|tablet) while charging (?:a |the |my |this )?(?:power bank|battery pack)\b",
+    re.I,
+)
+_PASS_THROUGH_QUESTION = re.compile(r"^\s*(?:can|could|does|will|is|are)\b", re.I)
+_PASS_THROUGH_SUBJECT = r"pass[- ]?through charging"
+_PASS_THROUGH_NO = re.compile(
+    rf"\b(?:{_PASS_THROUGH_SUBJECT}(?:\s*:|\s+is)?\s+(?:not supported|unsupported)|"
+    rf"(?:does not|doesn't) support {_PASS_THROUGH_SUBJECT})\b[.!]?", re.I,
+)
+_PASS_THROUGH_PROHIBITION = re.compile(
+    r"do not use (?:charging )?input and output (?:at the same time|simultaneously)[.!]?", re.I,
+)
+_PASS_THROUGH_YES = re.compile(
+    rf"(?:{_PASS_THROUGH_SUBJECT}(?:\s*:|\s+is)?\s+supported|"
+    rf"(?:this (?:unit|device|power bank) )?supports {_PASS_THROUGH_SUBJECT})"
+    r"(?P<condition>\s*,?\s+(?:but\s+)?(?:only\s+)?(?:with|when|if|using|via)\s+[^;!?]+)?[.!]?", re.I,
+)
+_PASS_THROUGH_LIMIT_ASK = re.compile(r"\b\d+(?:[.,]\d+)?\s*(?:w|watts?|v|volts?|a|amps?)\b", re.I)
+
 _BRAND_REQUIREMENT = re.compile(r"\b(?:charger brand|adapter brand|same brand|specific brand)\b|brand එකේ|ஒரே பிராண்ட்", re.I)
 _BRAND_EVIDENCE = re.compile(
     r"\b(?:charger|adap(?:t|tor))\b.+\b(?:brand (?:required|only)|any brand|specific brand)\b|"
@@ -120,6 +147,22 @@ _PORT_POSITION_BEFORE = re.compile(r"\b(front|rear)(?:[- ](?:panel|side))?[- ]+$
 _PORT_POSITION_AFTER = re.compile(r"^\s*(?:(?:port|connector)\s+)?(?:on|at)\s+(?:the\s+)?(front|rear)\b", re.I)
 _UNNAMED_PORT_POSITION = re.compile(r"\b(front|rear)(?:[- ](?:panel|side))?[- ]+(?:port|connector)\b", re.I)
 _MULTIPLE_PORT_POSITIONS = re.compile(r"\b(?:front\s*(?:/|or|and)\s*rear|rear\s*(?:/|or|and)\s*front)\b", re.I)
+# Query verbs are not seller evidence. In particular "drive my monitor"
+# names a requested video capability, not a capability of the connector.
+_MONITOR_VIDEO_ASK = re.compile(
+    r"\b(?:drive|run)\s+(?:(?:an?|the|my|this|that)\s+)?"
+    r"(?:(?:external|portable|[248]k|\d{3,4}p|\d{2,3}\s*hz)\s+){0,3}monitors?\b", re.I,
+)
+_HDMI_ONLY_VIDEO = re.compile(
+    r"(?:video output\s*(?::\s*|is\s+)(?:via )?hdmi only"
+    r"|only hdmi (?:supports|provides) video output"
+    r"|hdmi is the only video output)[.!]?", re.I,
+)
+# DisplayPort Alt Mode in a USB-C claim names a protocol, not a second socket.
+_USB_C_VIDEO_SUPPORT = re.compile(
+    r"\busb(?:[- ]type)?[- ]?c(?: (?:port|connector))? (?:supports?|provides?|carries?) "
+    r"(?:video(?: output)?|(?:displayport|dp) alt(?:ernate)?[- ]mode)\b", re.I,
+)
 _PORT_DIRECTIONS = {
     "input": re.compile(r"\b(?:inputs?|upstream|power[- ]?in)\b|ආදාන|உள்ளீடு", re.I),
     "output": re.compile(r"\b(?:outputs?|downstream|power[- ]?out)\b|ප්‍රතිදාන|வெளியீடு", re.I),
@@ -234,11 +277,14 @@ def _connection_request(question):
     positions = _port_positions(question)
     directions = frozenset(key for key, pattern in _PORT_DIRECTIONS.items() if pattern.search(question))
     capabilities = {key for key, pattern in _PORT_CAPABILITIES.items() if pattern.search(question)}
+    monitor = _MONITOR_VIDEO_ASK.search(question)
+    if monitor:
+        capabilities.add("video")
     if "alt-mode" in capabilities:
         capabilities.discard("video")
     if "pd" in capabilities:
         capabilities.discard("power")
-    fit = bool(_DEVICE_FIT.search(question))
+    fit = bool(monitor or _DEVICE_FIT.search(question))
     if _CONNECTION_EVIDENCE.search(question) and (
         _PORT_ASK.search(question) or fit or positions or (ports and (directions or capabilities))
     ):
@@ -246,10 +292,16 @@ def _connection_request(question):
     return None
 
 
+def _asks_pass_through(question):
+    return bool(_PASS_THROUGH_ASK.search(question)
+                and (_TECH_QUESTION.search(question) or _PASS_THROUGH_QUESTION.search(question)))
+
+
 def is_pre_purchase_technical_question(question):
     """A request for a specification isn't approval to start ordering."""
     clean = _matching_text(question)
-    return bool((_TECH_TERMS.search(clean) or _connection_request(clean)) and _TECH_QUESTION.search(clean)
+    return bool((_asks_pass_through(clean) or
+                 ((_TECH_TERMS.search(clean) or _connection_request(clean)) and _TECH_QUESTION.search(clean)))
                 and not (_PLACE_ORDER.search(question) or _LEADING_PURCHASE.search(question)))
 
 
@@ -277,6 +329,8 @@ def requested_specific_fact(question):
     if is_pre_purchase_technical_question(question):
         if _BRAND_REQUIREMENT.search(question):
             return ("charger-brand", None)
+        if _asks_pass_through(question):
+            return ("pass-through", bool(_PASS_THROUGH_LIMIT_ASK.search(question)))
         if not _COTTON.search(question) and (connection := _connection_request(question)):
             return ("connection", connection)
     return None
@@ -445,6 +499,38 @@ def _answer_box(raw_sources, part, locale, *, scoped_pair=(), connector=None):
     return " ".join(filter(None, [context, conversation_text("unlisted-box-part", locale, part=display)]))
 
 
+def _answer_pass_through(raw_sources, asks_for_rating, locale):
+    unknown = conversation_text("unknown", locale)
+    for source in raw_sources:
+        supported, denied = [], []
+        has_unparsed_claim = False
+        for statement in _sections(source):
+            clean = _matching_text(statement)
+            left, _, right = (piece.strip() for piece in clean.partition(";"))
+            if (_PASS_THROUGH_NO.fullmatch(clean) or _PASS_THROUGH_PROHIBITION.fullmatch(clean)
+                    or (_PASS_THROUGH_NO.fullmatch(left) and _PASS_THROUGH_PROHIBITION.fullmatch(right))):
+                denied.append(statement)
+            elif positive := _PASS_THROUGH_YES.fullmatch(clean):
+                supported.append((statement, bool(positive["condition"])))
+            elif re.search(_PASS_THROUGH_SUBJECT, clean, re.I):
+                # Don't take a qualified or unclear primary statement as
+                # permission to quote a conflicting secondary claim.
+                has_unparsed_claim = True
+        if has_unparsed_claim or (supported and denied):
+            return unknown
+        if denied:
+            return f"{conversation_text('seller-specs', locale)} {denied[0]}"
+        if supported:
+            conditional = [statement for statement, has_condition in supported if has_condition]
+            # Multiple different published conditions may be contradictory.
+            if len(set(conditional)) > 1:
+                return unknown
+            quote = conditional[0] if conditional else supported[0][0]
+            unconfirmed = f" {unknown}" if asks_for_rating else ""
+            return f"{conversation_text('seller-specs', locale)} {quote}{unconfirmed}"
+    return unknown
+
+
 def _port_clauses(text):
     for sentence in _sections(text):
         start = 0
@@ -481,6 +567,32 @@ def _connection_facts(text):
         yield line, socket, directions, capabilities, denied, clean
 
 
+def _hdmi_video_limits(source):
+    # Full statements only: "HDMI only at 4K" and "HDMI output only"
+    # are not an exhaustive statement about all video routes.
+    exact = None
+    qualified = False
+    for line in _sections(source):
+        clean = _matching_text(line)
+        if _HDMI_ONLY_VIDEO.fullmatch(clean):
+            exact = line
+        elif _HDMI_ONLY_VIDEO.match(clean):
+            qualified = True
+    return exact, qualified
+
+
+def _other_video_route(source, facts):
+    return any(
+        port != "hdmi" and not denied and "input" not in directions
+        and bool(capabilities & {"video", "alt-mode"})
+        and not _PORT_EXCLUSIVE_CAPABILITY.search(clean)
+        for _, (port, _), directions, capabilities, denied, clean in facts
+    ) or any(
+        _USB_C_VIDEO_SUPPORT.search(clean) and not _PORT_DENIAL.search(clean)
+        for clean in map(_matching_text, _port_clauses(source))
+    )
+
+
 def _answer_connection(raw_sources, request, locale):
     fit_unknown = conversation_text("listing-device-connection-unconfirmed", locale)
     detail_unknown = _PORT_UNKNOWN.get(locale, _PORT_UNKNOWN["en"])
@@ -490,7 +602,10 @@ def _answer_connection(raw_sources, request, locale):
     related = None
     blocked_ports = set()
     known_positions = {}
-    for facts in sources:
+    can_use_hdmi_exclusion = (request.ports == {"usb-c"} and request.capabilities == {"video"}
+                              and request.directions <= {"output"})
+    stronger_video_limit = False
+    for source, facts in zip(raw_sources, sources):
         # A secondary listing note cannot use its positional labels to
         # reinterpret or disqualify a primary statement.
         for _, (port, position), *_ in facts:
@@ -523,6 +638,19 @@ def _answer_connection(raw_sources, request, locale):
         blocked_ports.update(exclusive_ports)
         if not request.ports:
             exact = [item for item in exact if item[1] not in exclusive_ports]
+        if can_use_hdmi_exclusion:
+            other_video = _other_video_route(source, facts)
+            closure, qualified = _hdmi_video_limits(source)
+            if closure:
+                if qualified or other_video or any(not denied for _, _, denied in exact):
+                    return fit_unknown if request.fit else detail_unknown
+                if not stronger_video_limit:
+                    # The exclusive video route answers the USB-C capability,
+                    # not compatibility with a buyer's individual monitor.
+                    same_tier_port = next((line for line, _, _ in exact), None)
+                    quoted = " ".join(filter(None, (same_tier_port, closure)))
+                    return f"{conversation_text('seller-specs', locale)} {quoted}"
+            stronger_video_limit |= other_video or qualified
         if not exact:
             continue
         if any(len({denied for _, candidate, denied in exact if candidate == port}) > 1
@@ -556,6 +684,8 @@ def answer_specific_fact(product, request, locale):
             if evidence:
                 return " ".join(evidence[:2])
         return conversation_text("listing-charger-brand-unknown", locale)
+    if kind == "pass-through":
+        return _answer_pass_through(raw_sources, part, locale)
     if kind == "connection":
         return _answer_connection(raw_sources, part, locale)
     if kind == "box-pair":
