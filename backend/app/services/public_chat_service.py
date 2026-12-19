@@ -136,6 +136,9 @@ from app.services.public_custom_colour_returns import custom_colour_return_quest
 from app.services.public_defect_reporting import (
     defective_reporting_fact, defective_reporting_locale, defective_reporting_reply,
 )
+from app.services.public_linear_material_quote import (
+    public_linear_material_question, public_linear_material_reply, published_linear_material_quote,
+)
 from app.services.public_swatch_price import (
     public_swatch_price_question, published_swatch_price_minor, swatch_price_reply,
 )
@@ -4086,6 +4089,27 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
                                       remember_for_ai=False)
                     return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    # A confirmed unit of length is not a whole-product sales quantity. Keep
+    # even an unlisted named fabric out of the ordinary item-money route.
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or receipt_draft or parcel_estimate or existing_order_number
+                     or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))
+            and (material_question := public_linear_material_question(message))):
+        material_catalogue = session_catalog(database, session)
+        listing = material_question.listing(material_catalogue["products"])
+        quote = published_linear_material_quote(listing, material_catalogue["business"], material_question)
+        locale = turn_reply_locale() or material_question.locale
+        reply = public_linear_material_reply(material_question, quote, locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                          remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                          remember_for_ai=False)
+        return {**metadata, "message": reply, "readOnlyMenu": True}
 
     money_catalog = None
     if (current_state == "browsing" and not (
