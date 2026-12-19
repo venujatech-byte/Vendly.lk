@@ -74,6 +74,7 @@ def export_ledger_workbook(entries):
         "Date and time", "Reference", "Transaction type", "Customer",
         "Details", "Payment method", "Payment status", "Status",
         "Money in (LKR)", "Money out (LKR)", "Running balance (LKR)",
+        "Statement date (Sri Lanka)",
     ])
     for entry in entries:
         is_credit = entry.get("direction") == "credit"
@@ -85,10 +86,11 @@ def export_ledger_workbook(entries):
             _amount(entry.get("amountMinor")) if is_credit else None,
             _amount(entry.get("amountMinor")) if not is_credit else None,
             _amount(entry.get("balanceMinor")),
+            entry.get("statementDate"),
         ])
     _style_sheet(sheet, {
         "A": 23, "B": 18, "C": 22, "D": 24, "E": 38, "F": 18,
-        "G": 18, "H": 18, "I": 18, "J": 18, "K": 22,
+        "G": 18, "H": 18, "I": 18, "J": 18, "K": 22, "L": 24,
     })
     for row in sheet.iter_rows(min_row=2, min_col=9, max_col=11):
         for cell in row:

@@ -46,8 +46,8 @@ const MONTH_NAMES = [
 const WEEKDAY_NAMES = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
 // Preset calculations relative to today
-function getPresets() {
-  const now = new Date();
+function getPresets(todayDate) {
+  const now = parseISODateString(todayDate) || new Date();
   const todayIso = toISODateString(now);
 
   const yesterdayDate = new Date(now);
@@ -134,6 +134,7 @@ export default function DateRangePicker({
   onChange,
   placeholder = "Select date range",
   align = "left",
+  todayDate = "",
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [tempStart, setTempStart] = useState(startDate);
@@ -142,7 +143,7 @@ export default function DateRangePicker({
 
   // Left calendar view month/year
   const [leftViewDate, setLeftViewDate] = useState(() => {
-    const initial = parseISODateString(startDate) || new Date();
+    const initial = parseISODateString(startDate) || parseISODateString(todayDate) || new Date();
     return new Date(initial.getFullYear(), initial.getMonth(), 1);
   });
 
@@ -159,10 +160,10 @@ export default function DateRangePicker({
     if (isOpen) {
       setTempStart(startDate);
       setTempEnd(endDate);
-      const initial = parseISODateString(startDate) || new Date();
+      const initial = parseISODateString(startDate) || parseISODateString(todayDate) || new Date();
       setLeftViewDate(new Date(initial.getFullYear(), initial.getMonth(), 1));
     }
-  }, [isOpen, startDate, endDate]);
+  }, [isOpen, startDate, endDate, todayDate]);
 
   // Right calendar view is always 1 month after leftViewDate
   const rightViewDate = useMemo(() => {
@@ -196,7 +197,7 @@ export default function DateRangePicker({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [isOpen]);
 
-  const presets = useMemo(() => getPresets(), []);
+  const presets = useMemo(() => getPresets(todayDate), [todayDate]);
 
   // Determine active preset
   const activePreset = useMemo(() => {

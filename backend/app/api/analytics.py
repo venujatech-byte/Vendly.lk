@@ -20,6 +20,7 @@ from app.services.cod_reconciliation_service import (
     update_bulk_cod_settlements,
     update_cod_settlement,
 )
+from app.services.ledger_calendar import ledger_statement_fields, ledger_statement_window
 from app.services.spreadsheet_service import export_ledger_workbook
 
 
@@ -135,12 +136,12 @@ def analytics_ledger_export(business_id):
     ledger = get_business_ledger(get_firestore_client(), business_id)
     search = request.args.get("search", "").strip().casefold()
     transaction_type = request.args.get("type", "").strip()
-    date_from = request.args.get("dateFrom", "").strip()
-    date_to = request.args.get("dateTo", "").strip()
+    matches_statement_day = ledger_statement_window(
+        request.args.get("dateFrom", "").strip(), request.args.get("dateTo", "").strip(),
+    )
 
     entries = []
     for entry in ledger.get("entries", []):
-        entry_date = str(entry.get("createdAt", ""))[:10]
         searchable = " ".join(
             str(entry.get(field, ""))
             for field in (
@@ -156,14 +157,12 @@ def analytics_ledger_export(business_id):
             continue
         if transaction_type and transaction_type != "all" and entry.get("transactionType") != transaction_type:
             continue
-        if date_from and entry_date < date_from:
-            continue
-        if date_to and entry_date > date_to:
+        if not matches_statement_day(entry.get("statementDate")):
             continue
         entries.append(entry)
 
     workbook = export_ledger_workbook(entries)
-    date_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    date_stamp = ledger_statement_fields(datetime.now(timezone.utc))["statementDate"]
     return send_file(
         workbook,
         as_attachment=True,

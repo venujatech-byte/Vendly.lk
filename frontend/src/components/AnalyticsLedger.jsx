@@ -20,6 +20,7 @@ import TablePagination from "./TablePagination";
 import CustomSelect from "./CustomSelect";
 import useTablePagination from "../hooks/useTablePagination";
 import { downloadAnalyticsLedger, formatAnalyticsMoney } from "../services/analyticsService";
+import { displayLedgerStatement, ledgerStatementWindow, ledgerToday } from "../services/ledgerCalendar";
 import StatCard from "./StatCard";
 import "./OrderFilters.css";
 import "./OrderTable.css";
@@ -41,24 +42,6 @@ const TRANSACTION_TYPES = [
 ];
 
 
-function dateKey(value) {
-  if (!value) return "";
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? String(value).slice(0, 10) : parsed.toISOString().slice(0, 10);
-}
-
-
-function displayDate(value) {
-  if (!value) return { date: "Date unavailable", time: "" };
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return { date: String(value), time: "" };
-  return {
-    date: parsed.toLocaleDateString("en-LK", { year: "numeric", month: "short", day: "numeric" }),
-    time: parsed.toLocaleTimeString("en-LK", { hour: "2-digit", minute: "2-digit" }),
-  };
-}
-
-
 function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
   const [filters, setFilters] = useState({ search: "", type: "all", dateFrom: "", dateTo: "" });
   const [areMobileFiltersOpen, setAreMobileFiltersOpen] = useState(false);
@@ -68,15 +51,14 @@ function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
 
   const filteredEntries = useMemo(() => {
     const needle = filters.search.trim().toLowerCase();
+    const matchesStatementDay = ledgerStatementWindow(filters.dateFrom, filters.dateTo);
     return (ledger?.entries ?? []).filter((entry) => {
-      const entryDate = dateKey(entry.createdAt);
       const searchable = [entry.reference, entry.customerName, entry.description, entry.label, entry.paymentMethod, entry.status]
         .join(" ")
         .toLowerCase();
       return (!needle || searchable.includes(needle))
         && (filters.type === "all" || entry.transactionType === filters.type)
-        && (!filters.dateFrom || entryDate >= filters.dateFrom)
-        && (!filters.dateTo || entryDate <= filters.dateTo);
+        && matchesStatementDay(entry.statementDate);
     });
   }, [filters, ledger?.entries]);
 
@@ -161,6 +143,8 @@ function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
               </div>
               <div className="filter-panel__field filter-panel__field--date">
                 <DateRangePicker
+                  todayDate={ledgerToday()}
+                  placeholder="Select Sri Lanka dates"
                   startDate={filters.dateFrom}
                   endDate={filters.dateTo}
                   onChange={({ startDate, endDate }) =>
@@ -226,14 +210,14 @@ function AnalyticsLedger({ businessId, ledger, isLoading, error, onRefresh }) {
 
         <div className="orders-table__scroll analytics-ledger__table-shell">
         <table className="analytics-ledger__table">
-          <thead><tr><th>Date</th><th>Reference</th><th>Type</th><th>Customer &amp; details</th><th>Payment</th><th>Money in</th><th>Money out</th><th>Balance</th></tr></thead>
+          <thead><tr><th>Date (Sri Lanka)</th><th>Reference</th><th>Type</th><th>Customer &amp; details</th><th>Payment</th><th>Money in</th><th>Money out</th><th>Balance</th></tr></thead>
           <tbody>
             {isLoading ? (
               <tr><td className="analytics-ledger__empty" colSpan="8">Loading transactions...</td></tr>
             ) : pagination.pageItems.length === 0 ? (
               <tr><td className="analytics-ledger__empty" colSpan="8">No transactions match these filters.</td></tr>
             ) : pagination.pageItems.map((entry) => {
-              const displayed = displayDate(entry.createdAt);
+              const displayed = displayLedgerStatement(entry);
               return (
                 <tr key={entry.id} className={`analytics-ledger__row analytics-ledger__row--${entry.direction}`}>
                   <td data-label="Date"><span className="analytics-ledger__cell-value"><strong>{displayed.date}</strong><small>{displayed.time}</small></span></td>

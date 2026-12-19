@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from firebase_admin import firestore
+from app.services.ledger_calendar import ledger_statement_fields
 from app.services.numbers import money_to_minor_units, non_negative_integer
 from app.services.cache_revision_service import cache_revision_reference
 
@@ -1039,8 +1040,9 @@ def _latest_status_time(record, status):
     history = record.get("statusHistory") or []
     matching = [entry for entry in history if entry.get("to") == status]
     if matching:
-        return matching[-1].get("changedAt") or record.get("updatedAt")
-    return record.get("updatedAt") or record.get("createdAt")
+        recorded = matching[-1].get("changedAt")
+        return recorded or record.get("updatedAt"), bool(recorded)
+    return record.get("updatedAt") or record.get("createdAt"), False
 
 
 def build_transaction_ledger(
@@ -1053,9 +1055,12 @@ def build_transaction_ledger(
     """Build a sales & expense ledger from source documents and manual records."""
     entries = []
 
-    def add_entry(**entry):
+    def add_entry(*, statement_time_recorded=True, **entry):
         entry["amountMinor"] = _minor_units(entry.get("amountMinor"))
         entry["createdAt"] = entry.get("createdAt")
+        # Preserve the recorded (or existing sort fallback) timestamp. An
+        # undated reversal still counts all-time, but has no statement day.
+        entry.update(ledger_statement_fields(entry["createdAt"] if statement_time_recorded else None))
         entries.append(entry)
 
     for order in orders:
@@ -1082,6 +1087,7 @@ def build_transaction_ledger(
             createdAt=order.get("createdAt"),
         )
         if status in {"returned", "cancelled"}:
+            reversal_time, time_recorded = _latest_status_time(order, status)
             add_entry(
                 **shared,
                 id=f"order:{order.get('id') or reference}:{status}",
@@ -1090,7 +1096,8 @@ def build_transaction_ledger(
                 direction="debit",
                 amountMinor=total_minor,
                 status=status,
-                createdAt=_latest_status_time(order, status),
+                createdAt=reversal_time,
+                statement_time_recorded=time_recorded,
             )
 
     for sale in shop_sales:
@@ -1126,6 +1133,7 @@ def build_transaction_ledger(
                 amountMinor=total_minor,
                 status="voided",
                 createdAt=sale.get("voidedAt") or sale.get("updatedAt"),
+                statement_time_recorded=bool(sale.get("voidedAt")),
             )
 
     for claim in warranty_claims:
