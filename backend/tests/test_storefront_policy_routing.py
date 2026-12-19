@@ -48,7 +48,8 @@ def test_sinhala_returns_keep_all_seller_conditions(policy_store, monkeypatch, q
     assert match_store_policy_question(question) == "returns"
     result = ask(question)
     assert result["action"] == "conversation" and result["state"] == "browsing"
-    assert result["language"] == "si" and result["message"] == terms["returns"]
+    assert result["language"] == "si"
+    assert result["message"] == "කඩේ පළ කරලා තියෙන return policy එක:\n\n" + terms["returns"]
     assert "දින 6ක්" in result["message"] and "බිල්පත" in result["message"]
     assert not {"cartSummary", "customerDraft"} & result.keys()
     assert not chat.cart and not chat.session.get("orderId")

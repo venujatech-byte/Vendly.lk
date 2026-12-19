@@ -92,6 +92,7 @@ from app.services.review_service import (
     list_public_seller_reviews,
     write_order_review,
 )
+from app.services.return_policy_reply import is_return_window_question, return_policy_locale, return_policy_text
 from app.services.shopping_clarification import (
     MAX_CHOICES as MAX_LISTING_CHOICES, listing_choice, listing_detail_text, listing_topic,
     shortlist_question, shortlist_romanized,
@@ -3757,6 +3758,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     )
     warranty_freight_request = exact_policy_reply and is_warranty_courier_refund_question(message)
     sinhala_return_request = exact_policy_reply and is_sinhala_return_question(message)
+    stored_return_policy = policy_answers.get("returns")
+    stored_return_request = (
+        exact_policy_reply and isinstance(stored_return_policy, str) and bool(stored_return_policy.strip())
+        and (sinhala_return_request or is_return_window_question(message)
+             or match_store_policy_question(lowered_message) == "returns")
+    )
     # An explicit checkout reply should take precedence over an AI guess.
     checkout_reply = current_state == "browsing" and bool(cart_summary) and is_finished_selecting_items(message)
     # Repair only a price/stock follow-up about the shortlist already shown.
@@ -3872,8 +3879,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     budget_reply = preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
     skip_intent = (comparison_index is not None or local_followup or overview_id or private_reply
                    or checkout_reply or whatsapp_button or budget_reply or explicit_payment_policy
-                   or private_input or listing_question or listing_pick or listing_repair or direct_listing)
-    ai_intent = {} if skip_intent or item_quote or warranty_freight_request or sinhala_return_request else storefront_intent(
+                   or private_input or listing_question or listing_pick or listing_repair or direct_listing
+                   or stored_return_request or sinhala_return_request or warranty_freight_request)
+    ai_intent = {} if skip_intent or item_quote else storefront_intent(
         message,
         products,
         current_state,
@@ -3940,7 +3948,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             detected_language,
             allow_ai=comparison_index is None and not item_quote and not (
                 private_reply or checkout_reply or explicit_payment_policy or private_input or warranty_freight_request
-                or sinhala_return_request or listing_question or listing_pick or listing_repair or direct_listing
+                or sinhala_return_request or stored_return_request or listing_question or listing_pick
+                or listing_repair or direct_listing
             ),
         )
 
@@ -4805,26 +4814,28 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         current_state = "browsing"
 
 
-    if warranty_freight_request or sinhala_return_request:
+    if warranty_freight_request:
         reply_locale = preferred_locale or shopping_reply_language(language, message)
-        if sinhala_return_request and not preferred_locale:
-            reply_locale = "si"
         language = coarse_language(reply_locale)
-        if warranty_freight_request:
-            named = exact_product_mentions(message, products)
-            if not named:
-                selected_id = session.get("selectedProductId") or session.get("productId")
-                named = products_by_ids(products, [selected_id]) if selected_id else []
-            evidence = (warranty_courier_refund_evidence(named[0].get("description")) if len(named) == 1 else "")
-            evidence = (evidence or warranty_courier_refund_evidence(policy_answers.get("warrantyClaim"),
-                                                                   warranty_scope=True)
-                        or warranty_courier_refund_evidence(policy_answers.get("returns")))
-        else:
-            evidence = policy_answers.get("returns")
+        named = exact_product_mentions(message, products)
+        if not named:
+            selected_id = session.get("selectedProductId") or session.get("productId")
+            named = products_by_ids(products, [selected_id]) if selected_id else []
+        evidence = (warranty_courier_refund_evidence(named[0].get("description")) if len(named) == 1 else "")
+        evidence = (evidence or warranty_courier_refund_evidence(policy_answers.get("warrantyClaim"),
+                                                               warranty_scope=True)
+                    or warranty_courier_refund_evidence(policy_answers.get("returns")))
         return respond(
             evidence or conversation_text("unknown", reply_locale),
             "conversation", is_translated=True, preserve_checkout=True,
         )
+
+    if stored_return_request or sinhala_return_request:
+        reply_locale = preferred_locale or return_policy_locale(message, shopping_reply_language(language, message))
+        language = coarse_language(reply_locale)
+        answer = (return_policy_text(stored_return_policy, reply_locale) if stored_return_request
+                  else conversation_text("unknown", reply_locale))
+        return respond(answer, "conversation", is_translated=True, preserve_checkout=True)
 
     if explicit_payment_policy:
         reply_language = shopping_reply_language(language, message)

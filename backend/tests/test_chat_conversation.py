@@ -1827,7 +1827,10 @@ def test_saved_policy_answers_work_with_a_product_selected(chat, monkeypatch, to
 
     reply = chat.say(question, intent=intent, policyTopic=topic)
 
-    assert reply["message"] == answer
+    if topic == "returns":
+        assert reply["message"] == f"கடை வெளியிட்ட திருப்பித் தரும் விதிமுறைகள்:\n\n{answer}"
+    else:
+        assert reply["message"] == answer
     assert reply["action"] == "conversation"
     assert chat.session["selectedProductId"] == "buds"
     assert chat.cart == []
