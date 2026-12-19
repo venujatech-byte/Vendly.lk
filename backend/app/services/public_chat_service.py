@@ -150,6 +150,7 @@ from app.services.shopping_delivered_estimate import (
 )
 from app.services.shopping_exterior_span import (
     exterior_span_locale, exterior_span_question, exterior_span_reply, exterior_span_targets,
+    exterior_three_model_names, exterior_unresolved_third,
 )
 from app.services.shopping_holding_capacity import (
     holding_capacity_locale, holding_capacity_question, holding_capacity_reply, holding_capacity_target,
@@ -4229,19 +4230,27 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                                   remember_for_ai=False)
                 return {**metadata, "message": pair_reply, "readOnlyMenu": True}
 
-        if exterior_span_question(message):
+        comparison_names = exterior_three_model_names(message)
+        span_question = exterior_span_question(message)
+        if comparison_names or span_question:
             span_catalogue = (money_catalog or session_catalog(database, session))["products"]
-            span_items = exterior_span_targets(
-                message, exact_product_mentions(message, span_catalogue), session.get("lastShownProductIds"),
-            )
+            latest_span_ids = session.get("lastShownProductIds")
             span_locale = turn_reply_locale() or exterior_span_locale(
                 message, variant_choice_locale(
                     message, session.get("replyLocale") or session.get("language", "en"),
                 ),
             )
-            if span_reply := exterior_span_reply(message, span_items, span_locale, lambda line, item_id: any(
-                item["id"] != item_id for item in exact_product_mentions(line, span_catalogue)
-            )):
+            span_reply = None
+            if comparison_names and exterior_unresolved_third(comparison_names, span_catalogue, latest_span_ids):
+                span_reply = conversation_text("comparison-unresolved-listing", span_locale)
+            elif span_question:
+                span_items = exterior_span_targets(
+                    message, exact_product_mentions(message, span_catalogue), latest_span_ids,
+                )
+                span_reply = exterior_span_reply(message, span_items, span_locale, lambda line, item_id: any(
+                    item["id"] != item_id for item in exact_product_mentions(line, span_catalogue)
+                ))
+            if span_reply:
                 metadata = {"action": "conversation", "state": current_state, "language": coarse_language(span_locale)}
                 save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
                                   remember_for_ai=False)

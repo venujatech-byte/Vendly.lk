@@ -6,6 +6,7 @@ from app.services.shopping_device_runtime import device_model_reference
 from app.services.shopping_holding_capacity import (
     _MODEL_EXTENSION, _OTHER_HEADING, _PRIMARY_HEADING, _UNIDENTIFIED_HEADING, _clean, _label_spans,
 )
+from app.services.text import word_characters
 from app.services.whatsapp_messages import conversation_text
 
 
@@ -47,6 +48,20 @@ athule dala eka ekai eke epa gana kiyanna nemei newei pita palala puluwanda spac
 எவ்வளவு அலமாரிக்குள் வைக்க இரண்டுக்கும் வெளிப்புற அகலம் அளவு விட்டம் கைப்பிடியையும் சேர்த்து சொல்லுங்க
 """.casefold().split())
 _JOIN = re.compile(r"(?<!\S)(?:and|or|saha|ho|සහ|හෝ|மற்றும்|அல்லது|&)(?=\s|$|[,.?])", re.I)
+# Only an explicit list of three models for an exterior-width comparison.
+_THREE_MODEL_FORM = (
+    re.compile(r"^(?:please )?compare the (?:outside|outer|external|exterior) widths? of (?P<names>.+)$", re.I),
+    re.compile(r"^(?P<names>.+) (?:කියන )?තුනේ(?:ම)? පිටත පළල සසඳන්න$"),
+    re.compile(r"^(?P<names>.+) thuna(?:ma)? pita palala (?:sasandanna|sasadanna)$", re.I),
+    re.compile(r"^(?P<names>.+) ஆகியவற்றின் வெளிப்புற அகல(?:ம்|த்தை) ஒப்பிடு(?:ங்கள்)?$"),
+)
+_OPERAND_SEPARATOR = re.compile(r"\s*,?\s+(?:and|saha|සහ|மற்றும்)\s+|\s*,\s*", re.I)
+_NON_MODEL_WORDS = frozenset("""
+after as at before budget courier day delivery difference excluding fit fits for how i in include including
+into is less mine model more my not now one ones only other please price rank same second shelf shipping
+show shown size stock that the their these this to warranty what when which width will with without
+kalin nemei විතරයි කලින් ඕනේ නෙවෙයි ඒක முன்னால் மட்டும்
+""".split())
 _QUALIFIERS = {
     "rim": re.compile(r"\brim\b|දාරය|விளிம்பு", re.I),
     "rails": re.compile(r"\b(?:side )?rails\b|රේල්|தண்டுகள்", re.I),
@@ -97,6 +112,51 @@ def exterior_span_question(message):
     return bool(_OUTSIDE_FIELD.search(text) and _ASK.search(text) and not _OTHER.search(text)
                 and len(re.findall(r"[?？]", text)) <= 1
                 and (not _INSIDE.search(text) or _INSIDE_ONLY_EXCLUSION.search(text)))
+
+
+def exterior_three_model_names(message):
+    """Return the bounded list text, without loading the catalogue on unrelated turns."""
+    if not isinstance(message, str) or len(message) > 250:
+        return None
+    text = _clean(message).rstrip("?.!？")
+    if _OTHER.search(text) or _INSIDE.search(text):
+        return None
+    for pattern in _THREE_MODEL_FORM:
+        if match := pattern.fullmatch(text):
+            return match["names"]
+    return None
+
+
+def exterior_unresolved_third(names, products, latest):
+    """Detect one unresolved operand, never fill it from a shared model word."""
+    if not isinstance(latest, list) or len(latest) < 2:
+        return False
+    spans = [span.span() for item in products for span in _label_spans(names, item)]
+    separators = [match for match in _OPERAND_SEPARATOR.finditer(names) if not any(
+        start <= match.start() and match.end() <= end for start, end in spans
+    )]
+    if len(separators) != 2:
+        return False
+    first, second = separators
+    operands = names[:first.start()], names[first.end():second.start()], names[second.end():]
+    labels = [(item["id"], word_characters(label).split()) for item in products
+              for label in (item.get("name"), item.get("shortCode")) if label]
+    bound, unresolved = set(), 0
+    for operand in operands:
+        tokens = word_characters(operand).split()
+        token_set = set(tokens)
+        exact = {ident for ident, label in labels if label == tokens}
+        if len(exact) == 1:
+            bound.update(exact)
+        elif (not exact and 2 <= len(tokens) <= 6 and token_set.isdisjoint(_NON_MODEL_WORDS)
+              and all(any(char.isalpha() for char in word) for word in tokens)
+              and all(char.isalnum() or char in " -'’‐‑" or unicodedata.category(char)[0] == "M" for char in operand)
+              and not any(token_set.issubset(label) for _, label in labels)):
+            unresolved += 1
+        else:
+            # An actual alias/ambiguous alias or a non-model phrase is outside this guard.
+            return False
+    return unresolved == 1 and len(bound) == 2 and all(ident in latest for ident in bound)
 
 
 def exterior_span_locale(message, fallback):

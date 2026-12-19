@@ -72,6 +72,12 @@ CONVERSATION_TEXT = {
         "ඒ විස්තරේ අපේ listing එකේ සඳහන් වෙලා නැහැ.",
         "அந்த விவரம் எங்கள் பட்டியலில் இல்லை.",
     ),
+    "comparison-unresolved-listing": (
+        "I can match two of those models in this shop, but not the other one. What’s its exact listing name or code?",
+        "ඔයා සඳහන් කළ මාදිලි දෙකක් මේ කඩේ ලැයිස්තුවේ තියෙනවා. අනිත් එකේ ලැයිස්තුවේ හරි නම හෝ කේතය කියන්න පුළුවන්ද?",
+        "நீங்கள் சொன்ன மாடல்களில் இரண்டை இந்தக் கடையின் பட்டியலில் கண்டேன். "
+        "மற்ற மாடலின் சரியான பட்டியல் பெயர் அல்லது குறியீட்டைச் சொல்ல முடியுமா?",
+    ),
     "seller-specs": (
         "Here’s what our listing says.", "අපේ listing එකේ තියෙන්නේ මෙහෙමයි.",
         "எங்கள் பட்டியலில் உள்ள விவரங்கள் இதோ.",
@@ -534,6 +540,8 @@ ROMANIZED_SHOP_TEXT = {
     "declined": "Hari, wena monawada danaganna one?",
     "partial": "Ithuru tika thama hariyatama kiyanna ba.",
     "unknown": "E detail eka ape listing eke sadahan wela na.",
+    "comparison-unresolved-listing": "Oya kiwwa models deka me shop eke listing wala thiyenawa. "
+                                    "Anith model eke hari listing name eka hari code eka hari denna puluwanda?",
     "seller-specs": "Ape listing eke thiyenne mehemai.",
     "in-stock": "{product} eka stock thiyenawa.",
     "out-of-stock": "{product} eka dan stock na.",
