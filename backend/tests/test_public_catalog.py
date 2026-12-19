@@ -804,9 +804,9 @@ def test_a_request_to_pay_by_transfer_is_recognised():
 
 
 def test_bank_details_are_laid_out_so_a_transfer_is_possible():
-    from app.services.public_chat_service import bank_details_message
+    from app.services.private_payment_reply import confirmed_bank_transfer_text
 
-    message = bank_details_message(
+    message = confirmed_bank_transfer_text(
         {
             "bankName": "Commercial Bank",
             "branch": "Nugegoda",
@@ -814,23 +814,23 @@ def test_bank_details_are_laid_out_so_a_transfer_is_possible():
             "accountNumber": "8001234567",
             "instructions": "Send the slip on WhatsApp.",
         },
-        "VS Tech Store",
+        "VD-FICTION-00007", 475025, deposit=True, locale="en",
     )
 
     assert "Commercial Bank" in message
     assert "8001234567" in message
     assert "Send the slip on WhatsApp." in message
     # The customer has to be told what happens to the rest of the money.
-    assert "cash on delivery" in message
+    assert "balance on delivery" in message
 
 
 def test_a_seller_with_no_bank_details_produces_nothing():
-    from app.services.public_chat_service import bank_details_message
+    from app.services.private_payment_reply import confirmed_bank_transfer_text
 
-    # The caller falls back to a "cash on delivery only" reply rather than
-    # sending a half-empty account block.
-    assert bank_details_message({}, "VS Tech Store") == ""
-    assert bank_details_message({"instructions": "hi"}, "VS Tech Store") == ""
+    # A partial record is not usable private transfer instructions.
+    assert confirmed_bank_transfer_text({}, "VD-FICTION", 475025, deposit=False, locale="en") == ""
+    assert confirmed_bank_transfer_text({"instructions": "hi"}, "VD-FICTION", 475025,
+                                        deposit=False, locale="en") == ""
 
 
 def test_half_and_full_transfers_are_told_apart():

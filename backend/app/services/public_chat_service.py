@@ -76,6 +76,10 @@ from app.services.order_service import (
     update_order,
     update_order_status,
 )
+from app.services.private_payment_reply import (
+    bank_transfer_question, confirmed_bank_transfer_text, details_after_checkout,
+    explicit_payment_purchase, payment_reply_locale, safe_public_payment_policy,
+)
 from app.services.public_checkout_help import (
     CHECKOUT_HELP, CHECKOUT_QUANTITY_HELP, checkout_help_locale, checkout_quantity_help_locale,
 )
@@ -1069,41 +1073,6 @@ def catalog_business_name(database, business_id):
         return "the seller"
 
     return (snapshot.to_dict() or {}).get("name") or "the seller"
-
-
-def bank_details_message(bank, business_name="", *, confirmed=False):
-    """Lay out the seller's account so a customer can actually transfer to it."""
-    lines = [
-        line
-        for line in (
-            f"Bank: {bank.get('bankName', '')}" if bank.get("bankName") else "",
-            f"Branch: {bank.get('branch', '')}" if bank.get("branch") else "",
-            f"Account name: {bank.get('accountName', '')}" if bank.get("accountName") else "",
-            f"Account number: {bank.get('accountNumber', '')}" if bank.get("accountNumber") else "",
-        )
-        if line
-    ]
-
-    if not lines:
-        return ""
-
-    if confirmed:
-        return "\n".join(filter(None, [*lines, bank.get("instructions")]))
-
-    parts = [
-        f"You can pay {business_name} by bank transfer.",
-        " ".join(lines) + ".",
-    ]
-
-    if bank.get("instructions"):
-        parts.append(bank["instructions"])
-
-    parts.append(
-        "Tell me whether you are sending the full amount or only a part - the "
-        "balance is collected as cash on delivery. I will note it on your order "
-        "so the seller can check for your transfer.",
-    )
-    return " ".join(parts)
 
 
 FULL_DEPOSIT_PHRASES = (
@@ -3524,6 +3493,41 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                      is_cancel_order_request(message))):
         parcel_estimate = parcel_estimate_request(message)
     is_meta_chat = session.get("channel") in META_CHAT_CHANNELS
+    transfer_question = bank_transfer_question(message)
+    existing_order_number = order_number_in_message(message)
+    policy_question = not existing_order_number and (
+        is_payment_methods_question(message) or match_store_policy_question(message.casefold()) == "paymentMethods"
+    )
+    payment_purchase = (transfer_question or policy_question) and explicit_payment_purchase(message)
+    if (current_state in {"browsing", "clarifying-scope", "quoting-district", "completed"}
+            and (transfer_question or policy_question) and not payment_purchase
+            and not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id
+                     or payload.get("overviewProductId") or is_cancel_order_request(message))):
+        # Browsing payment help only reads the public seller terms. Do not read a
+        # private account record, adopt a cart/draft or add this turn to AI history.
+        public_policy = safe_public_payment_policy(
+            (session_catalog(database, session)["business"].get("storefrontPolicyAnswers") or {}).get("paymentMethods")
+        )
+        locale = payment_reply_locale(message, stored=session.get("replyLocale") or session.get("language", "en"),
+                                      preferred=turn_reply_locale())
+        confirmed_order = current_state == "completed" and bool(session.get("orderId"))
+        if confirmed_order and transfer_question and not policy_question:
+            reply = details_after_checkout(locale, private_link=is_meta_chat, confirmed_order=True)
+        elif public_policy and not existing_order_number:
+            reply = f"{conversation_text('payment-policy', locale)}\n\n{public_policy}"
+        elif policy_question:
+            reply = conversation_text("payment-policy-unknown", locale)
+        else:
+            reply = details_after_checkout(locale, private_link=is_meta_chat)
+        action = "show-bank-details" if transfer_question and not policy_question else "conversation"
+        metadata = {"action": action, "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message,
+                          session=session, remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                          session=session, remember_for_ai=False,
+                          session_updates={"replyLocale": locale})
+        return {"message": reply, **metadata}
+
     whatsapp_webhook = is_meta_chat and has_request_context() and getattr(g, "whatsapp_pilot", False)
     shopping_ai_enabled = whatsapp_webhook and (
         session.get("channel") == "messenger" or current_app.config.get("WHATSAPP_SHOPPING_AI_ENABLED", True)
@@ -3640,7 +3644,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if has_request_context():
         g.chat_style = business.get("chatStyle", "friendly")
         g.chat_length = business.get("chatLength", "balanced")
-    policy_answers = business.get("storefrontPolicyAnswers") or {}
+    policy_answers = dict(business.get("storefrontPolicyAnswers") or {})
+    if "paymentMethods" in policy_answers:
+        policy_answers["paymentMethods"] = safe_public_payment_policy(policy_answers["paymentMethods"])
     policy_notes = business.get("storefrontFaq", "")
     store_policies = "\n\n".join(
         f"Q: {question}\nA: {policy_answers[topic]}"
@@ -3869,7 +3875,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                                      or linked_product_id or overview_id or whatsapp_button or private_input))
     explicit_payment_policy = (
         current_state in {"browsing", "completed"} and not checkout_reply
-        and not whatsapp_button and not order_number_in_message(message)
+        and not (whatsapp_button or payment_purchase or existing_order_number)
         and is_payment_methods_question(message)
     )
     # One AI call reads the whole sentence for both intent and language, so a
@@ -3982,6 +3988,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         is_comparison=False,
         comparison_markdown=None,
         preserve_checkout=False,
+        remember_reply_for_ai=True,
     ):
         state = next_state or current_state
         # Every deterministic reply is written in English in this file, so this
@@ -4062,7 +4069,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             localized_message,
             msg_metadata,
             session=session,
-            remember_for_ai=not (private_reply or private_values or private_input),
+            remember_for_ai=remember_reply_for_ai and not (private_reply or private_values or private_input),
         )
         changes = {
             "updatedAt": firestore.SERVER_TIMESTAMP,
@@ -4858,7 +4865,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         saved_answer = policy_answers.get(policy_topic)
         if not saved_answer and policy_topic == "openingHours":
             saved_answer = (business.get("storeLocation") or {}).get("openingHours")
-        if not use_delivery_quote and (saved_answer or ((policy_topic or intent_is("policy_question")) and store_policies)):
+        if (not use_delivery_quote and not (payment_purchase and policy_topic == "paymentMethods")
+                and (saved_answer or ((policy_topic or intent_is("policy_question")) and store_policies))):
             policy_text = (
                 f"Q: {STORE_POLICY_QUESTIONS[policy_topic]}\nA: {saved_answer}" if saved_answer else store_policies
             )
@@ -5251,6 +5259,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                                "choose-payment", next_state="choosing-payment")
 
         customer_draft["paymentChoice"] = chosen
+        if chosen == "bank-half":
+            customer_draft["depositChoice"] = "part"
+        elif chosen == "bank-full":
+            customer_draft["depositChoice"] = "full"
+        else:
+            customer_draft.pop("depositChoice", None)
 
         item_text = ", ".join(
             f"{item['quantity']} × {item['productName']}"
@@ -5660,7 +5674,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
 
     if (
-        customer_draft.get("paymentMethod") == "deposit"
+        current_state not in {"browsing", "clarifying-scope", "quoting-district"}
+        and customer_draft.get("paymentMethod") == "deposit"
         and not customer_draft.get("depositChoice")
         and deposit_choice(message)
         and not is_deposit_request(message)
@@ -5697,36 +5712,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             is_translated=True,
         )
 
-    if is_deposit_request(message) or intent_is("payment_question"):
-        business_document = (
-            database.collection("businesses").document(session["businessId"]).get()
-        )
-        bank = (business_document.to_dict() or {}).get("bankDetails") or {}
-        # Account details and receipt uploads belong on the private Vendly page.
-        if is_meta_chat and bank.get("accountNumber"):
-            return respond("Choose bank transfer at checkout. Vendly will then send your private payment link.",
-                           "show-bank-details", next_state=current_state)
-        details = (
-            "" if is_meta_chat or not bank.get("accountNumber")
-            else bank_details_message(bank, catalog["business"].get("name", "the seller"))
-        )
-
-        if details:
-            # Remember the choice so the order records it and the seller knows
-            # to watch for a transfer.
-            customer_draft["paymentMethod"] = "deposit"
-            stated = deposit_choice(message)
-            if stated:
-                customer_draft["depositChoice"] = stated
-            return respond(details, "show-bank-details", next_state=current_state)
-
-        # Missing bank credentials don't establish a seller-wide COD policy.
-        # Quote any published policy verbatim, without inventing restrictions.
-        reply_locale = shopping_reply_language(language, message)
-        text = conversation_text("bank-transfer-not-listed", reply_locale)
-        if policy := policy_answers.get("paymentMethods"):
-            text += f"\n\n{policy}"
-        return respond(text, "show-order-info", next_state=current_state, is_translated=True)
+    if not payment_purchase and (transfer_question or intent_is("payment_question")):
+        # A provider-inferred payment topic is not permission to retrieve bank
+        # credentials or to change the shopper's payment method.
+        reply_locale = payment_reply_locale(message, stored=language, preferred=preferred_locale)
+        language = coarse_language(reply_locale)
+        policy = safe_public_payment_policy(policy_answers.get("paymentMethods"))
+        answer = (f"{conversation_text('payment-policy', reply_locale)}\n\n{policy}" if policy
+                  else details_after_checkout(reply_locale, private_link=is_meta_chat,
+                                              confirmed_order=current_state == "completed" and bool(session.get("orderId"))))
+        return respond(answer, "conversation", is_translated=True,
+                       preserve_checkout=True, remember_reply_for_ai=False)
 
     if wants_to_cancel and session.get("orderId"):
         order_to_cancel = latest_order_for_session(database, session)
@@ -6489,6 +6485,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     technical_enquiry = current_state == "browsing" and not whatsapp_button and is_pre_purchase_technical_question(message)
     wants_to_order = not (wants_details or technical_enquiry or (not new_target and (price_objection or dissatisfied))) and (
         any(phrase in lowered_message for phrase in ORDER_INTENT_PHRASES)
+        or payment_purchase
         or intent_is("start_order")
     ) and not intent_is("product_question")
     ordinal_order = None
@@ -8189,25 +8186,18 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
         # once; the chat is where the customer goes back to find the account
         # number when they are actually at their banking app.
         if bank_details.get("accountNumber"):
-            details = bank_details_message(bank_details, confirmed=True)
-            balance_line = (
-                f"Please transfer LKR {order.get('totalAmountMinor', 0) / 100:,.2f} "
-                f"for order {order.get('orderNumber', '')}."
-                if order_payload.get("paymentMethod") != "deposit"
-                else f"Please transfer the agreed amount for order {order.get('orderNumber', '')}. "
-                "The courier collects the balance on delivery."
-            )
-            message = translate_chat_message(
-                f"{balance_line}\n\n{details}\n\n"
-                "After paying, upload a photo of your receipt and enter the amount you transferred. "
-                "The seller will verify the payment.",
-                session.get("language", "en"),
+            reply_locale = payment_reply_locale(stored=session.get("language", "en"),
+                                                 preferred=session.get("replyLocale"))
+            message = confirmed_bank_transfer_text(
+                bank_details, order.get("orderNumber", ""), order.get("totalAmountMinor"),
+                deposit=order_payload.get("paymentMethod") == "deposit", locale=reply_locale,
             )
             payment_request = {"orderId": order["id"], "orderNumber": order.get("orderNumber", "")}
             confirmation["paymentRequest"] = {**payment_request, "message": message}
             save_chat_message(
                 session_snapshot.reference, "assistant", message,
                 {"action": "show-bank-details", "orderId": order["id"], "paymentRequest": payment_request},
+                remember_for_ai=False,
             )
 
     return confirmation

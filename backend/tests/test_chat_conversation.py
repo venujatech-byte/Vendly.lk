@@ -925,15 +925,15 @@ BANK = {
 }
 
 
-def test_asking_to_pay_by_transfer_sends_the_account_and_records_the_intent(chat):
+def test_browsing_asking_to_pay_by_transfer_does_not_send_account_or_record_intent(chat):
     chat.bank = BANK
 
     reply = chat.say("can I do a bank transfer?")
 
-    assert "8001234567" in reply["message"]
-    assert "Commercial Bank" in reply["message"]
-    # Recorded so the order carries it and the seller watches for the money.
-    assert chat.session["customerDraft"]["paymentMethod"] == "deposit"
+    assert "8001234567" not in reply["message"]
+    assert "Commercial Bank" not in reply["message"]
+    assert "only after the order is confirmed" in reply["message"]
+    assert not chat.session["customerDraft"].get("paymentMethod")
 
 
 @pytest.mark.parametrize("details", [{}, {"bankName": "Test Bank"}])
@@ -943,7 +943,7 @@ def test_missing_or_incomplete_bank_details_do_not_imply_cod_only(chat, details)
     reply = chat.say("can I do a bank transfer?")
 
     # Never send a half-empty account block or guess the seller's payment restrictions.
-    assert "don’t have the shop’s bank details" in reply["message"]
+    assert "only after the order is confirmed" in reply["message"]
     assert "cash on delivery only" not in reply["message"].casefold()
     assert "Test Bank" not in reply["message"]
     assert chat.session["customerDraft"].get("paymentMethod") is None
@@ -1057,15 +1057,17 @@ def test_the_stated_deposit_amount_is_captured_and_sent_to_the_order(chat, monke
              productQuery="GM2 pro", quantity=2, quantityMode="total")
     chat.say("can I do a bank transfer?")
 
-    reply = chat.say("just half")
-
-    assert chat.session["customerDraft"]["depositChoice"] == "part"
-    assert "balance on delivery" in reply["message"]
+    chat.say("just half")
+    assert not chat.session["customerDraft"].get("depositChoice")
 
     for line in ["that's all", "Nimal", "0771234567", "skip", "No. 45 Park Road",
-                 "Colombo", "Nugegoda", "skip", "half bank transfer",
-                 "confirm order"]:
+                 "Colombo", "Nugegoda", "skip"]:
         chat.say(line, intent="finished_selecting" if line == "that's all" else None)
+    assert chat.state == "choosing-payment"
+    reply = chat.say("half bank transfer")
+    assert chat.session["customerDraft"]["depositChoice"] == "part"
+    assert "balance on delivery" in reply["message"]
+    chat.say("confirm order")
 
     assert created[0]["depositChoice"] == "part"
     assert created[0]["paymentMethod"] == "deposit"
@@ -1101,17 +1103,21 @@ def test_chat_shows_the_new_price_before_accepting_confirmation(chat, monkeypatc
     assert create.call_args.kwargs["confirmed_amounts"]["subtotalMinor"] == 500000
 
 
-def test_a_full_transfer_is_captured_as_full(chat):
+def test_a_full_transfer_is_captured_only_during_payment_selection(chat):
     chat.bank = BANK
     chat.say("can I do a bank transfer?")
-
-    reply = chat.say("I will send the full amount")
+    chat.say("I will send the full amount")
+    assert not chat.session["customerDraft"].get("depositChoice")
+    chat.session.update(state="choosing-payment", cart=[{"variantId": "v-buds", "quantity": 1}],
+                        customerDraft={"name": "Fictional Buyer", "phoneNumber": "0700000123",
+                                       "address": {"line1": "Fictional Lane", "city": "Colombo", "district": "Colombo"}})
+    reply = chat.say("full bank transfer")
 
     assert chat.session["customerDraft"]["depositChoice"] == "full"
-    assert "the full amount" in reply["message"]
+    assert reply["state"] == "awaiting-confirmation" and "full bank transfer" in reply["message"]
 
 
-def test_the_amount_question_is_only_asked_once(chat):
+def test_a_browsing_amount_is_not_saved_or_reused(chat):
     chat.bank = BANK
     chat.say("can I do a bank transfer?")
     chat.say("full")
@@ -1119,7 +1125,7 @@ def test_the_amount_question_is_only_asked_once(chat):
     # A later unrelated message must not be re-read as an amount.
     reply = chat.say("do you have GM2 pro?", intent="product_question")
 
-    assert chat.session["customerDraft"]["depositChoice"] == "full"
+    assert not chat.session["customerDraft"].get("depositChoice")
     assert "Noted" not in reply["message"]
 
 
@@ -1170,11 +1176,11 @@ def test_the_confirmation_step_offers_both_ways_out(chat):
     assert reply["suggestions"] == ["confirm-order", "change-order"]
 
 
-def test_bank_details_offer_the_two_amounts(chat):
+def test_browsing_bank_help_does_not_offer_payment_actions(chat):
     chat.bank = BANK
     reply = chat.say("can I do a bank transfer?")
 
-    assert reply["suggestions"] == ["pay-full", "pay-part"]
+    assert not {"pay-full", "pay-part"} & set(reply.get("suggestions", []))
 
 
 def test_a_completed_order_offers_order_actions(chat, monkeypatch):
@@ -1829,6 +1835,8 @@ def test_saved_policy_answers_work_with_a_product_selected(chat, monkeypatch, to
 
     if topic == "returns":
         assert reply["message"] == f"கடை வெளியிட்ட திருப்பித் தரும் விதிமுறைகள்:\n\n{answer}"
+    elif topic == "paymentMethods":
+        assert reply["message"] == f"Here’s what the shop lists for payment:\n\n{answer}"
     else:
         assert reply["message"] == answer
     assert reply["action"] == "conversation"
