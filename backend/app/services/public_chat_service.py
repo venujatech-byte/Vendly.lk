@@ -74,6 +74,7 @@ from app.services.courier_service import (
     available_waybill_sequence,
     district_display_name,
     district_first_kg_price,
+    exact_district_label,
     find_district_in_text,
     is_known_district,
     normalize_district,
@@ -6107,7 +6108,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # A delivery-price question is answered before the order-status check below,
     # because "delivery" is also a tracking word. Checkout and completed states
     # are excluded so a mid-checkout question cannot derail the collected draft.
-    named_district = find_district_in_text(message) or (
+    pending_district = exact_district_label(message) if current_state == "quoting-district" else None
+    named_district = pending_district or find_district_in_text(message) or (
         find_district_in_text(ai_intent["district"])
         if ai_intent.get("district")
         else None

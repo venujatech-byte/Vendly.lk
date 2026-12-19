@@ -1,3 +1,5 @@
+import unicodedata
+
 from collections import Counter
 from decimal import Decimal, ROUND_CEILING
 from io import BytesIO
@@ -113,6 +115,16 @@ def is_known_district(value):
         return normalize_district(value) in DISTRICT_SLUGS
     except ValueError:
         return False
+
+
+def exact_district_label(value):
+    """Resolve a whole district label, not a district mentioned in a sentence."""
+    label = unicodedata.normalize("NFC", str(value)).casefold().strip().rstrip(".!?。！？").strip()
+    label = " ".join(label.split())
+    if label in DISTRICT_ALIASES:
+        return DISTRICT_ALIASES[label]
+    key = label.replace(" ", "-")
+    return key if key in DISTRICT_SLUGS else None
 
 
 def find_district_in_text(value):
