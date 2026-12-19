@@ -94,6 +94,9 @@ from app.services.public_catalog_service import (
     get_public_store,
     public_product,
 )
+from app.services.local_order_status import (
+    is_linked_status_question, order_status_locale, recorded_order_status_text, status_reference_excluded,
+)
 from app.services.public_order_payment_read import asks_order_payment_status, order_payment_message
 from app.services.text import optional_text, required_text, word_characters
 from app.services.review_service import (
@@ -616,6 +619,34 @@ def order_information_message(order):
         )
     parts.append("Ask me about this order, or say 'another order' to shop again.")
     return " ".join(parts)
+
+
+def linked_order_status_reply(database, reference, session, original_message, question, *, preferred=None):
+    matches = list(ORDER_NUMBER_PATTERN.finditer(question))
+    numbers = {match.group(1).replace(" ", "-").upper() for match in matches
+               if not status_reference_excluded(question, match.start(), match.end())}
+    ambiguous = bool(matches and len(numbers) != 1)
+    order = None
+    if len(numbers) == 1:
+        order = session_order_by_number(database, session, next(iter(numbers)))
+        if order is None:
+            # Preserve the existing phone-ownership verification for unlinked references.
+            return None
+    elif not matches:
+        snapshot = (database.collection("businesses").document(session["businessId"])
+                    .collection("orders").document(session["orderId"]).get())
+        order = snapshot.to_dict() if snapshot.exists else None
+    locale = order_status_locale(question, stored=session.get("replyLocale") or session.get("language", "en"),
+                                preferred=preferred)
+    reply = recorded_order_status_text(order, locale, multiple=ambiguous)
+    state = session["state"]
+    metadata = {
+        "action": "show-order-info", "language": coarse_language(locale), "state": state,
+        "suggestions": chat_suggestions("show-order-info", state, bool(session.get("cart")), bool(session.get("orderId"))),
+    }
+    save_chat_message(reference, "customer", original_message, session=session, remember_for_ai=False)
+    save_chat_message(reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
+    return {**metadata, "message": reply, "product": None, "products": [], "cart": session.get("cart", [])}
 
 
 def linked_order_payment_reply(database, reference, session, message):
@@ -3509,6 +3540,26 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             and not (whatsapp_button or whatsapp_product_id or is_cancel_order_request(message))
             and asks_order_payment_status(message)):
         return linked_order_payment_reply(database, session_snapshot.reference, session, message)
+
+    if (session.get("state") == "completed" and session.get("orderId") and not session.get("aiPaused")
+            and not (whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or is_cancel_order_request(message) or is_explicit_new_order_request(message))):
+        status_request = parse_reply_request(message)
+        question = status_request.question or message
+        named_only = ORDER_NUMBER_PATTERN.fullmatch(question.strip().rstrip(".?!？"))
+        if ((is_linked_status_question(question, named=bool(ORDER_NUMBER_PATTERN.search(question))) or named_only)
+                and (not receipt_amount_pending or is_order_enquiry(question))
+                and not bank_transfer_question(question)):
+            status_reply = linked_order_status_reply(
+                database, session_snapshot.reference, session, message, question, preferred=status_request.locale,
+            )
+            if status_reply is not None:
+                return status_reply
+            # Do not give unlinked identifiers to the model on the route to phone verification.
+            private_input = True
+            if has_request_context():
+                g.shopping_private_input = True
+
     if receipt_amount_pending and not is_cancel_order_request(message) and not is_order_enquiry(message):
         return _answer_chat_receipt_amount(database, session_snapshot.reference, session, receipt_draft, message)
 
@@ -4343,6 +4394,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             **({"comparison": True, "comparisonMarkdown": comparison_markdown or ""}
                if is_comparison else {}),
         }
+
+    def respond_order_status(order):
+        nonlocal language
+        locale = order_status_locale(message, stored=session.get("replyLocale") or language, preferred=preferred_locale)
+        language = coarse_language(locale)
+        return respond(recorded_order_status_text(order, locale), "show-order-info", next_state="completed",
+                       is_translated=True, remember_reply_for_ai=False)
 
     if session.get("photoSearchUntil"):
         session_snapshot.reference.update({"photoSearchUntil": None})
@@ -5208,11 +5266,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 },
                 merge=True,
             )
-            return respond(
-                order_information_message(verified_order),
-                "show-order-info",
-                next_state="completed",
-            )
+            return respond_order_status(verified_order)
 
         if attempts >= MAX_ORDER_VERIFICATION_ATTEMPTS:
             session_snapshot.reference.set(
@@ -5258,11 +5312,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 owned_order = linked_order
 
         if owned_order:
-            return respond(
-                order_information_message(owned_order),
-                "show-order-info",
-                next_state="completed",
-            )
+            return respond_order_status(owned_order)
 
         # Anything else is someone else's number until the phone matches.
         session_snapshot.reference.set(
@@ -6090,12 +6140,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 },
                 merge=True,
             )
-            return respond(
-                order_information_message(latest_order),
-                "show-order-info",
-                next_state="completed",
-                response_products=[],
-            )
+            return respond_order_status(latest_order)
 
     if current_state == "completed" or session.get("status") == "completed":
         change_request = (
@@ -6180,22 +6225,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 ),
             )
 
-        order = latest_order_for_session(database, session)
-
-        if order:
-            response_message = order_information_message(order)
-        else:
-            response_message = (
-                "Your order has already been submitted. Ask me about that order, "
-                "or say 'another order' to shop again."
-            )
-
-        return respond(
-            response_message,
-            "show-order-info",
-            next_state="completed",
-            response_products=[],
-        )
+        return respond_order_status(latest_order_for_session(database, session))
 
     # The customer was asked which variant of a named product they want.
     if current_state == "awaiting-variant":
