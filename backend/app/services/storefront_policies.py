@@ -33,6 +33,77 @@ POLICY_QUESTION_PATTERNS = {
 }
 
 
+# Colloquial Sinhala "give it back" is a return, not a request to repeat
+# the previous answer. Require the phrase at a word boundary plus a question.
+_SINHALA_RETURN = re.compile(
+    r"(?:^|[\s,.;?!:])ආප(?:හු|සු)\s+(?:දෙන්න(?:ද)?|දෙන්නේ|දෙන්ඩ|භාර\s*දෙන්න(?:ද)?)(?=$|[\s,.;?!:])",
+)
+_SINHALA_RETURN_QUERY = re.compile(r"[?？]|දවස්|දින|කොච්චර|පු[ළල]ුවන්ද|හැකිද|ආප(?:හු|සු)\s+දෙන්නද")
+_REPEAT_REPLY = re.compile(r"(?:උත්තර(?:ය|ේ)?|පිළිතුර|පින්තූරය|reply|answer)\s+ආප(?:හු|සු)", re.I)
+
+_SHIPPING_FEE = re.compile(
+    r"\b(?:(?:courier|delivery|shipping)\s+(?:fees?|charges?|costs?)|return shipping|postage)\b"
+    r"|(?:කුරියර්|ඩිලිවරි|ඩෙලිවරි|බෙදාහැරීමේ)\s+ගාස්තු|(?:கூரியர்|டெலிவரி)\s+கட்டணம்",
+    re.I,
+)
+_WARRANTY_OR_INSPECTION = re.compile(
+    r"\b(?:warrant(?:y|ies)|inspection|defects?)\b|වගකීම|වගකීම්|පරීක්ෂ|දෝෂ|உத்தரவாத|பரிசோதனை|குறைபாடு",
+    re.I,
+)
+_SHIPPING_REIMBURSEMENT = re.compile(
+    r"\b(?:refund\w*|reimburs\w*|paid back|money back)\b"
+    r"|ආප(?:හු|සු)\s+(?:දෙන|ගෙවන|ලැබෙන)|திருப்பித்\s+தர",
+    re.I,
+)
+_FEE_RETURN_PHRASE = re.compile(
+    r"\b(?:courier|delivery|shipping)\s+(?:fee|charge|cost)\s+(?:eka\s+)?"
+    r"(?:got\s+|is\s+|was\s+)?return(?:ed)?\b",
+    re.I,
+)
+_REFUND_QUESTION = re.compile(
+    r"[?？]|\b(?:when|how|can|do|does|is|eligible|puluwanda|kawadda|kohomada)\b"
+    r"|කවදා|පුළුවන්ද|වෙන්නේ|எப்போது|எப்படி",
+    re.I,
+)
+_FEE_CONDITION_FOLLOWUP = re.compile(
+    r"^(?:(?:however|but|note(?: that)?)[,;:]?\s+)?"
+    r"(?:only (?:if|after|when)|(?:this|that) applies|(?:this|the (?:refund|reimbursement)) is subject to|"
+    r"(?:inspection|drop[- ]off) alone|මෙය අදාළ|පරීක්ෂාව පමණක්|இது பொருந்தும்)\b",
+    re.I,
+)
+
+
+def is_sinhala_return_question(message):
+    return bool(_SINHALA_RETURN.search(message) and _SINHALA_RETURN_QUERY.search(message)
+                and not _REPEAT_REPLY.search(message))
+
+
+def is_warranty_courier_refund_question(message):
+    """A returned inspection fee isn't a request for a new delivery quote."""
+    return bool(_SHIPPING_FEE.search(message) and _WARRANTY_OR_INSPECTION.search(message)
+                and (_SHIPPING_REIMBURSEMENT.search(message) or _FEE_RETURN_PHRASE.search(message))
+                and _REFUND_QUESTION.search(message))
+
+
+def warranty_courier_refund_evidence(text, *, warranty_scope=False):
+    """Quote the seller's own inspection-freight terms, not a guessed refund rule."""
+    lines = [line.strip() for line in re.split(r"\n+|(?<=[.!?])\s+", text or "") if line.strip()]
+    matches = []
+    for index, line in enumerate(lines):
+        if (not _SHIPPING_FEE.search(line)
+                or not (_SHIPPING_REIMBURSEMENT.search(line) or _FEE_RETURN_PHRASE.search(line))
+                or not (warranty_scope or _WARRANTY_OR_INSPECTION.search(line))):
+            continue
+        matches.append(line)
+        # A seller can put an important limitation in the sentence after the
+        # main rule ("Only after inspection …"). Keep it with the rule.
+        for condition in lines[index + 1:]:
+            if not _FEE_CONDITION_FOLLOWUP.search(condition):
+                break
+            matches.append(condition)
+    return " ".join(dict.fromkeys(matches))
+
+
 # Match availability questions, not "COD" alone: that can be a checkout
 # selection. Nor is a memory-card product question a payment enquiry.
 _PAYMENT_METHOD_QUESTION = re.compile(
@@ -82,5 +153,7 @@ def is_payment_methods_question(message):
 
 
 def match_store_policy_question(message):
+    if is_sinhala_return_question(message):
+        return "returns"
     return next((topic for topic, pattern in POLICY_QUESTION_PATTERNS.items() if re.search(pattern, message)),
                 "paymentMethods" if is_payment_methods_question(message) else "")

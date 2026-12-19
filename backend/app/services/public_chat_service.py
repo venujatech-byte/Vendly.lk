@@ -106,7 +106,8 @@ from app.services.shopper_language import (
     requested_language, set_turn_reply_locale, turn_reply_locale,
 )
 from app.services.storefront_policies import (
-    STORE_POLICY_QUESTIONS, is_payment_methods_question, match_store_policy_question,
+    STORE_POLICY_QUESTIONS, is_payment_methods_question, is_sinhala_return_question,
+    is_warranty_courier_refund_question, match_store_policy_question, warranty_courier_refund_evidence,
 )
 from app.services.whatsapp_messages import comparison_feature_rows, comparison_grid, conversation_text
 
@@ -2631,9 +2632,14 @@ def is_delivery_time_question(message):
     """
     text = str(message).casefold()
 
-    if not any(phrase in text for phrase in DELIVERY_TIME_PHRASES):
+    if (not any(phrase in text for phrase in DELIVERY_TIME_PHRASES)
+            or is_sinhala_return_question(text) or is_warranty_courier_refund_question(text)):
         return False
 
+    # The Sinhala send verbs start a word. Searching for "යව" anywhere
+    # matched the tail of "ස්වයංක්‍රීයව" (automatically) in stock-alert asks.
+    if re.search(r"(?:^|[\s.,!?;:(])(?:යව|එව)", text):
+        return True
     return any(
         word in text
         for word in (
@@ -2644,8 +2650,8 @@ def is_delivery_time_question(message):
             "arrive",
             "order",
             "ලැබෙ",
-            "යව",
             "ඩෙලිවරි",
+            "ඩිලිවරි",
             "டெலிவரி",
             "வர",
         )
@@ -2654,7 +2660,8 @@ def is_delivery_time_question(message):
 
 def is_delivery_fee_question(message):
     """Recognise a delivery-price question in English, Sinhala or Tamil."""
-    if item_quote_question(message):
+    if (item_quote_question(message) or is_warranty_courier_refund_question(message)
+            or is_sinhala_return_question(message)):
         return False
     text = str(message).casefold()
 
@@ -3742,6 +3749,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             and not (overview_id or whatsapp_button or whatsapp_product_id or private_input or
                      private_reply or session.get("orderId") or is_cancel_order_request(message))):
         item_quote = item_quote_question(message)
+    exact_policy_reply = (
+        current_state in {"browsing", "quoting-district", "completed"}
+        and not (overview_id or whatsapp_button or whatsapp_product_id or private_input
+                 or order_number_in_message(message) or is_cancel_order_request(message))
+    )
+    warranty_freight_request = exact_policy_reply and is_warranty_courier_refund_question(message)
+    sinhala_return_request = exact_policy_reply and is_sinhala_return_question(message)
     # An explicit checkout reply should take precedence over an AI guess.
     checkout_reply = current_state == "browsing" and bool(cart_summary) and is_finished_selecting_items(message)
     # Repair only a price/stock follow-up about the shortlist already shown.
@@ -3841,7 +3855,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     skip_intent = (comparison_index is not None or local_followup or overview_id or private_reply
                    or checkout_reply or whatsapp_button or budget_reply or explicit_payment_policy
                    or private_input or listing_question or listing_pick or listing_repair or direct_listing)
-    ai_intent = {} if skip_intent or item_quote else storefront_intent(
+    ai_intent = {} if skip_intent or item_quote or warranty_freight_request or sinhala_return_request else storefront_intent(
         message,
         products,
         current_state,
@@ -3907,8 +3921,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "si" if short_romanized else session.get("language", "en"),
             detected_language,
             allow_ai=comparison_index is None and not item_quote and not (
-                private_reply or checkout_reply or explicit_payment_policy or private_input
-                or listing_question or listing_pick or listing_repair or direct_listing
+                private_reply or checkout_reply or explicit_payment_policy or private_input or warranty_freight_request
+                or sinhala_return_request or listing_question or listing_pick or listing_repair or direct_listing
             ),
         )
 
@@ -4757,6 +4771,27 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         current_state = "browsing"
 
+
+    if warranty_freight_request or sinhala_return_request:
+        reply_locale = preferred_locale or shopping_reply_language(language, message)
+        if sinhala_return_request and not preferred_locale:
+            reply_locale = "si"
+        language = coarse_language(reply_locale)
+        if warranty_freight_request:
+            named = exact_product_mentions(message, products)
+            if not named:
+                selected_id = session.get("selectedProductId") or session.get("productId")
+                named = products_by_ids(products, [selected_id]) if selected_id else []
+            evidence = (warranty_courier_refund_evidence(named[0].get("description")) if len(named) == 1 else "")
+            evidence = (evidence or warranty_courier_refund_evidence(policy_answers.get("warrantyClaim"),
+                                                                   warranty_scope=True)
+                        or warranty_courier_refund_evidence(policy_answers.get("returns")))
+        else:
+            evidence = policy_answers.get("returns")
+        return respond(
+            evidence or conversation_text("unknown", reply_locale),
+            "conversation", is_translated=True, preserve_checkout=True,
+        )
 
     if explicit_payment_policy:
         reply_language = shopping_reply_language(language, message)
