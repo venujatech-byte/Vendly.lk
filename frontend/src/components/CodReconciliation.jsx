@@ -29,7 +29,9 @@ import {
   settlementAmountInputs,
   toMinor,
 } from "../services/codSettlementAmounts";
-import { editableCodEntries, formatCodDeliveredDate, formatCodMoney } from "../services/codSettlementHistory";
+import {
+  defaultCodSettlementDate, editableCodEntries, formatCodDeliveredDate, formatCodMoney,
+} from "../services/codSettlementHistory";
 import StatCard from "./StatCard";
 import TablePagination from "./TablePagination";
 import CustomSelect from "./CustomSelect";
@@ -48,10 +50,6 @@ const EMPTY_FORM = {
   isDisputed: false,
 };
 
-function getTodayIso() {
-  return new Date().toISOString().split("T")[0];
-}
-
 function CodReconciliation({ businessId, reconciliation, isLoading, error, onChange }) {
   const [filters, setFilters] = useState({ search: "", status: "all", courier: "all" });
   const [areMobileFiltersOpen, setAreMobileFiltersOpen] = useState(false);
@@ -64,7 +62,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
   // Bulk Modal State
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
   const [bulkSharedForm, setBulkSharedForm] = useState({
-    settlementDate: getTodayIso(),
+    settlementDate: defaultCodSettlementDate(),
     settlementReference: "",
     note: "",
     isDisputed: false,
@@ -149,7 +147,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
     setSaveError("");
     setForm({
       ...settlementAmountInputs(entry),
-      settlementDate: entry.settlementDate || getTodayIso(),
+      settlementDate: defaultCodSettlementDate(entry.settlementDate),
       settlementReference: entry.settlementReference || "",
       note: entry.note || "",
       isDisputed: entry.isDisputed,
@@ -182,7 +180,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
     if (!selectedEntries.length) return;
 
     setBulkSharedForm({
-      settlementDate: getTodayIso(),
+      settlementDate: defaultCodSettlementDate(),
       settlementReference: "",
       note: "",
       isDisputed: false,
@@ -623,7 +621,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                 />
               </label>
               <label>
-                Settlement date
+                Settlement date (Sri Lanka)
                 <input
                   type="date"
                   value={form.settlementDate}
@@ -734,7 +732,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
               {/* Shared Batch Inputs */}
               <div className="cod-bulk-shared-grid">
                 <label>
-                  Settlement Date
+                  Settlement date (Sri Lanka)
                   <input
                     type="date"
                     required

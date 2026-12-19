@@ -1,3 +1,5 @@
+import { ledgerToday } from "./ledgerCalendar.js";
+
 const sriLankaDate = new Intl.DateTimeFormat("en-LK", { timeZone: "Asia/Colombo" });
 const sriLankaInteger = new Intl.NumberFormat("en-LK");
 
@@ -5,6 +7,12 @@ export function formatCodDeliveredDate(value) {
   if (!value) return "";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "" : sriLankaDate.format(date);
+}
+
+export function defaultCodSettlementDate(savedDate, now) {
+  // A saved settlement date is already a calendar day. Only a new default
+  // needs converting from an instant to the business's Sri Lankan day.
+  return savedDate || ledgerToday(now);
 }
 
 export function editableCodEntries(entries) {
