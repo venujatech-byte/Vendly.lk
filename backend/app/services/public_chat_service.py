@@ -6189,11 +6189,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # because "delivery" is also a tracking word. Checkout and completed states
     # are excluded so a mid-checkout question cannot derail the collected draft.
     pending_district = exact_district_label(message) if current_state == "quoting-district" else None
-    named_district = pending_district or find_district_in_text(message) or (
-        find_district_in_text(ai_intent["district"])
-        if ai_intent.get("district")
-        else None
-    )
+    # A classifier can recognize the intent, but only the shopper's words or
+    # their saved address can establish the district used to quote a fee.
+    named_district = pending_district or find_district_in_text(message)
 
     if current_state == "quoting-district" and not named_district:
         # That reply was not a district after all. Handle it as a normal message.
