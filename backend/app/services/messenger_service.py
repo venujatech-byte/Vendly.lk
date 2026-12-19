@@ -8,7 +8,7 @@ import httpx
 
 from app.core.errors import ApiError
 from app.services.whatsapp_connection_service import seller_connection_config
-from app.services.whatsapp_service import graph_bad_request_error, handle_meta_message_event
+from app.services.whatsapp_service import confirmed_category_throttle, graph_bad_request_error, handle_meta_message_event
 from app.services.whatsapp_messages import render_order_receipt
 
 
@@ -142,12 +142,20 @@ def _reply_messages(reply):
     return messages
 
 
-def send_messenger_reply(settings, recipient, reply, event_ref):
+def send_messenger_reply(settings, recipient, reply, event_ref, *, category_menu=False):
     messages = _reply_messages(reply)
+    accepted_menu = set()
     try:
         for index, message in enumerate(messages):
-            event_ref.update({"reply": {"messengerMessages": messages[index:]}})
+            pending = {"reply": {"messengerMessages": messages[index:]}}
+            only_category_menu = (category_menu and len(messages) == 1
+                                  and set(message) == {"text", "quick_replies"})
+            if only_category_menu:
+                pending["categoryMenuRejected"] = False
+            event_ref.update(pending)
             response = _post_message(settings, recipient, message)
+            if only_category_menu and confirmed_category_throttle(response):
+                event_ref.update({"categoryMenuRejected": True})
             error = graph_bad_request_error(response)
             fallback = None
             if error.get("code") == 100 and not error.get("error_subcode"):
@@ -161,8 +169,11 @@ def send_messenger_reply(settings, recipient, reply, event_ref):
                 event_ref.update({"reply": {"messengerMessages": [fallback, *messages[index + 1:]]}})
                 response = _post_message(settings, recipient, fallback)
             response.raise_for_status()
+            if not fallback:
+                accepted_menu.update(choice["payload"] for choice in message.get("quick_replies", []))
     except (httpx.HTTPError, OSError, ValueError):
         raise ApiError("messenger_delivery_failed", "Messenger could not confirm the reply. Check the conversation before retrying.", 503) from None
+    return accepted_menu
 
 
 def send_messenger_seller_message(database, business_id, session, message):

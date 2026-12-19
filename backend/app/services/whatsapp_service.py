@@ -116,8 +116,8 @@ def _claim_event(database, sender_ref, event_ref, lease):
     @firestore.transactional
     def claim(transaction):
         event = event_ref.get(transaction=transaction).to_dict() or {}
-        if event.get("state") == "sent":
-            return "sent", "", None
+        if event.get("state") in {"sent", "superseded-category-menu"}:
+            return "sent", "", None, False, False
         sender = sender_ref.get(transaction=transaction).to_dict() or {}
         if sender.get("leaseUntil") and sender["leaseUntil"] > now:
             raise ApiError("messaging_busy", "Please retry this messaging event.", 503)
@@ -128,7 +128,8 @@ def _claim_event(database, sender_ref, event_ref, lease):
             transaction.set(event_ref, {"state": "processing", "expiresAt": now + timedelta(days=7)})
         # Event records from before replySessionId was introduced still use the current session.
         session_id = event.get("replySessionId", sender.get("sessionId")) if state == "ready" else sender.get("sessionId")
-        return state, event.get("reply", ""), session_id
+        return (state, event.get("reply", ""), session_id,
+                event.get("categoryBrowseMenu") is True, event.get("categoryMenuRejected") is True)
 
     return claim(database.transaction())
 
@@ -140,23 +141,30 @@ def _checkpoint_reply(database, sender_ref, event_ref, lease, reply, session_id)
         if sender.get("lease") != lease:
             raise ApiError("messaging_busy", "Please retry this messaging event.", 503)
         # Bind an unsent reply to the exact conversation that produced it.
-        transaction.update(event_ref, {"state": "ready", "reply": reply, "replySessionId": session_id})
+        pending = {"state": "ready", "reply": reply, "replySessionId": session_id}
+        if isinstance(reply, dict) and reply.get("categoryBrowseMenu") is True:
+            pending["categoryBrowseMenu"] = True
+        transaction.update(event_ref, pending)
         if sender.get("sessionId") != session_id or isinstance(reply, dict) and reply.get("preserveMenu"):
             return
         menu = reply.get("menu", {}) if isinstance(reply, dict) else {}
         minutes = 2 if any(choice.get("voicePreview") for choice in menu.values()) else 20
-        transaction.update(sender_ref, {"menu": menu,
+        transaction.update(sender_ref, {"menu": menu, "menuProviderAccepted": False,
                                         "menuExpiresAt": datetime.now(timezone.utc) + timedelta(minutes=minutes) if menu else None})
 
     checkpoint(database.transaction())
 
 
-def _release_event(database, sender_ref, lease):
+def _release_event(database, sender_ref, lease, *, session_id=None, accepted_menu=None):
     @firestore.transactional
     def release(transaction):
         sender = sender_ref.get(transaction=transaction).to_dict() or {}
         if sender.get("lease") == lease:
-            transaction.update(sender_ref, {"lease": None, "leaseUntil": None})
+            updates = {"lease": None, "leaseUntil": None}
+            if accepted_menu and sender.get("sessionId") == session_id and accepted_menu == set(sender.get("menu") or {}):
+                # A provider 2xx for these exact controls, not a buyer delivery receipt.
+                updates["menuProviderAccepted"] = True
+            transaction.update(sender_ref, updates)
 
     release(database.transaction())
 
@@ -418,6 +426,13 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
                 *(reply.get("followups") or []),
                 {"comparisonMediaId": media_id},
             ]
+    # Only an unadorned category chooser in response to ordinary browse text
+    # can be retired later. Product answers, handoffs and orders stay owed.
+    if (not action and response.get("state") == "browsing" and response.get("action") == "show-category"
+            and not (order or response.get("handoffOfferId") or response.get("comparison"))
+            and isinstance(reply, dict) and (reply.get("interactive") or {}).get("type") == "list"
+            and reply.get("menu") and not (reply.get("followups") or reply.get("photos"))):
+        reply["categoryBrowseMenu"] = True
     return reply
 
 
@@ -548,11 +563,45 @@ def graph_bad_request_error(response):
     return error if isinstance(error, dict) else {}
 
 
-def _send_reply(settings, recipient, reply, event_ref):
+def confirmed_category_throttle(response):
+    # Only a received, structured Graph throttle rejection qualifies. A
+    # timeout, a 5xx, an unreadable response or a format fallback does not.
+    if response.status_code != 429:
+        return False
+    try:
+        data = response.json()
+    except ValueError:
+        return False
+    error = data.get("error") if isinstance(data, dict) else None
+    return isinstance(error, dict) and type(error.get("code")) is int and error["code"] == 4
+
+
+def _superseded_category_menu(reply, sender):
+    active = sender.get("menu") or {}
+    expiry = sender.get("menuExpiresAt")
+    if (sender.get("menuProviderAccepted") is not True or not active or not isinstance(expiry, datetime)
+            or expiry <= datetime.now(timezone.utc) or not isinstance(reply, dict)):
+        return False
+    if "messengerMessages" in reply:
+        pending = reply["messengerMessages"]
+        if (not isinstance(pending, list) or len(pending) != 1 or not isinstance(pending[0], dict)
+                or set(pending[0]) != {"text", "quick_replies"} or not isinstance(pending[0]["quick_replies"], list)):
+            return False
+        old_choices = {choice.get("payload") for choice in pending[0]["quick_replies"] if isinstance(choice, dict)}
+    else:
+        if ((reply.get("interactive") or {}).get("type") != "list"
+                or reply.get("followups") or reply.get("photos")):
+            return False
+        old_choices = set(reply.get("menu") or {})
+    return bool(old_choices and old_choices.isdisjoint(active))
+
+
+def _send_reply(settings, recipient, reply, event_ref, *, category_menu=False):
     def rejected_format(response):
         code = graph_bad_request_error(response).get("code")
         return type(code) is int and code in {100, 131009, 131051, 131053}
 
+    accepted_menu = set()
     try:
         # Older queued galleries still use the photos field. New replies can mix text and photos.
         if isinstance(reply, str):
@@ -560,11 +609,18 @@ def _send_reply(settings, recipient, reply, event_ref):
         followups = reply.get("followups") or [{"photo": photo} for photo in reply.get("photos", [])]
         fallback = reply.get("fallback", "")
         if reply.get("interactive"):
+            if category_menu:
+                # Clear earlier definite evidence before a new, potentially
+                # unknown attempt; keep existing retry behavior for timeouts.
+                event_ref.update({"categoryMenuRejected": False})
             response = _post_message(settings, recipient, {"type": "interactive", "interactive": reply["interactive"]})
+            if category_menu and confirmed_category_throttle(response):
+                event_ref.update({"categoryMenuRejected": True})
             if fallback and rejected_format(response):
                 followups = [{"text": fallback}, *followups]
             else:
                 response.raise_for_status()
+                accepted_menu = set(reply.get("menu") or {})
         elif fallback:
             followups = [{"text": fallback}, *followups]
         messages = []
@@ -600,6 +656,7 @@ def _send_reply(settings, recipient, reply, event_ref):
     except (httpx.HTTPError, ValueError, OSError) as error:
         # Avoid logging provider bodies, customer messages or access tokens.
         raise ApiError("whatsapp_delivery_failed", "WhatsApp reply could not be delivered.", 503) from error
+    return accepted_menu
 
 
 def handle_meta_message_event(database, settings, message, business_id):
@@ -641,10 +698,11 @@ def handle_meta_message_event(database, settings, message, business_id):
     sender_ref = database.collection(f"{channel}Conversations").document(key)
     event_ref = sender_ref.collection(f"{channel}Events").document(hashlib.sha256(message_id.encode()).hexdigest())
     lease = secrets.token_hex(16)
-    state, reply, session_id = _claim_event(database, sender_ref, event_ref, lease)
+    state, reply, session_id, category_menu, category_rejected = _claim_event(database, sender_ref, event_ref, lease)
     if state == "sent":
         return
 
+    accepted_menu = None
     try:
         if state != "ready":
             if state == "processing":
@@ -661,6 +719,7 @@ def handle_meta_message_event(database, settings, message, business_id):
                     reply = (str(error) if error.code == "whatsapp_image_invalid" else
                              "Vendly could not finish that message. Ask for your order status or reply 'seller' for help.")
             _checkpoint_reply(database, sender_ref, event_ref, lease, reply, session_id)
+            category_menu = isinstance(reply, dict) and reply.get("categoryBrowseMenu") is True
         if reply is not None:
             # A seller may pause the conversation while a reply is being prepared or retried.
             current_sender = sender_ref.get().to_dict() or {}
@@ -673,12 +732,17 @@ def handle_meta_message_event(database, settings, message, business_id):
             if current_sender.get("sessionId") == session_id and (
                 not session_id or active_session and not active_session.get("aiPaused")
             ):
+                if state == "ready" and category_menu and category_rejected and _superseded_category_menu(reply, current_sender):
+                    # Retire only this obsolete, explicitly rejected chooser.
+                    # Do not report it as sent, replace the new menu, or rerun the turn.
+                    event_ref.update({"state": "superseded-category-menu", "reply": None, "replySessionId": None})
+                    return
                 if channel == "messenger":
                     from app.services.messenger_service import send_messenger_reply
 
-                    send_messenger_reply(settings, sender, reply, event_ref)
+                    accepted_menu = send_messenger_reply(settings, sender, reply, event_ref, category_menu=category_menu)
                 else:
-                    _send_reply(settings, sender, reply, event_ref)
+                    accepted_menu = _send_reply(settings, sender, reply, event_ref, category_menu=category_menu)
         event_ref.update({"state": "sent", "reply": None, "replySessionId": None})
     finally:
-        _release_event(database, sender_ref, lease)
+        _release_event(database, sender_ref, lease, session_id=session_id, accepted_menu=accepted_menu)
