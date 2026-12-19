@@ -56,6 +56,7 @@ from app.services.chat_payment_service import (
     parse_chat_transfer_amount,
     stage_chat_receipt,
 )
+from app.services.checkout_requote_text import checkout_requote_text
 from app.services.conditional_delivery_policy import (
     delivery_policy_locale, delivery_policy_reply, delivery_policy_request,
 )
@@ -6547,27 +6548,31 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     amounts = error.details
                     subtotal = amounts["subtotalMinor"]
                     delivery = amounts["deliveryFeeMinor"]
+                    previous_quote = customer_draft.get("confirmedAmounts") or {}
+                    amounts_changed = (previous_quote.get("subtotalMinor"), previous_quote.get("deliveryFeeMinor")) != (
+                        subtotal, delivery,
+                    )
                     customer_draft["confirmedAmounts"] = {
                         "subtotalMinor": subtotal,
                         "deliveryFeeMinor": delivery,
                         "courierId": amounts.get("courierId", ""),
                     }
                     customer_draft["explicitConfirmationRequired"] = True
-                    courier_label = f"Courier: {amounts['courierName']}\n" if amounts.get("courierName") else ""
                     # Use the transaction's prices in the storefront confirmation card.
                     for line in cart_summary:
                         price = amounts["unitPricesMinor"][line["variantId"]]
                         line["unitPriceMinor"] = price
                         line["lineTotalMinor"] = price * line["quantity"]
+                    quote_locale = payment_reply_locale(
+                        message, stored=session.get("replyLocale") or language, preferred=preferred_locale,
+                    )
+                    language = coarse_language(quote_locale)
                     return respond(
-                        "Please confirm the latest delivery and order total.\n"
-                        f"Items: {money_text(subtotal)}\n"
-                        f"Delivery: {money_text(delivery)}\n"
-                        f"{courier_label}"
-                        f"Total: {money_text(subtotal + delivery)}\n\n"
-                        "Reply 'confirm order' to submit, or 'change order' to edit.",
-                        "confirm-order",
-                        next_state="awaiting-confirmation",
+                        checkout_requote_text(subtotal, delivery, quote_locale,
+                                              courier_name=amounts.get("courierName") or "",
+                                              amounts_changed=amounts_changed),
+                        "confirm-order", next_state="awaiting-confirmation", is_translated=True,
+                        remember_reply_for_ai=False,
                     )
                 if error.code in {"courier_required", "courier_not_found", "invalid_courier",
                                   "waybill_range_exhausted"}:
