@@ -42,6 +42,14 @@ function money(amount) {
   return `LKR ${Number(amount || 0).toLocaleString("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+function paidAmountInMinorUnits(value, totalMinor) {
+  const text = value.trim();
+  if (!Number.isSafeInteger(totalMinor) || !/^(?:[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})$/.test(text)) return null;
+  const [whole, fraction = ""] = text.split(".");
+  const amount = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  return Number.isSafeInteger(amount) && amount > 0 && amount <= totalMinor ? amount : null;
+}
+
 function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
@@ -79,7 +87,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
     setCustomerId(""); setCustomer(emptyCustomer); setItems([]); setSearch("");
     setCategoryId(""); setSelectedProductId(""); setVariantQuantities({});
     setSource("dashboard"); setPrivateNote(""); setCourierId(""); setQuoteResult(null);
-    setDiscountAmount("0"); setPaymentMethod("cod"); setDepositAmount("0");
+    setDiscountAmount("0"); setPaymentMethod("cod"); setDepositAmount("0"); setReceiptFile(null);
     setIsCheckoutOpen(false); setReceiptOrder(null); setErrorMessage("");
 
     Promise.all([getCustomers(businessId), getProducts(businessId), getCouriers(businessId)])
@@ -168,6 +176,18 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
       : items.length > 0 && !(totalWeightGrams > 0) ? "Item weight unavailable"
         : couriers.length === 0 ? "No couriers configured" : "Needs items & district";
 
+  const deliveryFee = selectedQuote ? selectedQuote.deliveryFeeMinor / 100 : null;
+  const total = deliveryFee === null ? null : Math.max(0, subtotal - discount + deliveryFee);
+  const totalMinor = total === null ? null : Math.round(total * 100);
+  // Paid must describe money the seller explicitly says they received. Use
+  // whole cents to distinguish a real partial deposit from total payment.
+  const recordedAmountMinor = paymentMethod === "paid" ? paidAmountInMinorUnits(depositAmount, totalMinor) : null;
+  const paidAmount = (recordedAmountMinor ?? 0) / 100;
+  const partialPayment = recordedAmountMinor !== null && recordedAmountMinor < totalMinor;
+  const invalidPaidAmount = paymentMethod === "paid" && recordedAmountMinor === null;
+  const canConfirm = Boolean(selectedQuote) && !invalidPaidAmount;
+  const balanceDue = totalMinor === null ? null : (totalMinor - (recordedAmountMinor ?? 0)) / 100;
+
   // Keep the exact submitted controls current while file/customer requests
   // are pending. A closed/reopened form is a different submission.
   const submission = useMemo(() => (
@@ -180,8 +200,19 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
     return () => { currentSubmission.current = null; };
   }, [submission]);
 
+  function choosePaymentMethod(method) {
+    if (method !== "paid") setReceiptFile(null);
+    setPaymentMethod(method);
+  }
+
+  function clearBuyerPayment() {
+    setReceiptFile(null);
+    setDepositAmount("0");
+  }
+
   function chooseCustomer(event) {
     const id = event.target.value;
+    if (id !== customerId) clearBuyerPayment();
     setCustomerId(id);
     const selected = customers.find((row) => row.id === id);
     if (!selected) return;
@@ -195,12 +226,16 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   }
 
   function startNewCustomer() {
+    clearBuyerPayment();
     setCustomerId("");
     setCustomer(emptyCustomer);
   }
 
   function updateCustomer(event) {
     const { name, value } = event.target;
+    if (["name", "phoneNumber", "secondaryPhoneNumber", "email"].includes(name) && customer[name] !== value) {
+      clearBuyerPayment();
+    }
     if (name.startsWith("address.")) {
       const field = name.slice(8);
       setCustomer((current) => ({ ...current, address: { ...current.address, [field]: value } }));
@@ -275,13 +310,13 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
 
   async function createConfirmedOrder() {
     const isCurrent = () => submission && submission === currentSubmission.current;
-    if (!isCurrent() || submitting.current) return;
+    if (!canConfirm || !isCurrent() || submitting.current) return;
     submitting.current = true;
     setIsSaving(true);
     setErrorMessage("");
     try {
       // Read before any mutation and check the active review again afterward.
-      const receiptDataUrl = receiptFile ? await readAsDataUrl(receiptFile) : "";
+      const receiptDataUrl = recordedAmountMinor !== null && receiptFile ? await readAsDataUrl(receiptFile) : "";
       if (!isCurrent()) return;
       let finalCustomerId = customerId;
       if (!finalCustomerId) {
@@ -302,12 +337,10 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
         // is a promise with nothing received.
         paymentMethod: paymentMethod === "pending"
           ? "paid"
-          : paidAmount > 0 && paidAmount < total
-            ? "deposit"
-            : paymentMethod,
+          : partialPayment ? "deposit" : paymentMethod,
         paymentPending: paymentMethod === "pending",
-        depositAmount: paidAmount > 0 && paidAmount < total ? paidAmount : 0,
-        receiptImage: receiptDataUrl,
+        depositAmount: partialPayment ? paidAmount : 0,
+        ...(receiptDataUrl ? { receiptImage: receiptDataUrl } : {}),
         source,
         discountAmount,
         privateNote,
@@ -334,20 +367,6 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
       setIsSaving(false);
     }
   }
-
-  const deliveryFee = selectedQuote ? selectedQuote.deliveryFeeMinor / 100 : null;
-  const total = deliveryFee === null ? null : Math.max(0, subtotal - discount + deliveryFee);
-  // "Paid" means an amount the seller types, not the whole total: a customer
-  // who transferred half is paid, and the difference is what the courier
-  // collects. Nothing is assumed on their behalf.
-  // Rupees throughout this component - `total` is built from a delivery fee
-  // already divided by 100, and `money()` formats rupees. Reading the typed
-  // amount as minor units made every part payment clamp to the total, so a
-  // half payment was recorded as paid in full with nothing left to collect.
-  const paidAmount = total !== null && paymentMethod === "paid"
-    ? Math.min(Math.max(0, Number(depositAmount || 0)), total)
-    : 0;
-  const balanceDue = total === null ? null : Math.max(0, total - paidAmount);
 
   return <>
     <ModalShell
@@ -718,9 +737,9 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
               against a 33px track. */}
           <div className="order-summary__payment" role="radiogroup" aria-label="Payment method">
             <span className="order-summary__payment-legend">Payment method</span>
-            <label><input type="radio" name="payment" checked={paymentMethod === "cod"} onChange={() => setPaymentMethod("cod")} /><CreditCard size={16} /><span><strong>Cash on delivery</strong><small>The courier collects the whole total</small></span></label>
-            <label><input type="radio" name="payment" checked={paymentMethod === "pending"} onChange={() => setPaymentMethod("pending")} /><Clock size={16} /><span><strong>To be paid</strong><small>Waiting on a transfer - record it when it lands</small></span></label>
-            <label><input type="radio" name="payment" checked={paymentMethod === "paid"} onChange={() => setPaymentMethod("paid")} /><CheckCircle2 size={16} /><span><strong>Paid</strong><small>Money already received - enter how much</small></span></label>
+            <label><input type="radio" name="payment" checked={paymentMethod === "cod"} onChange={() => choosePaymentMethod("cod")} /><CreditCard size={16} /><span><strong>Cash on delivery</strong><small>The courier collects the whole total</small></span></label>
+            <label><input type="radio" name="payment" checked={paymentMethod === "pending"} onChange={() => choosePaymentMethod("pending")} /><Clock size={16} /><span><strong>To be paid</strong><small>Waiting on a transfer - record it when it lands</small></span></label>
+            <label><input type="radio" name="payment" checked={paymentMethod === "paid"} onChange={() => choosePaymentMethod("paid")} /><CheckCircle2 size={16} /><span><strong>Paid</strong><small>Money already received - enter how much</small></span></label>
           </div>
 
           {paymentMethod === "pending" && (
@@ -739,17 +758,24 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
                 <span>Amount received (LKR)</span>
                 <input
                   type="number"
-                  min="0"
-                  max={total ?? undefined}
+                  min="0.01"
+                  max={totalMinor === null ? undefined : totalMinor / 100}
                   disabled={!selectedQuote}
+                  aria-describedby={selectedQuote && invalidPaidAmount ? "seller-paid-amount-help" : undefined}
                   step="0.01"
                   value={depositAmount}
                   onChange={(event) => setDepositAmount(event.target.value)}
                 />
               </label>
-              <button type="button" disabled={!selectedQuote} onClick={() => total !== null && setDepositAmount(total.toFixed(2))}>
+              <button type="button" disabled={!selectedQuote || !(totalMinor > 0)}
+                onClick={() => totalMinor > 0 && setDepositAmount((totalMinor / 100).toFixed(2))}>
                 Paid in full
               </button>
+              {selectedQuote && invalidPaidAmount && (
+                <small id="seller-paid-amount-help">{totalMinor > 0
+                  ? "Enter the amount received, up to the order total, with no more than two decimal places."
+                  : "There is no amount to record as paid for this order."}</small>
+              )}
               <label className="order-summary__receipt">
                 <span>Payment receipt</span>
                 <div>
@@ -779,7 +805,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
             <span role={selectedQuote ? undefined : "status"}>{selectedQuote
               ? (paidAmount > 0 ? `Collect ${money(balanceDue)}` : money(total)) : quoteLabel}</span>
             {canRetryQuote && <button type="button" onClick={retryQuote}>Retry rates</button>}
-            <button type="button" onClick={createConfirmedOrder} disabled={isSaving || !selectedQuote}>{isSaving ? "Creating..." : "Create order"}</button>
+            <button type="button" onClick={createConfirmedOrder} disabled={isSaving || !canConfirm}>{isSaving ? "Creating..." : "Create order"}</button>
           </div>
         </footer>
       </Reveal>

@@ -73,7 +73,11 @@ def add_order(business_id):
     # Uploaded after the order exists, because the receipt is stored against
     # it. The same path the Record payment popup uses, so a payment entered at
     # creation and one entered later leave identical records.
-    if receipt:
+    # A COD or still-pending order has no recorded payment to file proof
+    # against. Ignore a stale file before storage, without failing the
+    # successful order after it has already committed.
+    paid_amount_minor = order.get("paidAmountMinor")
+    if receipt and type(paid_amount_minor) is int and paid_amount_minor > 0:
         asset = upload_review_data_url(
             receipt,
             business_id,
@@ -87,7 +91,7 @@ def add_order(business_id):
             order["id"],
             g.current_user["uid"],
             "",
-            order.get("paidAmountMinor", 0),
+            paid_amount_minor,
             receipt_asset=asset,
         )
 

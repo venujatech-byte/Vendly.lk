@@ -81,7 +81,7 @@ const words = (value) => Array.isArray(value) ? value.map(words).join("") : valu
 
 function host(t, products = fixtureProducts) {
   const saved = [], customerWrites = [], requested = [], created = [], file = [];
-  const props = { isOpen:true, businessId:"fixture-shop", business:{}, onClose(){}, onCreated:(order)=>created.push(order) };
+  const props = { isOpen:true, businessId:"fixture-shop", business:{}, onClose(){props.isOpen=false;}, onCreated:(order)=>created.push(order) };
   let cursor = 0, pending = [], tree;
   const slots = [], timers = new Map();
   let timer = 0;
@@ -112,7 +112,11 @@ function host(t, products = fixtureProducts) {
     },
     useRef(current) { const index=cursor++; return slots[index] ??= {current}; },
     useLayoutEffect:effect, useEffect:effect,
-    getCustomers:async()=>[{id:"fixture-customer",name:"Synthetic buyer",phoneNumber:"0700000000",defaultAddress:address}],
+    getCustomers:async()=>[
+      {id:"fixture-customer",name:"Synthetic buyer",phoneNumber:"0700000000",defaultAddress:address},
+      {id:"other-fixture-customer",name:"Second synthetic buyer",phoneNumber:"0700000001",
+        defaultAddress:{...address,city:"Galle",district:"Galle"}},
+    ],
     getProducts:async()=>products,
     getCouriers:async()=>[{id:"courier-a",status:"active"},{id:"courier-b",status:"active"}],
     recommendCouriers:(...args)=>{ const wait=defer(); requested.push({args,...wait}); return wait.p; },
@@ -148,10 +152,12 @@ function host(t, products = fixtureProducts) {
   };
   const button = (text) => find((n)=>n.type==="button" && words(n).includes(text));
   const clazz = (text) => find((n)=>n.props.className?.split(" ").includes(text));
-  const start = async() => {
-    render();await flush();render();
+  const chooseBuyer = (value) => {
     const select = find((n)=>n.type==="select" && words(n).includes("Search existing customer"));
-    select.onChange({target:{value:"fixture-customer"}});render();
+    select.onChange({target:{value}});render();
+  };
+  const start = async(id="fixture-customer") => {
+    render();await flush();render();chooseBuyer(id);
   };
   const add = (name) => {
     find((n)=>n.props.placeholder==="Search product name, SKU, or barcode...").onChange({target:{value:name}});
@@ -169,8 +175,14 @@ function host(t, products = fixtureProducts) {
     allNodes(control).find((n)=>n.type==="input" && n.props.name==="payment").props.onChange();
     render();
   };
+  const setAmount = (value) => {
+    find((n)=>n.type==="input" && n.props.step==="0.01").onChange({target:{value}});render();
+  };
+  const attach = (name="seller-fixture-slip.jpg") => {
+    find((n)=>n.props.type==="file").onChange({target:{files:[{name}]}});render();
+  };
   return {props,saved,customerWrites,requested,created,file,render,start,add,district,tick,tree:()=>tree,
-    find,button,clazz,submitForm,choosePayment};
+    find,button,clazz,submitForm,choosePayment,chooseBuyer,setAmount,attach};
 }
 
 test("exact 1,001 g and multiplied quantity reach quote transport; a rate refusal cannot open or fake review", async (t)=>{
@@ -242,7 +254,7 @@ test("a changed payment scope while reading a file never posts the old order", a
   h.requested[0].resolve([rate("courier-a",10586)]);await flush();h.render();h.submitForm();
   h.choosePayment("Money already received");h.tick();
   h.requested[1].resolve([rate("courier-a",10586)]);await flush();h.render();
-  h.find((n)=>n.props.type==="file").onChange({target:{files:[{name:"synthetic-slip.png"}]}});h.render();
+  h.setAmount("30.00");h.attach("synthetic-slip.png");
   const old=h.button("Create order").onClick();assert.equal(h.file.length,1);
   h.choosePayment("Cash on delivery");
   h.file[0].finish("data:image/png;base64,AA==");await old;
@@ -270,4 +282,149 @@ test("a visible rate failure can be retried, and manual courier selection is bou
   assert.equal(h.saved.length,1);
   assert.equal(h.saved[0][1].courierId,"courier-b");
   assert.equal(h.saved[0][1].items[0].quantity,2);
+});
+
+
+const imageData = "data:image/jpeg;base64,/9j/SElTIFNZTlRIRVRJQyBGSUxF";
+async function settleSellerRate(h, name="courier-a", fee=10586) {
+  h.tick();h.requested.at(-1).resolve([rate(name,fee)]);await flush();h.render();
+}
+async function prepareReview(h) {
+  await h.start();h.add("1001g Fixture");await settleSellerRate(h);h.submitForm();
+}
+async function choosePaid(h) {
+  h.choosePayment("Money already received");await settleSellerRate(h);
+}
+
+test("Paid waits for explicitly valid positive cents; malformed, blank, zero, and over-total never create or read", async(t)=>{
+  const h=host(t);await prepareReview(h);await choosePaid(h);h.attach();
+  assert.equal(h.button("Create order").disabled,true);
+  for (const amount of ["","0","0.00","-0.01","0.001","not money","1e2","99999","Infinity"]) {
+    h.setAmount(amount);
+    assert.equal(h.button("Create order").disabled,true);
+    await h.button("Create order").onClick();
+  }
+  assert.deepEqual(h.saved,[]);assert.deepEqual(h.customerWrites,[]);assert.deepEqual(h.file,[]);
+  assert.match(words(h.tree()),/Enter the amount received/);
+  h.setAmount(".01");
+  assert.equal(h.button("Create order").disabled,false);
+  const save=h.button("Create order").onClick();
+  h.file[0].finish(imageData);await save;
+  assert.equal(h.saved.length,1);
+  assert.equal(h.saved[0][1].paymentMethod,"deposit");
+  assert.equal(h.saved[0][1].depositAmount,0.01);
+  assert.equal(h.saved[0][1].receiptImage,imageData);
+});
+
+test("Paid in full sends only the current optional proof, without classifying an exact total as a deposit", async(t)=>{
+  const h=host(t);await prepareReview(h);await choosePaid(h);h.attach("valid-paid-slip.jpg");
+  h.button("Paid in full").onClick();h.render();
+  assert.equal(h.button("Create order").disabled,false);
+  const save=h.button("Create order").onClick();
+  assert.equal(h.file[0].input.name,"valid-paid-slip.jpg");
+  h.file[0].finish(imageData);await save;
+  assert.equal(h.saved[0][1].paymentMethod,"paid");
+  assert.equal(h.saved[0][1].depositAmount,0);
+  assert.equal(h.saved[0][1].receiptImage,imageData);
+});
+
+for(const [label,method,pending] of [["Cash on delivery","cod",false],["To be paid","paid",true]]) {
+  test(`switching away from Paid to ${label} discards the old image before any read or send`,async(t)=>{
+    const h=host(t);await prepareReview(h);await choosePaid(h);
+    h.setAmount("30.00");h.attach("different-payment-slip.jpg");
+    h.choosePayment(label);await settleSellerRate(h);
+    assert.equal(allNodes(h.tree()).some(n=>n.props.type==="file"),false);
+    await h.button("Create order").onClick();
+    assert.deepEqual(h.file,[]);
+    const payload=h.saved[0][1];
+    assert.equal(payload.paymentMethod,method);assert.equal(payload.paymentPending,pending);
+    assert.equal(payload.depositAmount,0);
+    assert.equal("receiptImage" in payload,false);
+  });
+}
+
+test("selecting Paid again does not resurrect the old file; explicitly paid orders may omit proof",async(t)=>{
+  const h=host(t);await prepareReview(h);await choosePaid(h);
+  h.setAmount("30.00");h.attach("old-file.jpg");
+  h.choosePayment("Cash on delivery");await settleSellerRate(h);
+  await choosePaid(h);
+  assert.doesNotMatch(words(h.tree()),/old-file\.jpg/);
+  h.setAmount("30.00");await h.button("Create order").onClick();
+  assert.deepEqual(h.file,[]);
+  assert.equal(h.saved[0][1].paymentMethod,"deposit");
+  assert.equal("receiptImage" in h.saved[0][1],false);
+});
+
+test("closing and reopening the same mounted seller form does not transfer an earlier buyer's image",async(t)=>{
+  const h=host(t);await prepareReview(h);await choosePaid(h);
+  h.setAmount("30.00");h.attach("prior-buyer.jpg");
+  h.button("Back to items").onClick();h.render();
+  h.button("Cancel").onClick();h.render();assert.equal(h.props.isOpen,false);
+  h.props.isOpen=true;await h.start("other-fixture-customer");
+  h.add("1001g Fixture");await settleSellerRate(h);h.submitForm();
+  await h.button("Create order").onClick();
+  assert.deepEqual(h.file,[]);
+  const payload=h.saved[0][1];
+  assert.equal(payload.customerId,"other-fixture-customer");
+  assert.equal(payload.paymentMethod,"cod");assert.equal("receiptImage" in payload,false);
+});
+
+test("another buyer selected in the same draft never inherits the previous proof",async(t)=>{
+  const h=host(t);await prepareReview(h);await choosePaid(h);
+  h.setAmount("30.00");h.attach("buyer-one.jpg");
+  h.button("Back to items").onClick();h.render();h.chooseBuyer("other-fixture-customer");
+  await settleSellerRate(h);h.submitForm();
+  assert.equal(h.button("Create order").disabled,true);
+  h.setAmount("30.00");assert.doesNotMatch(words(h.tree()),/buyer-one\.jpg/);
+  await h.button("Create order").onClick();
+  assert.deepEqual(h.file,[]);
+  assert.equal(h.saved[0][1].customerId,"other-fixture-customer");
+  assert.equal(h.saved[0][1].paymentMethod,"deposit");
+  assert.equal("receiptImage" in h.saved[0][1],false);
+});
+
+test("same buyer's intentional proof survives a fresh district quote but never submits on quote resolution",async(t)=>{
+  const h=host(t);await prepareReview(h);await choosePaid(h);
+  h.setAmount("33.57");h.attach("current-buyer.jpg");
+  h.button("Back to items").onClick();h.render();h.district("Kandy");
+  h.tick();assert.equal(h.button("Review & Checkout").disabled,true);assert.deepEqual(h.saved,[]);
+  h.requested.at(-1).resolve([rate("courier-b",11287)]);await flush();h.render();h.submitForm();
+  assert.deepEqual(h.saved,[]);assert.match(words(h.tree()),/current-buyer\.jpg/);
+  const save=h.button("Create order").onClick();
+  h.file[0].finish(imageData);await save;
+  assert.equal(h.saved[0][1].deliveryAddress.district,"Kandy");
+  assert.equal(h.saved[0][1].courierId,"courier-b");
+  assert.equal(h.saved[0][1].receiptImage,imageData);
+  assert.equal(h.saved[0][1].depositAmount,33.57);
+});
+
+test("a delayed file read from a closed review cannot create an order or change a reopened draft",async(t)=>{
+  const h=host(t);await prepareReview(h);await choosePaid(h);
+  h.setAmount("30.00");h.attach("prior-draft-slow.jpg");
+  const old=h.button("Create order").onClick();assert.equal(h.file.length,1);
+  h.button("Back to items").onClick();h.render();
+  h.button("Cancel").onClick();h.render();
+  h.props.isOpen=true;await h.start("other-fixture-customer");
+  h.add("1001g Fixture");await settleSellerRate(h);h.submitForm();
+  h.file[0].finish(imageData);await old;h.render();
+  assert.deepEqual(h.saved,[]);assert.deepEqual(h.created,[]);
+  await h.button("Create order").onClick();
+  assert.equal(h.file.length,1);
+  assert.equal(h.saved[0][1].customerId,"other-fixture-customer");
+  assert.equal("receiptImage" in h.saved[0][1],false);
+});
+
+test("Paid in full uses the displayed cents even when the quoted total is 0.1 + 0.2",async(t)=>{
+  const low=product("Tiny priced fixture",1001);
+  low.sizes[0].sellingPrice=0.1;
+  const h=host(t,[low]);await h.start();h.add(low.name);await settleSellerRate(h,"courier-a",20);h.submitForm();
+  h.choosePayment("Money already received");await settleSellerRate(h,"courier-a",20);
+  h.button("Paid in full").onClick();h.render();
+  const amount=h.find(n=>n.type==="input"&&n.props.step==="0.01");
+  assert.equal(amount.value,"0.30");
+  assert.equal(h.button("Create order").disabled,false);
+  await h.button("Create order").onClick();
+  assert.equal(h.saved[0][1].paymentMethod,"paid");
+  assert.equal(h.saved[0][1].depositAmount,0);
+  assert.deepEqual(h.file,[]);
 });
