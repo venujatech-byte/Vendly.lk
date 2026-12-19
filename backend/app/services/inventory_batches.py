@@ -1,5 +1,12 @@
 """FIFO inventory batch tracking for accurate Cost of Goods Sold (COGS) and profit calculations."""
+import re
 from datetime import datetime, timezone
+
+
+_ARRIVAL_ISO = re.compile(
+    r"(?P<second>[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2})"
+    r"(?:[.,](?P<fraction>[0-9]{1,9}))?(?P<offset>Z|[+-][0-9]{2}:[0-9]{2})?"
+)
 
 
 def normalize_batches(batches, fallback_quantity=0, fallback_cost_minor=0):
@@ -125,6 +132,33 @@ def consume_fifo_batches(batches, quantity_to_consume, default_unit_cost_minor=0
     return remaining_batches, total_cost_minor, weighted_unit_cost_minor, active_unit_cost_minor
 
 
+def _restored_arrival_key(batch):
+    """Sort arrivals without replacing either stored timestamp representation."""
+    value = batch.get("createdAt")
+    ordinal = batch.get("fifoOrder", 0)
+    ordinal = ordinal if type(ordinal) is int else 0
+    # Unparseable stored times keep a stable tie order after dated arrivals.
+    unknown = (1, 0, 0, 0, ordinal)
+    try:
+        if isinstance(value, datetime):
+            # Firestore datetimes may retain precision beyond Python microseconds.
+            nanoseconds = getattr(value, "nanosecond", 0) or value.microsecond * 1000
+            second = value.replace(microsecond=0)
+        elif isinstance(value, str) and (match := _ARRIVAL_ISO.fullmatch(value.strip())):
+            offset = match["offset"]
+            offset = "+00:00" if offset in (None, "Z") else offset
+            second = datetime.fromisoformat(match["second"] + offset)
+            nanoseconds = int((match["fraction"] or "0").ljust(9, "0"))
+        else:
+            return unknown
+        # The app writes UTC; treat a legacy offset-free timestamp as UTC too.
+        utc = (second.replace(tzinfo=timezone.utc) if second.utcoffset() is None
+               else second.astimezone(timezone.utc))
+    except (OverflowError, TypeError, ValueError):
+        return unknown
+    return (0, utc.toordinal(), utc.hour * 3600 + utc.minute * 60 + utc.second, nanoseconds, ordinal)
+
+
 def restore_fifo_batches(batches, consumed_batches):
     """Restore consumed quantities at their original arrival dates and unit costs."""
     restored = normalize_batches(consumed_batches)
@@ -138,5 +172,5 @@ def restore_fifo_batches(batches, consumed_batches):
         else:
             existing["quantity"] += allocation["quantity"]
     # Reversals can occur out of sale order; original arrival dates retain FIFO costing.
-    restored.sort(key=lambda batch: (batch["createdAt"], batch.get("fifoOrder", 0)))
+    restored.sort(key=_restored_arrival_key)
     return restored
