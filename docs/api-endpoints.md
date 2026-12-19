@@ -109,6 +109,13 @@ warranty deductions, gross profit and gross-margin percentage. Financial amounts
 are returned as integer minor units; formatting them as LKR belongs in the
 frontend.
 
+For fully attributable delivered online merchandise, overview product revenue
+sums the nonnegative net of all products, not just the top-five preview.
+A warranty expense exceeding one product's revenue does not erase another
+product's revenue. Gross profit and the warranty-expense total still include
+the full recorded expense. Incomplete invoice-only sales or unlinked historical
+claims retain the aggregate calculation; no receipts or ledger postings change.
+
 ## Public mini-store and chatbot
 
 ```text

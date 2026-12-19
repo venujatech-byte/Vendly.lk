@@ -150,3 +150,20 @@ def test_revision_endpoint_rechecks_identity_tenant_and_analytics_read_access(ap
     assert "analyticsRevision" not in response.get_json()
     reads = store.client._firestore_api.batch_get_documents.call_args_list
     assert all("/_cacheVersions/" not in name for call in reads for name in call.kwargs["request"]["documents"])
+
+
+def test_overview_projection_revision_expires_old_browser_values_without_record_changes(api, monkeypatch):
+    from app.services import analytics_service
+
+    client, store = api
+    url = "/api/v1/businesses/business-a/analytics/version?includeRevision=1"
+    before = client.get(url, headers=HEADERS).get_json()
+    monkeypatch.setattr(
+        analytics_service, "ANALYTICS_OVERVIEW_PROJECTION", analytics_service.ANALYTICS_OVERVIEW_PROJECTION + 1,
+    )
+    corrected = client.get(url, headers=HEADERS)
+    assert corrected.status_code == 200 and corrected.cache_control.no_store
+    assert corrected.get_json()["analyticsRevision"] != before["analyticsRevision"]
+    assert corrected.get_json()["analyticsVersion"] == before["analyticsVersion"]
+    store.client._firestore_api.run_query.assert_not_called()
+    store.client._firestore_api.commit.assert_not_called()

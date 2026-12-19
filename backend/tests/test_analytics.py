@@ -474,3 +474,62 @@ def test_a_free_line_does_not_make_the_analytics_product_totals_exceed_order_rev
     analytics = calculate_analytics([order], [])
     assert sum(row["revenueMinor"] for row in analytics["topProducts"]) == 200
     assert analytics["financials"]["productRevenueMinor"] == 200
+
+
+def _attributed_sales_for_overview():
+    # Two units on a cheaper-weighted line, then five distinct products. The
+    # fifth/sixth presentation cutoff cannot change the accounting scope.
+    items = [{"productId": "first", "name": "First", "quantity": 2,
+              "lineTotalMinor": 89998, "unitCostMinor": 5001}]
+    items += [{"productId": f"other-{index}", "name": f"Other {index}",
+               "quantity": 1, "lineTotalMinor": 15012, "unitCostMinor": 5001}
+              for index in range(5)]
+    return {"id": "sale", "fulfilmentStatus": "delivered",
+            "createdAt": datetime(2026, 8, 17, 12, tzinfo=timezone.utc),
+            "subtotalMinor": 165058, "discountTotalMinor": 38376,
+            "taxTotalMinor": 0, "deliveryFeeMinor": 38375, "totalAmountMinor": 165057,
+            "items": items}
+
+
+def test_overview_keeps_unaffected_product_revenue_when_linked_expense_exceeds_its_line():
+    order = _attributed_sales_for_overview()
+    claim = {"sourceType": "online-order", "sourceId": order["id"], "status": "open",
+             "revenueImpactMinor": 89999, "item": {"productId": "first"}}
+    forecast_inputs = {"orders": [order], "products": [], "now": order["createdAt"]}
+    before = calculate_analytics(**forecast_inputs)
+    report = calculate_analytics(**forecast_inputs, warranty_claims=[claim])
+    unaffected = sum(row["revenueMinor"] for row in delivered_item_financials(order)[1:])
+    assert len(report["productProfitability"]) == len(report["topProducts"]) == 5
+    assert report["financials"]["productRevenueMinor"] == unaffected
+    # The five displayed KPI rows are only a preview, not the official accounting population.
+    assert sum(row["revenueMinor"] for row in report["topProducts"]) < unaffected
+    assert report["financials"]["warrantyDeductionsMinor"] == 89999
+    assert report["financials"]["grossProfitMinor"] == before["financials"]["grossProfitMinor"] - 89999
+    assert report["financials"]["costOfGoodsMinor"] == before["financials"]["costOfGoodsMinor"]
+    for field in ("monthlyRevenue", "salesChannels", "customerProfitability", "salesForecast", "recentOrders"):
+        assert report[field] == before[field]
+
+
+@pytest.mark.parametrize("legacy", ["missing-source", "not-delivered-source", "unlinked-claim", "incomplete-line",
+                                   "unknown-product", "subtotal-mismatch"])
+def test_overview_keeps_legacy_aggregate_when_recorded_inputs_are_not_same_product_population(legacy):
+    order = _attributed_sales_for_overview()
+    claim = {"sourceType": "online-order", "sourceId": order["id"], "status": "open",
+             "revenueImpactMinor": 89999, "item": {"productId": "first"}}
+    other_orders = []
+    if legacy == "missing-source":
+        claim.pop("sourceId")
+    elif legacy == "not-delivered-source":
+        claim["sourceId"] = "returned-sale"
+        other_orders.append({**order, "id": "returned-sale", "fulfilmentStatus": "returned"})
+    elif legacy == "unlinked-claim":
+        claim["item"] = {}
+    elif legacy == "incomplete-line":
+        order["items"] = order["items"][:-1]
+    elif legacy == "unknown-product":
+        order["items"][1].pop("productId")
+    elif legacy == "subtotal-mismatch":
+        order["subtotalMinor"] += 1
+    report = calculate_analytics([order, *other_orders], [], now=order["createdAt"], warranty_claims=[claim])
+    assert report["financials"]["productRevenueMinor"] == order["subtotalMinor"] - 38376 - 89999
+    assert report["financials"]["warrantyDeductionsMinor"] == 89999

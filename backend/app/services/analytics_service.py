@@ -11,6 +11,7 @@ from app.services.cache_revision_service import cache_revision_reference
 
 LOGGER = logging.getLogger(__name__)
 REPORT_BATCH_SIZE = 500
+ANALYTICS_OVERVIEW_PROJECTION = 2
 
 
 def stream_report_snapshots(query, read_time):
@@ -53,6 +54,8 @@ def get_analytics_cache_revision(database, business_id):
     for marker in database.get_all(references, read_time=snapshot.read_time):
         revisions[marker.id] = (marker.to_dict() or {}).get("revision", "0")
     revisions["analyticsVersion"] = version
+    # Invalidate cached responses when overview arithmetic changes without a data write.
+    revisions["overviewProjection"] = ANALYTICS_OVERVIEW_PROJECTION
     revision = hashlib.sha256(json.dumps(revisions, sort_keys=True).encode()).hexdigest()
     return {"analyticsVersion": version, "analyticsRevision": revision}
 
@@ -658,6 +661,12 @@ def calculate_analytics(
     product_revenue_minor = 0
     cost_of_goods_minor = 0
     gross_profit_minor = 0
+    online_claims = [claim for claim in warranty_claims
+                     if claim.get("status") != "cancelled" and claim.get("sourceType") == "online-order"]
+    claim_order_ids = {claim["sourceId"] for claim in online_claims
+                       if isinstance(claim.get("sourceId"), str) and claim["sourceId"]}
+    delivered_claim_products = {}
+    complete_product_attribution = True
     top_products = defaultdict(
         lambda: {
             "name": "Product",
@@ -712,7 +721,22 @@ def calculate_analytics(
             if key in monthly_revenue:
                 monthly_revenue[key] += revenue
 
-        for item_financials in delivered_item_financials(order):
+        allocated_items = delivered_item_financials(order)
+        order_id = order.get("id")
+        if isinstance(order_id, str) and order_id in claim_order_ids:
+            delivered_claim_products[order_id] = {
+                row["item"]["productId"] for row in allocated_items
+                if isinstance(row["item"].get("productId"), str) and row["item"]["productId"].strip()
+            }
+        # Older invoices may have money without complete product lines.
+        # Preserve their aggregate amounts rather than invent the missing attribution.
+        if complete_product_attribution and (
+            sum(row["revenueMinor"] for row in allocated_items) != revenue
+            or any(not isinstance(row["item"].get("productId"), str) or not row["item"]["productId"].strip()
+                   for row in allocated_items)
+        ):
+            complete_product_attribution = False
+        for item_financials in allocated_items:
             item = item_financials["item"]
             product_id = item.get("productId", "unknown")
             summary = top_products[product_id]
@@ -798,27 +822,23 @@ def calculate_analytics(
         reverse=True,
     )[:5]
 
-    # A supplier-paid claim has no financial cost to the seller. A shop warranty
-    # refunds the claimed item value, while a shop repair costs only its repair fee.
-    warranty_deductions_minor = sum(
-        claim.get("revenueImpactMinor", 0)
-        for claim in warranty_claims
-        # This analytics endpoint currently reports online delivered revenue.
-        # Physical-shop deductions are applied to the Shop Orders revenue card.
-        if claim.get("status") != "cancelled" and claim.get("sourceType") == "online-order"
-    )
-    product_revenue_minor = max(product_revenue_minor - warranty_deductions_minor, 0)
+    # Keep all saved online warranty expenses in gross profit. Physical-shop
+    # claims are accounted for in the Shop Orders report, not this online total.
+    warranty_deductions_minor = sum(claim.get("revenueImpactMinor", 0) for claim in online_claims)
     gross_profit_minor -= warranty_deductions_minor
 
-    for claim in warranty_claims:
-        if (
-            claim.get("status") == "cancelled"
-            or claim.get("sourceType") != "online-order"
-        ):
-            continue
-        impact = max(int(claim.get("revenueImpactMinor", 0) or 0), 0)
+    for claim in online_claims:
+        raw_impact = claim.get("revenueImpactMinor", 0)
+        impact = max(int(raw_impact or 0), 0)
         item = claim.get("item") or {}
         product_id = item.get("productId")
+        source_id = claim.get("sourceId")
+        if raw_impact and (
+            type(raw_impact) is not int or raw_impact < 0
+            or not isinstance(source_id, str) or not isinstance(product_id, str)
+            or product_id not in delivered_claim_products.get(source_id, ())
+        ):
+            complete_product_attribution = False
         if not product_id or not impact:
             continue
         summary = top_products[product_id]
@@ -827,6 +847,13 @@ def calculate_analytics(
         summary["warrantyDeductionsMinor"] += impact
         summary["revenueMinor"] = max(summary["revenueMinor"] - impact, 0)
         summary["grossProfitMinor"] -= impact
+
+    # A linked expense can exhaust its own product's revenue, not other
+    # products' revenue. Include all rows, not just the top-five preview.
+    product_revenue_minor = (
+        sum(summary["revenueMinor"] for summary in top_products.values()) if complete_product_attribution
+        else max(product_revenue_minor - warranty_deductions_minor, 0)
+    )
 
     product_map = {p.get("id"): p for p in products if p.get("id")}
     for product_id, summary in top_products.items():
