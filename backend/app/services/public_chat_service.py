@@ -136,6 +136,9 @@ from app.services.public_custom_colour_returns import custom_colour_return_quest
 from app.services.public_defect_reporting import (
     defective_reporting_fact, defective_reporting_locale, defective_reporting_reply,
 )
+from app.services.public_swatch_price import (
+    public_swatch_price_question, published_swatch_price_minor, swatch_price_reply,
+)
 from app.services.public_wrong_delivery_review import (
     wrong_delivery_question, wrong_delivery_review_reply, wrong_delivery_review_rule,
 )
@@ -4493,6 +4496,24 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 if wrong_delivery.matches_catalogue(review_catalogue["products"]) else None)
         locale = turn_reply_locale() or wrong_delivery.locale
         reply = wrong_delivery_review_reply(wrong_delivery, rule, locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                          remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                          remember_for_ai=False)
+        return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or receipt_draft or parcel_estimate or existing_order_number
+                     or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))
+            and (swatch_question := public_swatch_price_question(message))):
+        swatch_catalogue = money_catalog or session_catalog(database, session)
+        listing = swatch_question.listing(swatch_catalogue["products"], session)
+        amount = published_swatch_price_minor(listing, swatch_catalogue["business"], swatch_question)
+        locale = turn_reply_locale() or swatch_question.locale
+        reply = swatch_price_reply(swatch_question, amount, locale)
         metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
         save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
                           remember_for_ai=False)
