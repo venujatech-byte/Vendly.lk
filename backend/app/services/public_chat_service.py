@@ -14,9 +14,12 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.core.errors import ApiError
 from app.services.cache_revision_service import mark_cache_changed
-from app.services.queued_stock_offer import STOCK_WATCH_CLAIM, bind_queued_stock_offer, queued_stock_offer_current
+from app.services.queued_stock_offer import (
+    STOCK_WATCH_CLAIM, bind_queued_stock_offer, clear_stock_watch, queued_stock_offer_current,
+)
 from app.services.stock_watch_advice import (
-    WATCH_LIFETIME_DAYS, stock_watch_advice_locale, stock_watch_advice_text, stock_watch_advice_topic,
+    WATCH_LIFETIME_DAYS, local_stock_watch_stop_ack, stock_watch_advice_locale, stock_watch_advice_text,
+    stock_watch_advice_topic, stock_watch_stop_locale,
 )
 from app.core.firebase import get_rtdb_reference
 from app.services import realtime_access_service
@@ -3615,6 +3618,22 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     except ValueError as error:
         raise ApiError("validation_error", str(error), 422) from error
 
+    stop_locale = stock_watch_stop_locale(message)
+    if stop_locale and stop_locale != "en" and not (whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")):
+        # A complete, localized opt-out is a stock control, not checkout or
+        # receipt text. Keep the existing English and other routes intact.
+        reference = session_snapshot.reference
+        clear_stock_watch(reference)
+        save_chat_message(reference, "customer", message, session=session, remember_for_ai=False)
+        state = session.get("state", "browsing")
+        if session.get("aiPaused"):
+            notify_seller_attention(database, reference, session["businessId"], message, reason="ai-paused")
+            return {"message": "", "action": "waiting-for-seller", "state": state, "aiPaused": True}
+        reply = local_stock_watch_stop_ack(stop_locale)
+        metadata = {"action": "conversation", "state": state, "language": coarse_language(stop_locale)}
+        save_chat_message(reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
+        return {"message": reply, **metadata, "readOnlyMenu": True}
+
     if not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")):
         scope_request = parse_reply_request(message)
         scope_message = scope_request.question or message
@@ -4620,7 +4639,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     if session.get("aiPaused", False):
         if message.casefold().strip() == "stop alerts":
-            session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": None, STOCK_WATCH_CLAIM: None})
+            clear_stock_watch(session_snapshot.reference)
         notify_seller_attention(
             database,
             session_snapshot.reference,
@@ -5453,7 +5472,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         return respond("Please type the brand or model to search this shop.", "conversation")
 
     if lowered_message == "stop alerts":
-        session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": None, STOCK_WATCH_CLAIM: None})
+        clear_stock_watch(session_snapshot.reference)
         return respond(conversation_text("stock-stop", language), "conversation", is_translated=True)
     offer = session.get("availabilityOffer")
     if lowered_message == "notify me" and current_state == "browsing" and offer:

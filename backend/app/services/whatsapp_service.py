@@ -25,7 +25,8 @@ from app.services.public_chat_service import (
     save_chat_message, submit_chat_payment,
 )
 from app.services.shopper_language import coarse_language, parse_reply_request
-from app.services.queued_stock_offer import STOCK_WATCH_CLAIM, queued_stock_offer_current
+from app.services.queued_stock_offer import STOCK_WATCH_CLAIM, clear_stock_watch, queued_stock_offer_current
+from app.services.stock_watch_advice import stock_watch_stop_locale
 from app.services.whatsapp_connection_service import seller_whatsapp_config
 from app.services.whatsapp_messages import (
     GREETINGS, LANGUAGES, _buttons, conversation_text, format_reply, language_prompt,
@@ -231,11 +232,15 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
     if session.get("aiPaused"):
         # A seller taking over should still see customer messages, with no automated response.
         content = message.get("text") or {}
-        text = content.get("body") if kind == "text" else ""
-        text = str(text or "Customer sent an attachment or selected a button.")[:2000]
+        raw_text = content.get("body") if kind == "text" else ""
+        text = str(raw_text or "Customer sent an attachment or selected a button.")[:2000]
         reference = database.collection("publicChatSessions").document(session_id)
-        if text.casefold().strip() == "stop alerts":
-            reference.update({"availabilityOffer": None, "availabilityWatch": None, STOCK_WATCH_CLAIM: None})
+        # New local aliases need the complete inbound body, not the truncated
+        # inbox copy, which might lose a trailing negative clause.
+        local_stop = (isinstance(raw_text, str) and len(raw_text) <= 2000
+                      and stock_watch_stop_locale(raw_text) not in {None, "en"})
+        if stock_watch_stop_locale(text) == "en" or local_stop:
+            clear_stock_watch(reference)
         save_chat_message(reference, "customer", text, session=session, remember_for_ai=False)
         notify_seller_attention(database, reference, business_id, text, reason="ai-paused")
         return None

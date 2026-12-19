@@ -8,6 +8,30 @@ WATCH_LIFETIME_DAYS = 30
 _QUOTES = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"'})
 
 
+_STOCK_WATCH_STOP = {
+    "stop alerts": "en",
+    "දැනුම්දීම් නවත්වන්න": "si",
+    "alerts nawaththanna": "si-Latn",
+    "அறிவிப்புகளை நிறுத்துங்கள்": "ta",
+}
+
+_LOCAL_STOCK_WATCH_STOP_ACK = {
+    "si": "තොග දැනුම්දීම් නතර කළා.",
+    "si-Latn": "Stock alerts nawaththuwa.",
+    "ta": "கையிருப்பு அறிவிப்புகள் நிறுத்தப்பட்டன.",
+}
+
+
+def stock_watch_stop_locale(text):
+    # Just the whole command. Quotes, questions, negation and extra words
+    # are not consent to stop a watch.
+    return _STOCK_WATCH_STOP.get(unicodedata.normalize("NFC", text).strip().casefold())
+
+
+def local_stock_watch_stop_ack(locale):
+    return _LOCAL_STOCK_WATCH_STOP_ACK[locale]
+
+
 def _plain(text):
     return " ".join(unicodedata.normalize("NFC", text).translate(_QUOTES).casefold().split())
 

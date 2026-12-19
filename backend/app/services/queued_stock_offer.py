@@ -14,6 +14,11 @@ _VARIANT_EVIDENCE = ("size", "sku")
 _SALEABLE = {"in-stock", "low-stock"}
 
 
+def clear_stock_watch(reference):
+    # Explicit stop also revokes a queued claim after its watch was consumed.
+    reference.update({"availabilityOffer": None, "availabilityWatch": None, STOCK_WATCH_CLAIM: None})
+
+
 def _doc_id(value):
     return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value))
 
