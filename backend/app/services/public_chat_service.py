@@ -109,6 +109,7 @@ from app.services.shopping_split_names import split_name_reference
 from app.services.shopping_specific_facts import (
     answer_specific_fact, is_pre_purchase_technical_question, requested_specific_fact,
 )
+from app.services.shop_pickup_feasibility import pickup_feasibility_text, pickup_reply_locale, pickup_request_kind
 from app.services.shopper_language import (
     coarse_language, isolated_reply_locale, language_selection as language_selection, parse_reply_request,
     requested_language, set_turn_reply_locale, turn_reply_locale,
@@ -3517,6 +3518,36 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     policy_question = not existing_order_number and (
         is_payment_methods_question(message) or match_store_policy_question(message.casefold()) == "paymentMethods"
     )
+    pickup_kind = (pickup_request_kind(message)
+                   if current_state in {"browsing", "quoting-district", "clarifying-scope", "completed"}
+                   and not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id
+                            or payload.get("overviewProductId") or is_cancel_order_request(message))
+                   else None)
+    if pickup_kind and (pickup_kind != "information" or not (transfer_question or policy_question)):
+        # The counter is sometimes just the setting for a payment-policy
+        # question. Keep that on its established, separate read-only route.
+        # Short-circuit before classifier, translation, cart processing and
+        # courier routing. Read only the store's own public facts, not the
+        # customer's order, address, location history or pickup readiness.
+        location = None
+        note = ""
+        if pickup_kind == "information":
+            shop = session_catalog(database, session)["business"]
+            location = shop.get("storeLocation")
+            note = published_pickup_note(shop.get("storefrontPolicyAnswers") or {}, shop.get("storefrontFaq"))
+        stored_locale = session.get("replyLocale")
+        if stored_locale not in {"en", "si", "si-Latn", "ta"}:
+            stored_locale = session.get("language", "en")
+        locale = turn_reply_locale() or pickup_reply_locale(message, stored_locale)
+        reply = pickup_feasibility_text(pickup_kind, locale, location, note)
+        action = "show-store-location" if pickup_kind == "information" else "conversation"
+        metadata = {"action": action, "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message,
+                          session=session, remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                          session=session, remember_for_ai=False)
+        return {"message": reply, **metadata, "readOnlyMenu": True}
+
     payment_purchase = (transfer_question or policy_question) and explicit_payment_purchase(message)
     if (current_state in {"browsing", "clarifying-scope", "quoting-district", "completed"}
             and (transfer_question or policy_question) and not payment_purchase

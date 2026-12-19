@@ -1,0 +1,126 @@
+"""Bounded local handling for reading pickup policy, never booking it."""
+import re
+import unicodedata
+
+
+_PICKUP = re.compile(
+    r"\b(?:pick (?:it|this|that|the item|my order) up|self[- ]collection|collect in person|"
+    r"(?:can|could|may) (?:i|we) (?:collect (?:it|this|that|the item|my order)|(?:do |choose )?pick[- ]?up)|"
+    r"pick[- ]?up (?:this|that|it|my|the item|from|at)|"
+    r"(?:offer|allow|for|choose|prefer) pick[- ]?up|"
+    r"pick[- ]?up (?:is )?(?:option|hours?|times?|slots?|location|counter|available|instead)|"
+    r"ready (?:for pick[- ]?up|to collect)|"
+    r"(?:awilla|avila|avilla|gihin) ganna|(?:collect|pickup) karanna)\b"
+    r"|(?:ඇවිත්|ඇවිල්ලා|ගිහින්)\s+ගන්න|(?:කඩෙන්|කවුන්ටරයෙන්)\s+ගන්න"
+    r"|நேரில(?:்)?\s+(?:வந்து|பெற்றுக்\s*கொள்ள)|கடை(?:யில்|க்கு)\s+வந்து",
+    re.I,
+)
+_COLLECT = re.compile(r"\b(?:can|could|may|where|when|is)\b[^?!.;]{0,65}\bcollect(?:ed|ion)?\b", re.I)
+_COUNTER = re.compile(r"\b(?:shop|store|counter|in person)\b", re.I)
+_QUESTION = re.compile(
+    r"[?？]|\b(?:can (?:i|we|you)|could (?:i|we|you)|do you (?:have|offer)|where|when|"
+    r"is (?:it|there)|allowed|available|possible|puluwanda|kochchara|thiyenawada)\b"
+    r"|පු[ළල]ුවන්ද|හැකිද|තියෙනවද|කොහෙද|කවදා|முடியுமா|பெறலாமா|எடுக்கலாமா|எப்போது|எங்கே",
+    re.I,
+)
+_ACTION = re.compile(
+    r"(?:^|[.!?;]\s*)(?:please\s+)?(?:book|reserve|arrange|schedule|hold|notify me)\b"
+    r"|\b(?:can|could|would|will) you (?:please )?(?:book|reserve|arrange|schedule|hold|notify)\b"
+    r"|\b(?:book|reserve|hold) karala denna\b|වෙන් කරලා දෙන්න|කලින් වෙන් කර දෙන්න|"
+    r"මට දැනුම් දෙන්න|முன்பதிவு செய்து|முன்பதிவு செய்யுங்கள்|எனக்குத் தெரிவியுங்கள்",
+    re.I,
+)
+# Remove explicit opt-outs from the action check, not from the question.
+_HANDOFF = re.compile(
+    r"\b(?:ask|message|contact) (?:the )?(?:seller|shop)\b|විකුණුම්කරුගෙන් අහන්න|விற்பனையாளரிடம் கேள்",
+    re.I,
+)
+_DECLINES_ACTION = re.compile(
+    r"\b(?:book|reserve|hold|schedule|notify)\s+(?:karanna|karala(?:\s+denna)?)\s+(?:epa|eppa)\b"
+    r"|වෙන්\s+කරන්න\s+එපා|முன்பதிவு\s+செய்ய\s+வேண்டாம்", re.I,
+)
+_READY = re.compile(
+    r"\b(?:is|has)\s+(?:my|this)\s+(?:order|parcel)\b.{0,45}\bready\b"
+    r"|\b(?:ready|already)\b.{0,35}\b(?:my order|ready to collect)\b", re.I,
+)
+_DELIVERY = re.compile(r"\b(?:courier|delivery|shipping|postage)\b|කුරියර්|ඩිලිවරි|டெலிவரி|கூரியர்", re.I)
+_COST = re.compile(r"\b(?:how much|fees?|charges?|costs?|kiyada|keeyada)\b|ගාස්තු|කීයද|கட்டணம்|எவ்வளவு", re.I)
+_EXCLUDING = re.compile(
+    r"\b(?:instead of|rather than|without|excluding|nathuwa|nethuwa|nogaha|epa)\b|නැතුව|නොගෙවා|இல்லாமல்|செலுத்தாமல்",
+    re.I,
+)
+_SINGLISH = re.compile(r"\b(?:awilla|avila|avilla|gihin|puluwanda|karanna|nathuwa|nethuwa|nogaha)\b", re.I)
+
+_WORDING = {
+    "en": {
+        "online": "This shop is online-only, so there’s no pickup counter.",
+        "unknown": "I can’t confirm pickup. Please check with the seller before travelling.",
+        "known": "{note}",
+        "action": "I haven’t booked or arranged pickup. Please confirm directly with the seller.",
+        "ready": "I can’t confirm that your order is ready for pickup. Check for a ready-to-collect message from the seller before travelling.",
+    },
+    "si": {
+        "online": "මේ කඩේ online විතරයි. ඇවිත් භාණ්ඩ ගන්න බැහැ.",
+        "unknown": "ඇවිත් භාණ්ඩ ගන්න පුළුවන්ද කියලා තහවුරු කරලා නැහැ. යන්න කලින් කඩෙන් අහන්න.",
+        "known": "ඇවිත් ගන්න එක ගැන කඩෙන් දාලා තියෙන්නේ: {note}",
+        "action": "මම pickup එකක් වෙන් කළේ නැහැ. කඩෙන් කෙළින්ම තහවුරු කරගන්න.",
+        "ready": "ඔයාගේ ඇණවුම ඇවිත් ගන්න සූදානම්ද කියලා තහවුරු කරන්න බැහැ. යන්න කලින් කඩෙන් එවපු pickup පණිවිඩය බලන්න.",
+    },
+    "si-Latn": {
+        "online": "Me shop eka online store ekak witharai. Awilla ganna ba.",
+        "unknown": "Awilla ganna puluwanda kiyala confirm karala na. Yanna kalin shop eken ahanna.",
+        "known": "Pickup gana shop eken dala thiyenne: {note}",
+        "action": "Man pickup ekak book kale na. Shop eken kelinma confirm karaganna.",
+        "ready": "Oyage order eka pickup ekata ready da kiyala confirm karanna ba. Yanna kalin shop eken ewapu pickup message eka balanna.",
+    },
+    "ta": {
+        "online": "இந்தக் கடை ஆன்லைனில் மட்டுமே இயங்குகிறது. நேரில் வந்து பொருளைப் பெற முடியாது.",
+        "unknown": "நேரில் பொருளைப் பெற முடியுமா என்பது உறுதிப்படுத்தப்படவில்லை. கிளம்பும் முன் கடையிடம் கேளுங்கள்.",
+        "known": "நேரில் பொருளைப் பெறுவது பற்றி கடை கூறுவது: {note}",
+        "action": "நான் நேரில் பொருள் பெற முன்பதிவு செய்யவில்லை. கடையிடம் நேரடியாக உறுதிப்படுத்துங்கள்.",
+        "ready": "உங்கள் ஆர்டர் நேரில் பெறத் தயாரா என்பதை உறுதிப்படுத்த முடியவில்லை. கிளம்பும் முன் கடையின் செய்தியைப் பாருங்கள்.",
+    },
+}
+
+
+def pickup_request_kind(message):
+    text = unicodedata.normalize("NFC", message)
+    if _HANDOFF.search(text):  # Leave seller-contact consent to its own route.
+        return None
+    if not (_PICKUP.search(text) or (_COLLECT.search(text) and _COUNTER.search(text))):
+        return None
+    if _ACTION.search(_DECLINES_ACTION.sub(" ", text)):
+        return "action"
+    if _READY.search(text):
+        return "ready"
+    if not _QUESTION.search(text):
+        return None
+    # "Instead of paying the courier fee" is not a second question. An
+    # independently stated ordinary delivery-price question retains its route.
+    for clause in re.split(r"[?!;\n.]+", text):
+        if _DELIVERY.search(clause) and _COST.search(clause) and not _EXCLUDING.search(clause):
+            return None
+    return "information"
+
+
+def pickup_reply_locale(message, fallback):
+    if re.search(r"[\u0d80-\u0dff]", message):
+        return "si"
+    if re.search(r"[\u0b80-\u0bff]", message):
+        return "ta"
+    if _SINGLISH.search(message):
+        return "si-Latn"
+    return fallback if fallback in _WORDING else "en"
+
+
+def pickup_feasibility_text(kind, locale, location=None, note=""):
+    text = _WORDING.get(locale, _WORDING["en"])
+    if kind in {"action", "ready"}:
+        return text[kind]
+    # Explicitly published pickup arrangements can be at a third-party
+    # counter even if the shop itself has no visitor-facing premises.
+    if note:
+        return text["known"].format(note=note)
+    if isinstance(location, dict) and location.get("isOnlineOnly") is True:
+        return text["online"]
+    return text["unknown"]

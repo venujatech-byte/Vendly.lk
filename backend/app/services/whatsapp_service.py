@@ -379,9 +379,9 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
     order = response.get("order") or {}
     if order.get("paymentRequest"):
         reply = f"{text}\n\nPay or upload your receipt on Vendly: {_payment_url(settings, session_id, order['id'])}"
-    elif response.get("readOnlyCheckoutHelp"):
-        # Keep the active draft and its menu, but don't add quantity/payment
-        # controls to a message that was only asking how checkout works.
+    elif response.get("readOnlyCheckoutHelp") or response.get("readOnlyMenu"):
+        # An informational reply does not replace a draft's active menu or
+        # introduce any new action buttons.
         reply = {"fallback": text, "preserveMenu": True}
     else:
         # Only card presentation uses the one-turn script; stored/API language stays "si".
