@@ -318,7 +318,8 @@ def test_comparison_rejects_swapped_model_ratings(shop):
 def test_a_notification_is_not_youtube_playback(chat, shop):
     shop[:] = [p for p in shop if p["name"] != "Orbit Ultra"]
     reply = chat.say("smart watch eken youtube yanna puluwanda")
-    assert not reply["products"] and "danwannam" in reply["message"]
+    assert not reply["products"] and "dan stock na" in reply["message"]
+    assert "danwannam" not in reply["message"]
 
 
 def test_wireless_earbuds_with_a_charging_cable_do_not_imply_wireless_charging():
@@ -367,8 +368,8 @@ def test_romanized_sim_request(chat, shop, monkeypatch, ending):
     reply = chat.say(question, intent="show_category", categoryQuery="Smart watch")
     assert not reply["products"]
     assert "SIM danna puluwan smartwatch" in reply["message"]
-    assert "danwannam" in reply["message"]
-    assert alerts == [question]
+    assert "notify me" in reply["message"] and "ayeth message kalama" in reply["message"]
+    assert "danwannam" not in reply["message"] and not alerts
 
 
 def test_romanized_recommendation_voice(chat, shop):
@@ -623,7 +624,11 @@ def test_partial_question_keeps_known_fact_and_flags_the_gap(chat, shop):
     chat.say("Tell me about Pocket Max")
     reply = chat.say("Does it have fast charging? Is it waterproof?", intent="product_question", productScope="shown")
     assert "22.5W fast charging" in reply["message"]
-    assert reply.get("offerSeller") or "I’ll check" in reply["message"]
+    assert "can’t confirm the rest" in reply["message"] and "I’ll check" not in reply["message"]
+    if chat.session.get("channel") in {"whatsapp", "messenger"}:
+        assert reply.get("offerSeller") and reply.get("handoffOfferId")
+    else:
+        assert not reply.get("offerSeller")
 
 
 def test_ip_rating_is_quoted_without_promising_safe_swimming(chat, shop):

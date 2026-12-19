@@ -36,24 +36,29 @@ CONVERSATION_TEXT = {
         "உங்களுக்கு எது முக்கியம்?",
     ),
     "ask-seller": (
-        "Want us to check that for you?",
-        "ඒ ගැන බලලා කියන්නද?",
-        "அதைச் சரிபார்த்துச் சொல்லவா?",
-    ),
-    "check-detail": (
-        "I’ll check that for you and get back to you here.",
-        "මම ඒ ගැන බලලා මෙතනින් කියන්නම්.",
-        "அதைச் சரிபார்த்து இங்கேயே சொல்கிறேன்.",
+        "Send this question to the seller?",
+        "මේ ප්‍රශ්නය විකුණුම්කරුට යවන්නද?",
+        "இந்தக் கேள்வியை விற்பனையாளருக்கு அனுப்பவா?",
     ),
     "sent-to-seller": (
-        "I’ve made a note. I’ll get back to you here.",
-        "මම ඒක සටහන් කරගත්තා. බලලා මෙතනින් කියන්නම්.",
-        "குறித்துக்கொண்டேன். இங்கேயே பதில் சொல்கிறேன்.",
+        "I’ve added your request to the seller’s inbox.",
+        "ඔයාගේ ඉල්ලීම විකුණුම්කරුගේ පණිවිඩ පෙට්ටියට එක් කළා.",
+        "உங்கள் கோரிக்கையை விற்பனையாளரின் செய்திப் பெட்டியில் சேர்த்துள்ளேன்.",
     ),
-    "already-with-seller": (
-        "We already have your question and will reply here.",
-        "ඔයාගේ ප්‍රශ්නය ලැබිලා තියෙන්නේ. අපි මෙතනින් කියන්නම්.",
-        "உங்கள் கேள்வி எங்களிடம் இருக்கிறது. இங்கேயே பதில் சொல்கிறோம்.",
+    "seller-handoff-unconfirmed": (
+        "I couldn’t confirm that this request reached the seller’s inbox.",
+        "මේ ප්‍රශ්නය විකුණුම්කරුගේ පණිවිඩ පෙට්ටියට ලැබුණාද කියලා තහවුරු කරන්න බැහැ.",
+        "இந்தக் கேள்வி விற்பனையாளரின் செய்திப் பெட்டியை அடைந்ததா என்று உறுதிப்படுத்த முடியவில்லை.",
+    ),
+    "seller-handoff-expired": (
+        "That offer has expired. If you still want help, ask to speak to the seller.",
+        "ඒ ඉල්ලීමේ කාලය ඉවරයි. තවම උදව් ඕන නම් විකුණුම්කරුට කතා කරන්න ඉල්ලන්න.",
+        "அந்த வாய்ப்பின் காலம் முடிந்துவிட்டது. இன்னும் உதவி தேவைப்பட்டால் விற்பனையாளரிடம் பேசக் கேளுங்கள்.",
+    ),
+    "seller-handoff-explicit": (
+        "To contact the seller, type ‘ask the seller’.",
+        "විකුණුම්කරුට කතා කරන්න ‘sellerගෙන් අහන්න’ කියලා එවන්න.",
+        "விற்பனையாளரைத் தொடர்புகொள்ள, ‘விற்பவரிடம் கேள்’ என்று அனுப்புங்கள்.",
     ),
     "declined": ("No problem. What else can I help with?", "හරි. වෙන මොනවද දැනගන්න ඕන?",
                  "சரி. வேறு என்ன தெரிந்துகொள்ள விரும்புகிறீர்கள்?"),
@@ -458,7 +463,7 @@ ROMANIZED_SHOP_TEXT = {
     "payment-policy-unknown": "Payment karanna puluwan widi shop eken dala na. Order karanna kalin ahala balanna.",
     "stock-invite": "'notify me' kiyanna. Dawas 30k athulatha ayeth message kalama balannam.",
     "stock-saved": "Dawas 30kata save kala. Ayeth message kalama balannam. Nawathanna 'stop alerts' kiyanna.",
-    "sim-watch-unavailable": "SIM ekak danna puluwan smartwatch ekak dan stock na.",
+    "sim-watch-unavailable": "Danata api laga SIM danna puluwan smartwatch ekak na.",
     "feature-unavailable": "Oya hoyana widihata galapena {feature}model ekak dan stock na.",
     "stock-stop": "Hari, alerts nawaththuwa.",
     "stock-found": "Dan thiyenawa: {product} · {price}",
@@ -472,8 +477,6 @@ ROMANIZED_SHOP_TEXT = {
     "collecting-delivery-note": "Delivery note ekak thiyenawanam ewanna. Nathnam 'skip' kiyanna.",
     "choosing-payment": "Payment eka karanne kohomada?",
     "awaiting-confirmation": "Order eka danna 'confirm order' kiyanna. Wenas karanna 'change order' kiyanna.",
-    "feature-unavailable": "Danata api laga oya hoyana widihata {feature}model ekak na. Awoth man oyata danwannam.",
-    "sim-watch-unavailable": "Danata api laga SIM danna puluwan smartwatch ekak na. Awoth man oyata danwannam.",
     "shown-unconfirmed": "Me tika baluwama eka hariyatama kiyanna ba. Wena options balamuda?",
     "other-options": "Me options tikath balanna. Monawada wadipura danaganna one?",
     "no-cheaper-match": "{features} thiyena meeta wada ganan adu model ekak danata na.",
@@ -504,11 +507,12 @@ ROMANIZED_SHOP_TEXT = {
     "spec-pick": "Man meka recommend karanawa. Listing eke thiyenne {spec}.",
     "pick-priority": "Oyata wadipura one mona wage features da?",
     "budget-matches": "{amount} budget ekata mewa ganna puluwan.",
-    "ask-seller": "E gana balala kiyannada?",
-    "sent-to-seller": "Hari, mama e gana balala kiyannam.",
-    "already-with-seller": "Oyage prashne labuna. Mama methanin reply ekak dennam.",
+    "ask-seller": "Me prashne seller ta yawannada?",
+    "sent-to-seller": "Oyage request eka seller ge inbox ekata damma.",
+    "seller-handoff-unconfirmed": "Me prashne seller ge inbox ekata giya da kiyala thahawuru karanna ba.",
+    "seller-handoff-expired": "E offer eka expire wela. Thama udaw ona nam seller ta katha karanna illanna.",
+    "seller-handoff-explicit": "Seller ta katha karanna ‘ask the seller’ kiyala ewanna.",
     "declined": "Hari, wena monawada danaganna one?",
-    "check-detail": "E gana mama balala kiyannam.",
     "partial": "Ithuru tika thama hariyatama kiyanna ba.",
     "unknown": "E detail eka ape listing eke sadahan wela na.",
     "seller-specs": "Ape listing eke thiyenne mehemai.",
@@ -561,7 +565,7 @@ LABELS = {
     "Cancel order": ("ඇණවුම අවලංගු කරන්න", "ஆர்டரை ரத்துசெய்"),
     "Add to my order": ("ඇණවුමට එක් කරන්න", "ஆர்டரில் சேர்க்க"),
     "Separate order": ("වෙනම ඇණවුමක්", "தனி ஆர்டர்"),
-    "Check for me": ("බලලා කියන්න", "பார்த்துச் சொல்லுங்கள்"),
+    "Ask seller": ("කඩෙන් අහන්න", "கடையிடம் கேள்"),
 }
 
 
@@ -994,8 +998,10 @@ def _product_reply(response, text, storefront, action, language):
     if response["action"] == "product-answer":
         if variants:
             options[0] = ("Order this", "", order)
-        if response.get("offerSeller"):
-            options.insert(0, ("Check for me", "", {"text": "ask the seller", "sellerHandoff": True}))
+        if response.get("handoffOfferId"):
+            options.insert(0, ("Ask seller", "", {
+                "text": "ask the seller", "sellerHandoff": response["handoffOfferId"],
+            }))
         menu_text = text if len(text) <= 1024 else f"*{product['name']}*"
         reply = _list(menu_text, "Choose an action", options, text, language=language)
         if menu_text != text:
@@ -1078,9 +1084,9 @@ def format_reply(response, text, body, storefront, action=None):
             return _buttons(text, [("Skip", {"text": "skip"})], language=language)
         return text
 
-    if response.get("offerSeller") and not product:
+    if response.get("handoffOfferId") and not product:
         return _buttons(text, [
-            ("Check for me", {"text": "ask the seller", "sellerHandoff": True}),
+            ("Ask seller", {"text": "ask the seller", "sellerHandoff": response["handoffOfferId"]}),
         ], language=language)
 
     if response.get("action") in {"show-product", "product-answer"} and product.get("id"):

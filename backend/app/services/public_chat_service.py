@@ -4139,10 +4139,19 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             changes["pendingVariantId"] = pending_variant_id or ""
         if not preserve_checkout and preferences != stored and (stored or any(preferences.values())):
             changes["whatsappPreferences"] = preferences
+        seller_offer_id = None
         if is_meta_chat and not preserve_checkout:
             if offer_seller:
+                seller_offer_id = secrets.token_urlsafe(18)
                 changes["whatsappPendingHandoff"] = {
-                    "question": original_message, "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20),
+                    "offerId": seller_offer_id,
+                    "question": original_message,
+                    "replyLocale": shopping_reply_language(language, message),
+                    "allowPlainConfirmation": bool(
+                        action == "conversation" and not (product or response_products or response_categories)
+                    ),
+                    "promptDigest": hashlib.sha256(localized_message.encode()).hexdigest(),
+                    "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20),
                 }
             elif session.get("whatsappPendingHandoff"):
                 changes["whatsappPendingHandoff"] = None
@@ -4164,7 +4173,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 "cart": cart, "cartSummary": cart_summary, "customerDraft": customer_draft,
                 "cartSubtotalMinor": sum(item["lineTotalMinor"] for item in cart_summary),
             } if not preserve_checkout else {}),
-            **({"offerSeller": True} if offer_seller else {}),
+            **({"offerSeller": True, "handoffOfferId": seller_offer_id} if seller_offer_id else {}),
             **({"comparison": True, "comparisonMarkdown": comparison_markdown or ""}
                if is_comparison else {}),
         }
@@ -6601,7 +6610,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             session_snapshot.reference.update({"availabilityOffer": offer})
             listing_gap = f"{category} · {', '.join(filters)}"
             text += "\n" + conversation_text("stock-invite", reply_language)
-        notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
         return respond(text, "conversation", is_translated=True)
 
     # A cheapest-feature search is a catalogue filter unless the customer explicitly limits it.
@@ -7600,7 +7608,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     response_message += "\n" + "\n".join(f"• {fact}" for fact in facts[:4])
                 if facts and multiple_questions:
                     response_message += f"\n\n{conversation_text('partial', reply_language)}"
-                elif facts and answer_is_uncertain and (noise_facts or battery_question):
+                elif facts and answer_is_uncertain:
+                    # A nearby seller fact does not answer the missing detail.
+                    # State the limit rather than implying a follow-up.
                     response_message += f"\n\n{conversation_text('unknown', reply_language)}"
             elif battery_question and facts and not re.search(r"\d", generated_answer):
                 facts_text = "\n".join(f"• {fact}" for fact in facts[:4])
@@ -7622,14 +7632,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             listing_gap = f"{selected_product['name']} · {', '.join(topics[:3]) or 'Other product details'}"
         if is_meta_chat and answer_is_uncertain:
             response_message += f"\n\n{conversation_text('ask-seller', reply_language)}"
-        elif answer_is_uncertain:
-            notify_seller_attention(
-                database,
-                session_snapshot.reference,
-                session["businessId"],
-                message,
-            )
-            response_message += f" {conversation_text('check-detail', reply_language)}"
 
         return respond(
             response_message,
@@ -7753,13 +7755,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if catalogue_answer and MISSING_FACT_MARKER in catalogue_answer:
             answer = catalogue_answer.replace(MISSING_FACT_MARKER, "").replace(ANSWERED_MARKER, "").strip()
             reply_language = shopping_reply_language(language, message)
-            if not is_meta_chat:
-                notify_seller_attention(database, session_snapshot.reference, session["businessId"], message)
-            followup = "ask-seller" if is_meta_chat else "check-detail"
-            return respond(
-                f"{answer or conversation_text('unknown', reply_language)}\n\n{conversation_text(followup, reply_language)}",
-                "conversation", is_translated=True, offer_seller=is_meta_chat,
-            )
+            text = answer or conversation_text("unknown", reply_language)
+            if is_meta_chat:
+                text += f"\n\n{conversation_text('ask-seller', reply_language)}"
+            return respond(text, "conversation", is_translated=True, offer_seller=is_meta_chat)
         if catalogue_answer and MISSING_FACT_MARKER not in catalogue_answer:
             for marker in (MISSING_FACT_MARKER, ANSWERED_MARKER):
                 catalogue_answer = catalogue_answer.replace(marker, "")
@@ -7774,14 +7773,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 ),
                 is_translated=True,
             )
-
-    if not is_simple_greeting and not is_meta_chat:
-        notify_seller_attention(
-            database,
-            session_snapshot.reference,
-            session["businessId"],
-            message,
-        )
 
     fallback_categories = catalogue_categories(products)
 
@@ -7815,8 +7806,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
 
     if is_meta_chat and not is_simple_greeting:
+        reply_locale = shopping_reply_language(language, message)
         return respond(
-            f"{conversation_text('unknown', language)}\n\n{conversation_text('ask-seller', language)}",
+            f"{conversation_text('unknown', reply_locale)}\n\n{conversation_text('ask-seller', reply_locale)}",
             "conversation", is_translated=True, offer_seller=True,
         )
 

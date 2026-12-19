@@ -2036,7 +2036,8 @@ def test_no_unrelated_alternatives_when_the_feature_is_missing(
                      productQuery="smart watch")
 
     assert not reply["products"]
-    assert "danwannam" in reply["message"]
+    assert "notify me" in reply["message"] and "ayeth message kalama" in reply["message"]
+    assert "danwannam" not in reply["message"]
 
 
 def power_banks():
@@ -2153,9 +2154,9 @@ def test_romanized_product_reply_keeps_the_answer_and_flags_the_missing_detail(c
 
     reply = chat.say(message, intent="product_question", language="si")
 
-    assert reply["message"] == f"{answer} E gana mama balala kiyannam."
+    assert reply["message"] == answer
     assert reply["language"] == "si"
-    assert questions == [message]
+    assert not questions
     assert chat.cart == []
 
 
@@ -2471,5 +2472,6 @@ def test_battery_fallback_keeps_the_second_question_open(chat, monkeypatch):
     message = "GM2 Pro Earbuds battery eka kochchara da? Wessata use karanna puluwanda?"
     reply = chat.say(message, intent="product_question", language="si")
     assert "Up to 8 hours" in reply["message"]
-    assert questions == [message]
-    assert "E gana mama balala kiyannam." in reply["message"]
+    assert not questions
+    assert "Ithuru tika thama hariyatama kiyanna ba." in reply["message"]
+    assert "E gana mama balala kiyannam." not in reply["message"]

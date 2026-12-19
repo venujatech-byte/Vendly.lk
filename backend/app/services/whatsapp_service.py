@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from flask import current_app
+from google.api_core.exceptions import GoogleAPICallError, RetryError
 from google.cloud import firestore
 from itsdangerous import BadData, URLSafeTimedSerializer
 
@@ -206,6 +207,12 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
     channel = settings.get("CHANNEL", "whatsapp")
     kind = message.get("type")
     session_id, token, session = conversation
+    pending = session.get("whatsappPendingHandoff") or {}
+    if pending:
+        # Only this first subsequent inbound can use the offer. Some early
+        # replies (language acknowledgement, help, attachments) do not write
+        # a bot turn, so matching the last stored preview alone is insufficient.
+        database.collection("publicChatSessions").document(session_id).update({"whatsappPendingHandoff": None})
     if session.get("aiPaused"):
         # A seller taking over should still see customer messages, with no automated response.
         content = message.get("text") or {}
@@ -304,25 +311,51 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
     if session.get("newWhatsAppChat") and body.casefold().strip(" !.?") in GREETINGS:
         return language_prompt()
 
-    # Forward the original question only after an explicit handoff request.
-    pending = session.get("whatsappPendingHandoff") or {}
-    pending_valid = bool(pending.get("expiresAt") and pending["expiresAt"] > datetime.now(timezone.utc))
+    # A button names an exact, current offer. A plain yes/no is meaningful
+    # only when that offer was the latest assistant turn, outside checkout.
+    pending_valid = bool(
+        pending.get("offerId") and pending.get("question")
+        and pending.get("expiresAt") and pending["expiresAt"] > datetime.now(timezone.utc)
+        and session.get("state") == "browsing"
+    )
     text_key = body.casefold().rstrip(" !.؟?")
     language = session.get("language", "en")
-    if pending_valid:
-        language = shopping_reply_language(language, pending["question"])
-    if pending_valid and text_key in {"no", "no thanks", "epa", "එපා", "வேண்டாம்"}:
-        database.collection("publicChatSessions").document(session_id).update({"whatsappPendingHandoff": None})
-        return conversation_text("declined", language)
-    if action.get("sellerHandoff") or text_key in {"ask the seller", "seller", "human", "sellerගෙන් අහන්න", "விற்பவரிடம் கேள்"} or (
-        pending_valid and text_key in {"yes", "yes please", "ඔව්", "හරි", "ஆம்", "சரி", "ow", "hari", "aam"}
-    ):
+    offer_locale = (
+        pending.get("replyLocale") or shopping_reply_language(language, pending["question"])
+        if pending_valid else language
+    )
+    latest = session.get("lastMessage")
+    latest_offer = (
+        pending_valid and session.get("lastMessageRole") == "assistant" and isinstance(latest, str)
+        and hashlib.sha256(latest.encode()).hexdigest() == pending.get("promptDigest")
+    )
+    pressed = action.get("sellerHandoff")
+    if pressed and (not pending_valid or pressed != pending["offerId"]):
+        return {"fallback": conversation_text("seller-handoff-expired", language), "preserveMenu": True}
+    if latest_offer and not action and text_key in {"no", "no thanks", "epa", "එපා", "வேண்டாம்"}:
+        return conversation_text("declined", offer_locale)
+    requested = not action and text_key in {
+        "ask the seller", "ask seller", "seller", "human", "sellerගෙන් අහන්න", "விற்பவரிடம் கேள்",
+    }
+    confirmed = latest_offer and not action and text_key in {
+        "yes", "yes please", "ඔව්", "හරි", "ஆம்", "சரி", "ow", "hari", "aam",
+    }
+    if confirmed and not pending.get("allowPlainConfirmation"):
+        # A product card may also have Order or variant actions; a bare yes
+        # does not unambiguously choose its seller handoff option.
+        return {"fallback": conversation_text("seller-handoff-explicit", offer_locale), "preserveMenu": True}
+    if pressed or requested or confirmed:
         reference = database.collection("publicChatSessions").document(session_id)
         save_chat_message(reference, "customer", body, session=session, remember_for_ai=False)
-        question = pending["question"] if pending_valid else f"Customer asked to speak with the seller in {channel.title()}."
-        notified = notify_seller_attention(database, reference, business_id, question, reason="customer-requested")
-        reference.update({"whatsappPendingHandoff": None})
-        return conversation_text("sent-to-seller" if notified else "already-with-seller", language)
+        attach_offer = bool(pressed or latest_offer)
+        question = pending["question"] if attach_offer else f"Customer asked to speak with the seller in {channel.title()}."
+        try:
+            notified = notify_seller_attention(database, reference, business_id, question, reason="customer-requested")
+        except (GoogleAPICallError, RetryError):
+            # A failed/ambiguous write does not prove this exact question was queued.
+            notified = False
+        return conversation_text("sent-to-seller" if notified else "seller-handoff-unconfirmed",
+                                 offer_locale if attach_offer else language)
 
     if text_key == "help":
         return f"Contact the seller directly through the store: {storefront}#contact"

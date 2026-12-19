@@ -96,7 +96,8 @@ def test_incomplete_evidence_does_not_turn_into_a_denial(chat, monkeypatch, ques
     reply = chat.say(question)
     assert answer not in reply["message"]
     assert "White backlight has three brightness levels." in reply["message"]
-    assert "balala kiyannam" in reply["message"] or "I’ll check" in reply["message"]
+    assert "sadahan wela na" in reply["message"] or "don’t see that detail" in reply["message"]
+    assert "balala kiyannam" not in reply["message"] and "I’ll check" not in reply["message"]
 
 
 def contextual_questions():

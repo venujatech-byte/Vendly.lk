@@ -466,11 +466,11 @@ def test_messenger_connects_page_and_reuses_chat_inbox_and_private_payment(pilot
     notify = Mock(return_value=True)
     monkeypatch.setattr(whatsapp_service, "notify_seller_attention", notify)
     assert message("microwave", question, sender="123456780").status_code == 200
-    assert "E gana balala kiyannada?" in sent.call_args.kwargs["json"]["message"]["text"]
+    assert "Me prashne seller ta yawannada?" in sent.call_args.kwargs["json"]["message"]["text"]
     notify.assert_not_called()
-    assert message("confirm", "ow", sender="123456780").status_code == 200
+    assert message("confirm", "ask the seller", sender="123456780").status_code == 200
     assert notify.call_args.args[3] == question
-    assert "balala kiyannam" in sent.call_args.kwargs["json"]["message"]["text"]
+    assert "seller ge inbox ekata damma" in sent.call_args.kwargs["json"]["message"]["text"]
 
 
 def test_messenger_keeps_answer_text_if_meta_rejects_quick_replies(monkeypatch):
@@ -858,7 +858,7 @@ def test_built_in_rules_continue_budget_and_checkout_when_ai_fails(pilot, monkey
     assert webhook(client, message_id="followup", text="meke battery life eka kohomada").status_code == 200
     answer = sent.call_args.kwargs["json"]["interactive"]["body"]["text"]
     assert "Battery capacity: 300 mAh." in answer
-    assert "E gana balala kiyannada?" in answer
+    assert "Me prashne seller ta yawannada?" in answer
 
     store.put(session_path, {**store.documents[session_path],
                             "state": "collecting-address", "cart": [{"variantId": "a-variant", "quantity": 1}],
@@ -900,8 +900,8 @@ def test_unknown_question_is_forwarded_once_after_customer_agrees(pilot, monkeyp
     question = "Can you engrave a logo on my order?"
     assert webhook(client, text=question).status_code == 200
     reply = sent.call_args.kwargs["json"]["interactive"]
-    assert reply["body"]["text"].endswith("Want us to check that for you?")
-    assert reply["action"]["buttons"][0]["reply"]["title"] == "Check for me"
+    assert reply["body"]["text"].endswith("Send this question to the seller?")
+    assert reply["action"]["buttons"][0]["reply"]["title"] == "Ask seller"
     auto_notify.assert_not_called()
     seller_notify.assert_not_called()
     button = reply["action"]["buttons"][0]["reply"]["id"]
@@ -910,7 +910,7 @@ def test_unknown_question_is_forwarded_once_after_customer_agrees(pilot, monkeyp
         assert webhook(client, message_id="consent", interactive=action).status_code == 200
     seller_notify.assert_called_once()
     assert seller_notify.call_args.args[3] == question
-    assert "I’ll get back to you here" in sent.call_args.kwargs["json"]["text"]["body"]
+    assert "added your request to the seller’s inbox" in sent.call_args.kwargs["json"]["text"]["body"]
 
 
 @pytest.mark.parametrize("ai_enabled", [True, False])
