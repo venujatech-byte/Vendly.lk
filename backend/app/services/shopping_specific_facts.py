@@ -45,9 +45,9 @@ _BUILT_IN = re.compile(r"\b(?:built[- ]in|integrated)\b|අභ්‍යන්ත
 _ACCESSORY_REQUIREMENT = re.compile(r"\b(?:required|requires|needed|compatible|optional)\b|අවශ්‍ය|தேவை", re.I)
 _BOX_ONLY = re.compile(r"\bonly\b|විතරයි|மட்டும்", re.I)
 _PARTS = (
-    (r"\b(?:power adapter|wall adapter|adapter)\b|ඇඩැප්ටර|அடாப்டர்", "adapter"),
+    (r"\b(?:power adapter|wall adapter|adapter)\b|ඇඩැප්ටර|அடாப்ட(?:ர்|ரு)", "adapter"),
     (r"\b(?:power charger|wall charger|charger)\b|චාජර්|சார்ஜர்", "charger"),
-    (r"\b(?:cable|lead|cord)\b|කේබල්|කේබල|கேபிள்", "cable"),
+    (r"\b(?:cable|lead|cord)\b|කේබල්|කේබල|கேபிள(?:்|ு)", "cable"),
     (r"\b(?:carry case|charging case|case)\b|කේස්|கேஸ்", "case"),
     (r"\b(?:ear tips|eartips|tips)\b|இயர் டிப்ஸ்", "ear tips"),
     (r"\b(?:shoe[- ]?)?laces?\b|සපත්තු ලේස්|காலணி லேஸ்", "laces"),
@@ -65,6 +65,17 @@ _PARTS_CHECKS = re.compile(
 _PART_INCLUSION_ASK = re.compile(
     r"\b(?:included|in the box|comes? with|with it)\b|එක්ක[^.!?]{0,65}(?:එනවද|ලැබෙනවද|දෙනවද)|"
     r"පෙට්ටියේ|ඇතුළත්ද|பெட்டியில்|பொதியில்|கூட வருமா", re.I,
+)
+_PAIR_JOIN = re.compile(
+    r"\b(?:and|as well as|along with|saha|dekama|ekai)\b|සහ|දෙකම|ත්\s|මற்றும்|கூடவே|ம்\s", re.I,
+)
+_PAIR_MIXED_INTENT = re.compile(
+    r"\b(?:compatib\w*|work\w* with|which port|voltage|wattage|speed|length|same brand|"
+    r"what (?:colour|color|size)|how long|repair|(?:charge|power|fit) (?:my|a|the) (?:phone|tablet|laptop))\b|ගැළප|ගැලප|பொருந்துமா|நீளம்", re.I,
+)
+_PAIR_PART_CUE = re.compile(
+    r"\b(?:sold separately|included|come(?:s)? with|in the box)\b|අඩංගුද|ඇතුළත්ද|என்ன சேரும்|சேருமா|வருமா|உள்ளதா|தனியாக",
+    re.I,
 )
 _OTHER = re.compile(
     r"\b(?:add to cart|order now|buy now|warranty|refund|return policy|in stock|payment|delivery fee|price|compare)\b"
@@ -164,6 +175,40 @@ def _port_ids(text):
                      for match in _PORT_ID.finditer(text))
 
 
+@dataclass(frozen=True)
+class _BoxPart:
+    key: str
+    connector: str | None = None
+
+
+def _box_pair(question, mentions):
+    # A compound noun or two unrelated requests aren't two box questions.
+    if _PAIR_MIXED_INTENT.search(question) or _PLACE_ORDER.search(question):
+        return None
+    (first, left), (second, right) = sorted(mentions, key=lambda item: item[1].start())
+    between = question[left.end():right.start()]
+    boundary = re.search(r"[.!?]", between)
+    if not boundary and not _PAIR_JOIN.search(between):
+        boundary = re.search(r"[;,]", between)
+    if boundary:
+        split_at = left.end() + boundary.start()
+        if not all(_PAIR_PART_CUE.search(text) for text in (question[:split_at], question[split_at + 1:])):
+            return None
+    elif not _PAIR_JOIN.search(between):
+        return None
+    parts = []
+    for key, match in ((first, left), (second, right)):
+        prefix = question[max(0, match.start() - 22):match.start()]
+        connector = next((
+            next(iter(_port_ids(port[0]))) for port in _PORT_ID.finditer(prefix)
+            if not prefix[port.end():].strip(" -")
+        ), None)
+        if connector and len(_port_ids(prefix)) > 1:
+            return None
+        parts.append(_BoxPart(key, connector))
+    return tuple(parts)
+
+
 def _port_positions(text):
     if _MULTIPLE_PORT_POSITIONS.search(text):
         return frozenset({"front", "rear"})
@@ -218,11 +263,17 @@ def requested_specific_fact(question):
         return None
     if _COTTON.search(question) and _COMPOSITION.search(question):
         return ("cotton", None)
-    parts = [label for pattern, label in _PARTS if re.search(pattern, question, re.I)]
-    if _BOX.search(question) or (parts and _PARTS_CHECKS.search(question) and _PART_INCLUSION_ASK.search(question)):
-        # An accessory's connector name doesn't turn a packing question into
-        # a capability question. Compound requests are not answered partially.
-        return ("box", parts[0] if parts else None) if len(parts) <= 1 else None
+    mentions = [(label, match) for pattern, label in _PARTS if (match := re.search(pattern, question, re.I))]
+    inclusion = _BOX.search(question) or (mentions and _PARTS_CHECKS.search(question) and _PART_INCLUSION_ASK.search(question))
+    if len(mentions) == 2 and (inclusion or (_PART_INCLUSION_ASK.search(question) and _PAIR_PART_CUE.search(question))):
+        # A duplicate noun can name a genuinely different accessory, for
+        # example USB-C cable and Lightning cable. Do not answer only one.
+        if any(len(re.findall(pattern, question, re.I)) > 1 for pattern, _ in _PARTS):
+            return None
+        pair = _box_pair(question, mentions)
+        return ("box-pair", pair) if pair else None
+    if inclusion:
+        return ("box", mentions[0][0] if mentions else None) if len(mentions) <= 1 else None
     if is_pre_purchase_technical_question(question):
         if _BRAND_REQUIREMENT.search(question):
             return ("charger-brand", None)
@@ -266,6 +317,60 @@ def _box_blocks(text):
 _ACCESSORY_TAIL = re.compile(
     r"^(?:sold separately|not (?:supplied|included|provided)|included in the box)[.!]?$", re.I,
 )
+_SELLER_ACCESSORY_JOIN = re.compile(r"\s+(?:and|as well as|සහ|மற்றும்)\s+", re.I)
+
+
+def _has_accessory_predicate(clause):
+    return any(pattern.search(_matching_text(clause)) for pattern in (
+        _EXCLUDED_ACCESSORY, _INCLUDED_ACCESSORY, _BUILT_IN, _ACCESSORY_REQUIREMENT,
+    ))
+
+
+def _pair_evidence_spans(span, patterns, *, from_box):
+    """Keep original clauses; a neighboring item's predicate is not evidence."""
+    for sentence in _sections(span):
+        separators = list(_CLAUSE_SEPARATOR.finditer(sentence))
+        bounds = list(zip([0, *(split.end() for split in separators)],
+                          [*(split.start() for split in separators), len(sentence)]))
+        index = 0
+        while index < len(bounds):
+            start, end = bounds[index]
+            clause = sentence[start:end].strip()
+            labels = {key for key, pattern in patterns.items() if pattern.search(_matching_text(clause))}
+            if len(labels) == 1:
+                if index + 1 < len(bounds):
+                    following = sentence[bounds[index + 1][0]:bounds[index + 1][1]].strip()
+                    if _ACCESSORY_TAIL.fullmatch(_matching_text(following)):
+                        index += 1
+                        clause = sentence[start:bounds[index][1]].strip()
+                yield clause
+            elif len(labels) == 2:
+                for join in _SELLER_ACCESSORY_JOIN.finditer(clause):
+                    left, right = clause[:join.start()].strip(), clause[join.end():].strip()
+                    left_keys = {key for key, pattern in patterns.items() if pattern.search(_matching_text(left))}
+                    right_keys = {key for key, pattern in patterns.items() if pattern.search(_matching_text(right))}
+                    if len(left_keys) != 1 or len(right_keys) != 1 or left_keys == right_keys:
+                        continue
+                    if _has_accessory_predicate(left) and _has_accessory_predicate(right):
+                        yield left
+                        yield right
+                    elif from_box and (_EXCLUDED_ACCESSORY.search(_matching_text(right))
+                                       or _ACCESSORY_REQUIREMENT.search(_matching_text(right))):
+                        # "Box contents: cable and adapter sold separately"
+                        # does not expressly include the cable. Only a left
+                        # assertion ("Box contains a cable") proves it.
+                        if _BOX_SENTENCE.search(_matching_text(left)):
+                            yield left
+                        yield right
+                    elif not _has_accessory_predicate(left) and not re.search(r"\bno\b", left, re.I) and (
+                        (_INCLUDED_ACCESSORY.search(_matching_text(right)) and not _EXCLUDED_ACCESSORY.search(_matching_text(right)))
+                        or (from_box and not _has_accessory_predicate(right))
+                    ):
+                        # A true shared positive, such as "cable and adapter
+                        # included", remains one qualified seller quotation.
+                        yield clause
+                    break
+            index += 1
 
 
 def _accessory_relation(span, part_pattern, *, from_box=False):
@@ -287,10 +392,21 @@ def _accessory_relation(span, part_pattern, *, from_box=False):
             yield "included"
 
 
-def _answer_box(raw_sources, part, locale):
+def _answer_box(raw_sources, part, locale, *, scoped_pair=(), connector=None):
     contents = []
     related = []
     part_pattern = next((re.compile(pattern, re.I) for pattern, label in _PARTS if label == part), None)
+    patterns = {label: re.compile(pattern, re.I) for pattern, label in _PARTS} if scoped_pair else {}
+    display = f"{connector.upper()} {part}" if connector else part
+
+    def attributed(span, *, from_box=False):
+        spans = _pair_evidence_spans(span, patterns, from_box=from_box) if scoped_pair else (span,)
+        for quote in spans:
+            if connector and connector not in _port_ids(_matching_text(quote)):
+                continue
+            for relation in _accessory_relation(quote, part_pattern, from_box=from_box):
+                yield relation, quote
+
     for source in raw_sources:
         blocks = list(_box_blocks(source))
         if not contents and blocks:
@@ -305,13 +421,12 @@ def _answer_box(raw_sources, part, locale):
         for heading, lines in blocks:
             box_sentences.update((heading, *lines))
             for line in lines or (heading,):
-                for relation in _accessory_relation(line, part_pattern, from_box=True):
-                    matches.append((relation, f"{heading}\n{line}" if lines else line))
+                for relation, quote in attributed(line, from_box=True):
+                    matches.append((relation, f"{heading}\n{quote}" if lines else quote))
         for line in _sections(source):
             if line in box_sentences:
                 continue
-            for relation in _accessory_relation(line, part_pattern):
-                matches.append((relation, line))
+            matches.extend(attributed(line))
             if part == "ear tips" and not related and part_pattern.search(_matching_text(line)) and re.search(
                 r"\bcome(?:s)? in (?:sizes? )?(?:small|medium|large|\d+\s*mm)\b", line, re.I,
             ):
@@ -321,13 +436,13 @@ def _answer_box(raw_sources, part, locale):
                 return " ".join(list(dict.fromkeys(quote for _, quote in matches))[:2])
             # Contradictory primary statements are uncertain, not an invitation
             # for a supplemental note to pick a polarity.
-            return conversation_text("unlisted-box-part", locale, part=part)
+            return conversation_text("unlisted-box-part", locale, part=display)
         if any(_BOX_ONLY.search(_matching_text(heading)) for heading, _ in blocks):
             break
     if not part:
         return conversation_text("listing-box-unknown", locale)
-    context = "\n".join((contents or related)[:2])
-    return " ".join(filter(None, [context, conversation_text("unlisted-box-part", locale, part=part)]))
+    context = "" if scoped_pair else "\n".join((contents or related)[:2])
+    return " ".join(filter(None, [context, conversation_text("unlisted-box-part", locale, part=display)]))
 
 
 def _port_clauses(text):
@@ -443,4 +558,8 @@ def answer_specific_fact(product, request, locale):
         return conversation_text("listing-charger-brand-unknown", locale)
     if kind == "connection":
         return _answer_connection(raw_sources, part, locale)
+    if kind == "box-pair":
+        keys = tuple(item.key for item in part)
+        answers = (_answer_box(raw_sources, item.key, locale, scoped_pair=keys, connector=item.connector) for item in part)
+        return "\n".join(dict.fromkeys(answers))
     return _answer_box(raw_sources, part, locale)
