@@ -81,6 +81,7 @@ from app.services.order_service import (
     update_order,
     update_order_status,
 )
+from app.services.private_order_change_reply import order_change_text
 from app.services.private_payment_reply import (
     bank_details_for_display, bank_transfer_question, confirmed_bank_transfer_text, details_after_checkout,
     explicit_payment_purchase, payment_reply_locale, safe_public_payment_policy,
@@ -3515,7 +3516,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # A receipt draft is private even when a delivery/status phrase selects
     # local order help instead of the receipt amount parser.
     private_payment_input = receipt_amount_pending or has_private_payment_value(message)
-    private_input = private_payment_input or bool(_PRIVATE_CHAT_TEXT.search(message))
+    # Explicit order changes already have local routing. The edit menu and
+    # purchase-choice text may contain a volunteered name or contact detail.
+    order_change_input = session.get("state") == "editing-order" or (
+        session.get("state") == "choosing-order-merge"
+        and (wants_to_merge_orders(message) or wants_separate_order(message))
+    )
+    private_input = private_payment_input or order_change_input or bool(_PRIVATE_CHAT_TEXT.search(message))
     if has_request_context():
         g.shopping_private_input = private_input
 
@@ -4394,6 +4401,28 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             **({"comparison": True, "comparisonMarkdown": comparison_markdown or ""}
                if is_comparison else {}),
         }
+
+    def respond_order_change(kind, order, *, count=None):
+        locale = payment_reply_locale(
+            message, stored=session.get("replyLocale") or language,
+            preferred=preferred_locale or parse_reply_request(message).locale,
+        )
+        offer = kind == "offer"
+        published_phone = ""
+        if kind == "blocked":
+            phone = str(catalog["business"].get("phone") or "").strip()
+            try:
+                normalize_sri_lankan_phone(phone)
+            except ValueError:
+                pass
+            else:
+                published_phone = phone
+        return respond(
+            order_change_text(kind, order, locale, count=count, published_phone=published_phone),
+            "choose-order-merge" if offer else "show-order-info",
+            next_state="choosing-order-merge" if offer else "completed",
+            is_translated=True, remember_reply_for_ai=False,
+        )
 
     def respond_order_status(order):
         nonlocal language
@@ -6001,22 +6030,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 session["businessId"],
                 f"Customer asked to change confirmed order {editable_order.get('orderNumber', '')}",
             )
-            return respond(
-                customer_order_edit_message(
-                    catalog["business"],
-                    editable_order.get("orderNumber", ""),
-                ),
-                "show-order-info",
-                next_state="completed",
-            )
+            return respond_order_change("blocked", editable_order)
 
         if current_state == "editing-order":
             if lowered_message in {"done", "finish", "finished", "save", "continue"}:
-                return respond(
-                    order_information_message(editable_order),
-                    "show-order-info",
-                    next_state="completed",
-                )
+                return respond_order_change("edited", editable_order)
 
             field_state = None
             if any(word in detail_change_tokens for word in {"name"}):
@@ -6092,14 +6110,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             )
         except ApiError as error:
             if error.code == "order_not_editable":
-                return respond(
-                    customer_order_edit_message(
-                        catalog["business"],
-                        editable_order.get("orderNumber", ""),
-                    ),
-                    "show-order-info",
-                    next_state="completed",
-                )
+                return respond_order_change("blocked", editable_order)
             raise
 
         return respond(
@@ -6451,14 +6462,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     "updatedAt": firestore.SERVER_TIMESTAMP,
                 },
             )
-            return respond(
-                f"Done. Your order {updated.get('orderNumber', '')} now has "
-                f"{updated.get('itemCount', 0)} item(s), with delivery "
-                "recalculated for the new weight. "
-                + order_information_message(updated),
-                "show-order-info",
-                next_state="completed",
-            )
+            return respond_order_change("merged", updated)
 
         if wants_separate_order(message) or intent_is("new_order", "start_order"):
             return respond(
@@ -6647,16 +6651,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         open_order = latest_order_for_session(database, session)
 
         if order_accepts_more_items(open_order):
-            return respond(
-                f"You already have order {open_order.get('orderNumber', '')}, "
-                "which the seller has not confirmed yet. Shall I add these "
-                f"{item_count} item(s) to it, so everything arrives together "
-                "and you pay one delivery fee? Reply 'add to my order', or "
-                "'separate order' to place a new one.",
-                "choose-order-merge",
-                next_state="choosing-order-merge",
-                response_products=[],
-            )
+            return respond_order_change("offer", open_order, count=item_count)
 
         return respond(
             f"Great. Your order draft has {item_count} item(s). What is your "
