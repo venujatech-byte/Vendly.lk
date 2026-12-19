@@ -106,6 +106,7 @@ from app.services.private_payment_reply import (
 from app.services.public_checkout_help import (
     CHECKOUT_HELP, CHECKOUT_QUANTITY_HELP, checkout_help_locale, checkout_quantity_help_locale,
 )
+from app.services.public_cash_collection import cash_collection_reply, pre_order_cash_collection_topics
 from app.services.public_catalog_service import (
     customer_catalogue,
     get_public_product,
@@ -3642,8 +3643,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     is_meta_chat = session.get("channel") in META_CHAT_CHANNELS
     transfer_question = bank_transfer_question(message)
     existing_order_number = order_number_in_message(message)
+    cash_collection = (pre_order_cash_collection_topics(message)
+                       if current_state in {"browsing", "clarifying-scope", "quoting-district"}
+                       and session.get("status") != "completed"
+                       and not (transfer_question or existing_order_number or private_input or private_reply
+                                or parcel_estimate or receipt_draft or session.get("orderId") or session.get("orderIds")
+                                or payload.get("productCode")) else frozenset())
     policy_question = not existing_order_number and (
-        is_payment_methods_question(message) or match_store_policy_question(message.casefold()) == "paymentMethods"
+        bool(cash_collection) or is_payment_methods_question(message)
+        or match_store_policy_question(message.casefold()) == "paymentMethods"
     )
     pickup_kind = (pickup_request_kind(
                        message,
@@ -3716,6 +3724,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         confirmed_order = current_state == "completed" and bool(session.get("orderId"))
         if confirmed_order and transfer_question and not policy_question:
             reply = details_after_checkout(locale, private_link=is_meta_chat, confirmed_order=True)
+        elif cash_collection:
+            reply = cash_collection_reply(cash_collection, public_policy, locale, conversation_text("payment-policy", locale))
         elif public_policy and not existing_order_number:
             reply = f"{conversation_text('payment-policy', locale)}\n\n{public_policy}"
         elif policy_question:
@@ -3728,9 +3738,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                           session=session, remember_for_ai=False)
         save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
                           session=session, remember_for_ai=False,
-                          session_updates={"replyLocale": locale})
+                          session_updates=None if cash_collection else {"replyLocale": locale})
         output = {"message": reply, **metadata}
-        if is_cod_collection_question(message):
+        if cash_collection or is_cod_collection_question(message):
             output["readOnlyMenu"] = True
         return output
 
