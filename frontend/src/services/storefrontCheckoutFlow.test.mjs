@@ -14,7 +14,7 @@ function section(from, to) {
   return source.slice(start, end);
 }
 const implementation = [
-  section("  function isCurrentChatPost(", "\n  const [checkoutAuthority"),
+  section("  function isCurrentChatHistory(", "\n  const [checkoutAuthority"),
   section("  function acceptChatRenewal(", "\n  const runChatRequest"),
   section("  function markBrowserCartEdited(", "\n  const [customer"),
   section("  function retireChatPost(", "\n  useEffect("),
@@ -23,6 +23,8 @@ const implementation = [
   section("  function restoreCheckoutBasket(", "\n  // Product share links"),
   section("  async function sendChatImage(", "\n  function restoreCheckoutBasket"),
   section("  async function checkout(event)", "\n  async function submitReview"),
+  section("  async function loadOlderChatMessages()", "\n  useEffect("),
+  section("  async function handleResumeChat(", "\n  async function submitStorefrontReview("),
   readFileSync(new URL("../hooks/useChatSessionRecovery.js", import.meta.url), "utf8")
     .replace(/^[^]*?export function /, "function "),
 ].join("\n");
@@ -54,6 +56,9 @@ function fixture(changes = {}) {
     ...helpers,
     session: a, sessionStorageKey: key, chatRoute: "store:main", chatRouteRef: { current: "store:main" },
     checkoutScopeRef: { current: scope(a) }, pendingChatPost: { current: null }, checkoutRead: { current: 0 },
+    pendingChatHistory: { current: { older: null, resume: null } }, receivedSellerMessageIds: { current: new Set() },
+    messageCursor: null, isLoadingOlderMessages: false, isResumingChat: false,
+    closedChatPaymentOrder: () => undefined, changeView: () => {}, console: { error() {} },
     cartEditedRef: { current: false }, cartEditVersion: { current: 0 }, browserCartRef: { current: [] },
     storeCode: "store", linkType: "store", activeProductCode: "", business: { id: "fictional-shop" },
     user: null, products: [], cart: [], customer: {}, messages: [], localSaved: a, isSending: false,
@@ -67,7 +72,8 @@ function fixture(changes = {}) {
     Cart: "cart", Messages: "messages", Session: "session", ErrorMessage: "error", CheckoutAuthority: "checkoutAuthority",
     CheckoutRecoveryScope: "checkoutRecoveryScope", HasMoreMessages: "hasMoreMessages", MessageText: "messageText",
     IsSending: "isSending", Customer: "customer", ConfirmedOrder: "order", ChatLanguage: "language", VoiceLanguage: "voice",
-    IsCheckoutOpen: "checkoutOpen", IsCartOpen: "cartOpen",
+    IsCheckoutOpen: "checkoutOpen", IsCartOpen: "cartOpen", IsAccountOpen: "accountOpen",
+    IsLoadingOlderMessages: "isLoadingOlderMessages", MessageCursor: "messageCursor", IsResumingChat: "isResumingChat",
   })) {
     c["set" + name] = (value) => {
       const apply = () => {
@@ -466,4 +472,157 @@ test("authenticated same-conversation form renewal may retry exactly once; recei
       assert.equal(c.cacheWrites.filter(([key]) => key === a.sessionId).length, 1);
     }
   }
+});
+
+const historyPage = (key, prefix = "private") => ({
+  messages: [{ id: `id-${key}`, role: "seller", message: `Only ${key} ${prefix} fixture.` }],
+  nextCursor: `cursor-${key}`, hasMore: true,
+});
+
+test("an earlier history page cannot prepend the other chat's messages or move the current cursor", async () => {
+  const older = deferred();
+  const c = fixture({ messages: [{ id: "latest-a", role: "seller", text: "Original A." }] });
+  c.resumePublicChatSession = async (id) => ({ ...b, sessionId: id });
+  c.getPublicChatMessages = (id, token, options) => {
+    c.calls.push({ method: "GET", id, token, options });
+    return id === a.sessionId ? older.promise : historyPage("B");
+  };
+  const pending = c.loadOlderChatMessages();
+  await sent(c);
+  assert.equal(c.calls[0].options.before, "latest-a");
+  assert.equal(c.isLoadingOlderMessages, true);
+  await c.handleResumeChat({ id: b.sessionId });
+  assert.equal(c.isLoadingOlderMessages, false);
+  older.resolve(historyPage("A"));
+  await pending;
+  assert.deepEqual(plain(c.messages.map(({ id }) => id)), ["id-B"]);
+  assert.equal(c.messageCursor, "cursor-B");
+  assert.equal(c.receivedSellerMessageIds.current.has("id-A"), false);
+  assert.deepEqual([...c.messagesCacheRef.current.keys()], [b.sessionId]);
+});
+
+test("the latest account selection keeps its transcript whether the older full GET succeeds late or fails", async () => {
+  for (const rejectOlder of [false, true]) {
+    const old = deferred();
+    const c = fixture();
+    c.resumePublicChatSession = async (id) => id === a.sessionId ? a : b;
+    c.getPublicChatMessages = (id, token, options) => {
+      c.calls.push({ method: "GET", id, token, options });
+      return id === a.sessionId ? old.promise : historyPage("B");
+    };
+    const pending = c.handleResumeChat({ id: a.sessionId });
+    await sent(c);
+    await c.handleResumeChat({ id: b.sessionId });
+    c.error = "Keep the current chat's banner.";
+    if (rejectOlder) old.reject(new Error("A stale fixture history error."));
+    else old.resolve(historyPage("A"));
+    await pending;
+    assert.deepEqual(c.session, b);
+    assert.deepEqual(plain(c.messages.map(({ id }) => id)), ["id-B"]);
+    assert.equal(c.messageCursor, "cursor-B");
+    assert.equal(c.error, "Keep the current chat's banner.");
+    assert.deepEqual([...c.messagesCacheRef.current.keys()], [b.sessionId]);
+  }
+});
+
+test("a late first-stage resume cannot adopt its credential or read its history after a newer selection", async () => {
+  const auth = deferred();
+  const c = fixture();
+  c.resumePublicChatSession = (id) => id === a.sessionId ? auth.promise : Promise.resolve(b);
+  c.getPublicChatMessages = (id, token, options) => {
+    c.calls.push({ method: "GET", id, token, options });
+    return historyPage("B");
+  };
+  const pending = c.handleResumeChat({ id: a.sessionId });
+  await c.handleResumeChat({ id: b.sessionId });
+  auth.resolve({ ...a, sessionToken: "do-not-adopt-old-proof" });
+  await pending;
+  assert.deepEqual(c.session, b);
+  assert.equal(c.localSaved.sessionToken, b.sessionToken);
+  assert.deepEqual(c.calls.map(({ id }) => id), [b.sessionId]);
+});
+
+test("an older page returning after a route change cannot set the new cursor, banner or loader", async () => {
+  const get = deferred();
+  const c = fixture({ messageCursor: "start-cursor" });
+  c.getPublicChatMessages = () => get.promise;
+  const pending = c.loadOlderChatMessages();
+  open(c, a, "store:other-product");
+  c.error = "Other product’s banner.";
+  c.messageCursor = "Other product’s cursor.";
+  c.isLoadingOlderMessages = true;
+  get.reject(new Error("Old history error."));
+  await pending;
+  assert.equal(c.messageCursor, "Other product’s cursor.");
+  assert.equal(c.error, "Other product’s banner.");
+  assert.equal(c.isLoadingOlderMessages, true);
+  assert.equal(c.cacheWrites.length, 0);
+});
+
+test("a failed history GET for a newly accepted chat never shows the previous transcript or cursor", async () => {
+  const c = fixture({ messageCursor: "cursor-A", messages: [{ id: "only-a", text: "Original A" }], hasMoreMessages: true });
+  const cached = [{ id: "cached-b", role: "seller", text: "Only B cached fixture." }];
+  c.messagesCacheRef.current.set(b.sessionId, cached);
+  c.resumePublicChatSession = async () => b;
+  c.getPublicChatMessages = async () => { throw new Error("Fixture history temporarily unavailable."); };
+  await c.handleResumeChat({ id: b.sessionId });
+  assert.deepEqual(c.session, b);
+  assert.deepEqual(c.messages, cached);
+  assert.equal(c.hasMoreMessages, false);
+  assert.equal(c.messageCursor, null);
+  assert.equal(c.error, "Fixture history temporarily unavailable.");
+  assert.equal(c.isResumingChat, false);
+});
+
+test("explicit account resume accepts only the right chat and keeps the current spinner while its history is loading", async () => {
+  const old = deferred();
+  const latest = deferred();
+  const c = fixture();
+  c.resumePublicChatSession = (id) => id === a.sessionId ? old.promise : Promise.resolve(b);
+  c.getPublicChatMessages = (id, token, options) => {
+    c.calls.push({ method: "GET", id, token, options });
+    return latest.promise;
+  };
+  const first = c.handleResumeChat({ id: a.sessionId });
+  const second = c.handleResumeChat({ id: b.sessionId });
+  await sent(c);
+  old.resolve(a);
+  await first;
+  assert.equal(c.isResumingChat, true);
+  latest.resolve({ messages: [], nextCursor: "cannot-use-unavailable-page-token" });
+  await second;
+  assert.equal(c.session.sessionId, b.sessionId);
+  assert.equal(c.isResumingChat, false);
+  assert.equal(c.hasMoreMessages, false);
+  assert.equal(c.messageCursor, null);
+  assert.match(c.messages[0].text, /Welcome back/);
+
+  const wrong = fixture();
+  wrong.resumePublicChatSession = async () => a;
+  await wrong.handleResumeChat({ id: b.sessionId });
+  assert.equal(wrong.calls.length, 0);
+  assert.equal(wrong.cacheWrites.length, 0);
+  assert.match(wrong.error, /Failed to resume/);
+});
+
+test("ordinary same-chat older history uses the server cursor, deduplicates and can renew verified credentials", async () => {
+  const c = fixture({ user: { uid: "synthetic-buyer", isAnonymous: false }, messageCursor: "server-cursor",
+    messages: [{ id: "already", role: "seller", text: "Latest own message." }] });
+  const renewed = { ...a, sessionToken: "authorized-paging-token" };
+  c.resumePublicChatSession = async () => renewed;
+  c.runChatRequest = vm.runInContext("useChatSessionRecovery(session, user, chatRoute, acceptChatRenewal)", c);
+  c.getPublicChatMessages = (id, token, options) => {
+    c.calls.push({ method: "GET", id, token, options });
+    if (token === a.sessionToken) throw Object.assign(new Error("Expired fixture"), { code: "chat_session_expired" });
+    const page = historyPage("older-own");
+    return { ...page, messages: [...page.messages, { id: "already", role: "seller", message: "Duplicate fixture." }] };
+  };
+  await c.loadOlderChatMessages();
+  assert.deepEqual(c.calls.map(({ token }) => token), [a.sessionToken, renewed.sessionToken]);
+  assert.ok(c.calls.every(({ options }) => options.before === "server-cursor" && options.limit === 10));
+  assert.deepEqual(plain(c.messages.map(({ id }) => id)), ["id-older-own", "already"]);
+  assert.equal(c.messageCursor, "cursor-older-own");
+  assert.equal(c.isLoadingOlderMessages, false);
+  assert.equal(c.hasMoreMessages, true);
+  assert.deepEqual([...c.messagesCacheRef.current.keys()], [a.sessionId]);
 });

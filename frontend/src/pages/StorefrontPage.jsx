@@ -239,6 +239,32 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   chatRouteRef.current = chatRoute;
   const checkoutRead = useRef(0);
   const pendingChatPost = useRef(null);
+  const pendingChatHistory = useRef({ older: null, resume: null });
+
+  function isCurrentChatHistory(kind, read) {
+    return Boolean(read && pendingChatHistory.current[kind] === read
+      && read.route === chatRouteRef.current && read.scopes.has(checkoutScopeRef.current));
+  }
+
+  function beginChatHistory(kind, sessionId) {
+    if (checkoutScopeRef.current !== browserCheckoutScope || chatRouteRef.current !== chatRoute) return null;
+    const previous = pendingChatHistory.current[kind];
+    if (isCurrentChatHistory(kind, previous) && !previous.done
+        && (kind === "older" || previous.sessionId === sessionId)) return null;
+    const read = {
+      route: chatRoute, sessionId, startingSessionId: session?.sessionId,
+      scopes: new Set([browserCheckoutScope]), done: false,
+    };
+    pendingChatHistory.current[kind] = read;
+    return read;
+  }
+
+  function retireChatHistory(kind) {
+    if (!pendingChatHistory.current[kind]) return;
+    pendingChatHistory.current[kind] = null;
+    const setLoading = kind === "older" ? setIsLoadingOlderMessages : setIsResumingChat;
+    setLoading((current) => pendingChatHistory.current[kind] ? current : false);
+  }
   function isCurrentChatPost(post) {
     return pendingChatPostIsCurrent(post, pendingChatPost.current, chatRouteRef.current, checkoutScopeRef.current);
   }
@@ -280,9 +306,15 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   function acceptChatRenewal(renewed) {
     if (chatRouteRef.current !== chatRoute || session?.sessionId !== renewed.sessionId) return;
     const post = pendingChatPost.current;
-    if (isCurrentChatPost(post) && post.sessionId === renewed.sessionId) {
-      // The recovery hook already verified this is the same authorized chat.
-      post.scopes.add(checkoutScope(sessionStorageKey, renewed));
+    const renewedScope = checkoutScope(sessionStorageKey, renewed);
+    // The recovery hook already verified this is the same authorized chat.
+    if (isCurrentChatPost(post) && post.sessionId === renewed.sessionId) post.scopes.add(renewedScope);
+    for (const kind of ["older", "resume"]) {
+      const read = pendingChatHistory.current[kind];
+      if (isCurrentChatHistory(kind, read) && (
+        read.sessionId === renewed.sessionId
+        || (kind === "resume" && !read.resumed && read.startingSessionId === renewed.sessionId)
+      )) read.scopes.add(renewedScope);
     }
     localStorage.setItem(sessionStorageKey, JSON.stringify(renewed));
     setSession((current) => chatRouteRef.current === chatRoute && current?.sessionId === renewed.sessionId
@@ -331,6 +363,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [isResumingChat, setIsResumingChat] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [confirmedOrder, setConfirmedOrder] = useState(null);
@@ -533,11 +566,16 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   useEffect(() => {
     const post = pendingChatPost.current;
     if (post && !isCurrentChatPost(post)) retireChatPost();
+    for (const kind of ["older", "resume"]) {
+      const read = pendingChatHistory.current[kind];
+      if (read && !isCurrentChatHistory(kind, read)) retireChatHistory(kind);
+    }
   }, [chatRoute, browserCheckoutScope]);
 
   useEffect(() => () => {
     // In-flight completions must not speak or update after unmount.
     pendingChatPost.current = null;
+    pendingChatHistory.current = { older: null, resume: null };
     checkoutRead.current += 1;
   }, []);
 
@@ -625,14 +663,23 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
 
   async function loadOlderChatMessages() {
     if (!session?.sessionId || !session?.sessionToken || isLoadingOlderMessages) return;
-    setIsLoadingOlderMessages(true);
+    const resume = pendingChatHistory.current.resume;
+    if (isCurrentChatHistory("resume", resume) && !resume.done) return;
+    const read = beginChatHistory("older", session.sessionId);
+    if (!read) return;
+    const isCurrent = () => isCurrentChatHistory("older", read);
+    setIsLoadingOlderMessages((current) => isCurrent() ? true : current);
     try {
       const earliestId = messages.find((m) => m.id)?.id;
-      const result = await runChatRequest(session, (active) => getPublicChatMessages(active.sessionId, active.sessionToken, {
-        // Prefer the server boundary over the first timestamp-sorted message on screen.
-        before: messageCursor || earliestId || undefined,
-        limit: 10,
-      }));
+      const result = await runChatRequest(session, (active) => (
+        isCurrent() && read.scopes.has(checkoutScope(sessionStorageKey, active))
+          ? getPublicChatMessages(active.sessionId, active.sessionToken, {
+            // Prefer the server boundary over the first timestamp-sorted message on screen.
+            before: messageCursor || earliestId || undefined,
+            limit: 10,
+          }) : null
+      ));
+      if (!result || !isCurrent()) return;
       const olderMessages = (result.messages || []).map((message) => ({
         id: message.id,
         role: message.role,
@@ -645,25 +692,25 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         paymentRequest: message.metadata?.paymentRequest,
         closedPaymentOrderId: closedChatPaymentOrder(message.metadata),
       }));
-      olderMessages.forEach((m) => {
-        if (m.id && m.role === "seller") {
-          receivedSellerMessageIds.current.add(m.id);
-        }
-      });
       setMessages((current) => {
+        if (!isCurrent()) return current;
+        olderMessages.forEach((m) => {
+          if (m.id && m.role === "seller") receivedSellerMessageIds.current.add(m.id);
+        });
         const existingIds = new Set(current.map((m) => m.id).filter(Boolean));
         const newOlder = olderMessages.filter((m) => !existingIds.has(m.id));
         const updated = [...newOlder, ...current];
-        messagesCacheRef.current.set(session.sessionId, updated);
-        saveMessagesToSession(session.sessionId, updated);
+        messagesCacheRef.current.set(read.sessionId, updated);
+        saveMessagesToSession(read.sessionId, updated);
         return updated;
       });
-      setMessageCursor(result.nextCursor || null);
-      setHasMoreMessages(Boolean(result.hasMore));
+      setMessageCursor((current) => isCurrent() ? result.nextCursor || null : current);
+      setHasMoreMessages((current) => isCurrent() ? Boolean(result.hasMore) : current);
     } catch (error) {
-      setErrorMessage(error.message);
+      setErrorMessage((current) => isCurrent() ? error.message : current);
     } finally {
-      setIsLoadingOlderMessages(false);
+      read.done = true;
+      if (isCurrent()) setIsLoadingOlderMessages((current) => isCurrent() ? false : current);
     }
   }
 
@@ -1421,13 +1468,13 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   // product/store data is ready, send that prompt through the normal chat
   // flow so the backend has the product context and the reply is persisted.
   useEffect(() => {
-    if (isLoading || !business || !initialChatPrompt) return;
+    if (isLoading || isResumingChat || !business || !initialChatPrompt) return;
 
     const promptKey = `${linkType}:${storeCode || productCode}:${activeProductCode}:${initialChatPrompt}`;
     if (initialChatPromptHandledRef.current === promptKey) return;
     initialChatPromptHandledRef.current = promptKey;
     requestChatMessage(initialChatPrompt);
-  }, [activeProductCode, business, initialChatPrompt, isLoading, linkType, productCode, storeCode]);
+  }, [activeProductCode, business, initialChatPrompt, isLoading, isResumingChat, linkType, productCode, storeCode]);
 
   async function sendMessage(event) {
     event.preventDefault();
@@ -1700,25 +1747,42 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
 
   async function handleResumeChat(chat) {
     if (!chat?.id) return;
+    const read = beginChatHistory("resume", chat.id);
+    if (!read) return;
+    const isCurrent = () => isCurrentChatHistory("resume", read);
+    retireChatHistory("older");
     if (session?.sessionId !== chat.id) retireChatPost();
     setIsAccountOpen(false);
     changeView("chatbot");
+    setIsResumingChat((current) => isCurrent() ? true : current);
     try {
-      setIsLoading(true);
       const resumedSession = await resumePublicChatSession(chat.id);
-      if (session?.sessionId !== resumedSession.sessionId) {
-        cartEditedRef.current = false;
-        setCart(chatCartFromSummary(resumedSession.cartSummary || [], [], products));
+      if (!isCurrent()) return;
+      const scope = checkoutScope(sessionStorageKey, resumedSession);
+      if (!scope || resumedSession.sessionId !== read.sessionId) {
+        throw new Error("Failed to resume chat session.");
       }
-      setSession(resumedSession);
-      const sessionKey = chatSessionStorageKey(storeCode, activeProductCode, user, business?.id);
-      localStorage.setItem(sessionKey, JSON.stringify(resumedSession));
+      read.scopes.add(scope);
+      read.resumed = true;
+      if (read.startingSessionId !== resumedSession.sessionId) {
+        cartEditedRef.current = false;
+        setCart((current) => isCurrent() ? chatCartFromSummary(resumedSession.cartSummary || [], [], products) : current);
+        // The selected chat must not show the previous chat if its history fetch fails.
+        const cached = messagesCacheRef.current.get(read.sessionId) || [];
+        setMessages((current) => isCurrent() ? cached : current);
+        setMessageCursor((current) => isCurrent() ? null : current);
+        setHasMoreMessages((current) => isCurrent() ? false : current);
+      }
+      setSession((current) => isCurrent() && read.scopes.has(checkoutScope(sessionStorageKey, current))
+        ? resumedSession : current);
+      localStorage.setItem(sessionStorageKey, JSON.stringify(resumedSession));
 
       const result = await getPublicChatMessages(
         resumedSession.sessionId,
         resumedSession.sessionToken,
         { limit: 25 },
       );
+      if (!isCurrent()) return;
       const formatted = (result.messages || []).map((message) => ({
         id: message.id,
         role: message.role,
@@ -1732,31 +1796,29 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         closedPaymentOrderId: closedChatPaymentOrder(message.metadata),
       }));
 
-      if (formatted.length > 0) {
-        setMessages(formatted);
-        messagesCacheRef.current.set(resumedSession.sessionId, formatted);
-        saveMessagesToSession(resumedSession.sessionId, formatted);
+      setMessages((current) => {
+        if (!isCurrent()) return current;
+        if (!formatted.length) return [{
+          role: "assistant",
+          text: `Welcome back to ${business?.name || "Vendly"}. How can I assist you with this chat?`,
+        }];
+        messagesCacheRef.current.set(read.sessionId, formatted);
+        saveMessagesToSession(read.sessionId, formatted);
         formatted.forEach((m) => {
-          if (m.id && m.role === "seller") {
-            receivedSellerMessageIds.current.add(m.id);
-          }
+          if (m.id && m.role === "seller") receivedSellerMessageIds.current.add(m.id);
         });
-        setHasMoreMessages(Boolean(result.nextCursor));
-        setMessageCursor(result.nextCursor || null);
-      } else {
-        setMessages([
-          {
-            role: "assistant",
-            text: `Welcome back to ${business?.name || "Vendly"}. How can I assist you with this chat?`,
-          },
-        ]);
-        setHasMoreMessages(false);
-      }
+        return formatted;
+      });
+      const nextCursor = formatted.length ? result.nextCursor || null : null;
+      setMessageCursor((current) => isCurrent() ? nextCursor : current);
+      setHasMoreMessages((current) => isCurrent() ? Boolean(nextCursor) : current);
     } catch (err) {
+      if (!isCurrent()) return;
       console.error("Failed to resume chat session:", err);
-      setErrorMessage(err.message || "Failed to resume chat session.");
+      setErrorMessage((current) => isCurrent() ? err.message || "Failed to resume chat session." : current);
     } finally {
-      setIsLoading(false);
+      read.done = true;
+      if (isCurrent()) setIsResumingChat((current) => isCurrent() ? false : current);
     }
   }
 
@@ -1795,7 +1857,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   }
 
   // Preserve the account dialog and its in-memory guest proof during sign-in refreshes.
-  if (isLoading && !(isAccountOpen && business)) {
+  if ((isLoading || isResumingChat) && !(isAccountOpen && business)) {
     return <PageLoader fullScreen label="Opening storefront…" />;
   }
 
