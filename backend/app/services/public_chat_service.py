@@ -8,6 +8,7 @@ from time import monotonic
 
 from firebase_admin import auth as firebase_auth, firestore
 from flask import current_app, g, has_request_context
+from google.api_core.exceptions import GoogleAPICallError, RetryError
 from google.cloud import firestore as google_firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
@@ -97,7 +98,7 @@ from app.services.order_service import (
     update_order_status,
 )
 from app.services.local_order_confirmation import placed_order_text
-from app.services.private_order_change_reply import order_change_text
+from app.services.private_order_change_reply import explicit_order_escalation, order_change_text, passive_order_action
 from app.services.private_payment_reply import (
     bank_details_for_display, bank_transfer_question, confirmed_bank_transfer_text, details_after_checkout,
     explicit_payment_purchase, payment_reply_locale, safe_public_payment_policy,
@@ -688,15 +689,6 @@ def linked_order_payment_reply(database, reference, session, message):
     save_chat_message(reference, "customer", message, session=session, remember_for_ai=False)
     save_chat_message(reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
     return {**metadata, "message": reply, "product": None, "products": [], "cart": session.get("cart", [])}
-
-
-def customer_order_edit_message(business, order_number):
-    """Explain the seller handoff when an order is already confirmed."""
-    return (
-        f"Order {order_number} has already been confirmed by the seller, so I "
-        "cannot change or cancel it here. Please contact the seller directly. "
-        + seller_contact_message(business)
-    )
 
 
 def message_tokens(value):
@@ -1718,38 +1710,6 @@ def message_is_only_a_product_name(message, product):
     if "?" in message and set(word_characters(message).split()) - set(word_characters(name).split()):
         return False
     return words <= message_tokens(name)
-
-
-def seller_contact_message(business):
-    """The handoff line for a question the catalogue cannot answer.
-
-    "We don't have that information" is a dead end, and a dead end is what
-    sends a customer to a competitor. The seller has already been notified, so
-    tell the customer that, and give them a way to reach a person now if they
-    do not want to wait.
-
-    The WhatsApp link is derived from the published phone number rather than
-    being a second field to keep in step.
-    """
-    phone = str(business.get("phone") or "").strip()
-
-    if not phone:
-        return "One of our agents will contact you shortly about this."
-
-    try:
-        whatsapp = normalize_sri_lankan_phone(phone)
-    except ValueError:
-        whatsapp = ""
-
-    parts = [
-        "One of our agents will contact you shortly about this.",
-        f"If you are in a hurry you can call {phone}",
-    ]
-
-    if whatsapp:
-        parts[-1] += f" or message us on WhatsApp: https://wa.me/{whatsapp}"
-
-    return " ".join(parts) + "."
 
 
 PRICE_CONSTRAINT_PATTERN = re.compile(
@@ -4643,14 +4603,29 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                if is_comparison else {}),
         }
 
-    def respond_order_change(kind, order, *, count=None):
+    def queue_blocked_order_request(order, kind, *, selecting_field=False):
+        if (order.get("id") != session.get("orderId")
+                or not explicit_order_escalation(message, kind, selecting_field=selecting_field)):
+            return False
+        verb = "cancel" if kind == "cancel" else "change confirmed"
+        try:
+            return notify_seller_attention(
+                database, session_snapshot.reference, session["businessId"],
+                f"Customer asked to {verb} order {order.get('orderNumber', '')}",
+            ) is True
+        except (GoogleAPICallError, RetryError):
+            # Pending, deduplicated, and ambiguous writes don't establish
+            # that this request reached the seller's inbox.
+            return False
+
+    def respond_order_change(kind, order, *, count=None, queued=False):
         locale = payment_reply_locale(
             message, stored=session.get("replyLocale") or language,
             preferred=preferred_locale or parse_reply_request(message).locale,
         )
         offer = kind == "offer"
         published_phone = ""
-        if kind == "blocked":
+        if kind in {"blocked", "blocked-cancel"}:
             phone = str(catalog["business"].get("phone") or "").strip()
             try:
                 normalize_sri_lankan_phone(phone)
@@ -4658,8 +4633,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 pass
             else:
                 published_phone = phone
+        if kind == "no-action":
+            return {
+                **respond(order_change_text(kind, order, locale), "conversation",
+                          is_translated=True, preserve_checkout=True, remember_reply_for_ai=False),
+                "readOnlyMenu": True,
+            }
         return respond(
-            order_change_text(kind, order, locale, count=count, published_phone=published_phone),
+            order_change_text(kind, order, locale, count=count, published_phone=published_phone, queued=queued),
             "choose-order-merge" if offer else "show-order-info",
             next_state="choosing-order-merge" if offer else "completed",
             is_translated=True, remember_reply_for_ai=False,
@@ -5679,7 +5660,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # A customer who wants out must not be trapped by the question. Cancelling
     # falls through to the handler below rather than being re-asked how they
     # would like to pay for an order they are trying to abandon.
-    wants_to_cancel = is_cancel_order_request(message) or intent_is("cancel_order")
+    passive_order_request = passive_order_action(message)
+    explicit_order_edit = explicit_order_escalation(message, "edit")
+    wants_to_cancel = not (passive_order_request or explicit_order_edit) and (
+        is_cancel_order_request(message) or intent_is("cancel_order")
+    )
 
     # "Cancel my order" while a draft is open means "do not place this one".
     # `orderId` stays set forever after a customer's first order, so keying off
@@ -6181,20 +6166,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             return cancellation_reply("mismatch")
 
         if current_order_status not in CUSTOMER_CANCELLABLE_STATUSES:
-            notify_seller_attention(
-                database,
-                session_snapshot.reference,
-                session["businessId"],
-                f"Customer asked to cancel {order_to_cancel.get('orderNumber', '')}",
-            )
-            return respond(
-                customer_order_edit_message(
-                    catalog["business"],
-                    order_to_cancel.get("orderNumber", ""),
-                ),
-                "show-order-info",
-                next_state="completed",
-            )
+            queued = queue_blocked_order_request(order_to_cancel, "cancel")
+            return respond_order_change("blocked-cancel", order_to_cancel, queued=queued)
 
         return cancellation_reply("prompt", order_to_cancel, ask=True)
 
@@ -6209,6 +6182,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         "editing-district",
         "editing-city",
     }:
+        if passive_order_request:
+            return respond_order_change("no-action", {})
         editable_order = latest_order_for_session(database, session)
         if not editable_order:
             return respond(
@@ -6218,13 +6193,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             )
 
         if editable_order.get("fulfilmentStatus") != "needs-confirmation":
-            notify_seller_attention(
-                database,
-                session_snapshot.reference,
-                session["businessId"],
-                f"Customer asked to change confirmed order {editable_order.get('orderNumber', '')}",
-            )
-            return respond_order_change("blocked", editable_order)
+            queued = queue_blocked_order_request(editable_order, "edit", selecting_field=current_state == "editing-order")
+            return respond_order_change("blocked", editable_order, queued=queued)
 
         if current_state == "editing-order":
             if lowered_message in {"done", "finish", "finished", "save", "continue"}:
@@ -6332,7 +6302,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     )
 
     latest_order = None
-    if keyword_status_enquiry or intent_is("order_status"):
+    if not explicit_order_edit and (keyword_status_enquiry or intent_is("order_status")):
         latest_order = latest_order_for_session(database, session)
         if latest_order:
             session_snapshot.reference.set(
@@ -6348,8 +6318,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             return respond_order_status(latest_order)
 
     if current_state == "completed" or session.get("status") == "completed":
-        change_request = (
-            intent_is("change_order")
+        change_request = not passive_order_request and (
+            explicit_order_edit
+            or intent_is("change_order")
             or "change order" in lowered_message
             or "edit order" in lowered_message
             or "modify order" in lowered_message
@@ -6364,20 +6335,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     next_state="completed",
                 )
             if editable_order.get("fulfilmentStatus") != "needs-confirmation":
-                notify_seller_attention(
-                    database,
-                    session_snapshot.reference,
-                    session["businessId"],
-                    f"Customer asked to change confirmed order {editable_order.get('orderNumber', '')}",
-                )
-                return respond(
-                    customer_order_edit_message(
-                        catalog["business"],
-                        editable_order.get("orderNumber", ""),
-                    ),
-                    "show-order-info",
-                    next_state="completed",
-                )
+                queued = queue_blocked_order_request(editable_order, "edit")
+                return respond_order_change("blocked", editable_order, queued=queued)
             return respond(
                 "Your order is still waiting for seller confirmation. You can "
                 "change the name, phone number, street address, district, or "
