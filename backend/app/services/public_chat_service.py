@@ -113,6 +113,7 @@ from app.services.public_catalog_service import (
     get_public_store,
     public_product,
 )
+from app.services.local_order_total import linked_order_total_reply_request, recorded_order_total_text
 from app.services.local_order_status import (
     is_linked_status_question, linked_delivery_status_question, order_status_locale, order_verification_text,
     recorded_order_status_text,
@@ -704,7 +705,8 @@ def linked_order_status_reply(database, reference, session, original_message, qu
     return {**metadata, "message": reply, "product": None, "products": [], "cart": session.get("cart", [])}
 
 
-def linked_order_payment_reply(database, reference, session, message, *, verification_locale=None, method_locale=None):
+def linked_order_payment_reply(database, reference, session, message, *,
+                               verification_locale=None, method_locale=None, total_read=None):
     # The session already passed the normal token/verified-owner check. Only
     # its recorded order IDs are read; a supplied reference cannot expand them.
     numbers = {match.group(1).replace(" ", "-").upper() for match in ORDER_NUMBER_PATTERN.finditer(message)}
@@ -717,20 +719,34 @@ def linked_order_payment_reply(database, reference, session, message, *, verific
         if snapshot.exists:
             order = snapshot.to_dict()
 
-    if locale := method_locale or verification_locale:
+    locale = total_read[0] if total_read else method_locale or verification_locale
+    if locale:
         language, reply_language = coarse_language(locale), locale
     else:
         language = conversation_language(message, session.get("language", "en"), allow_ai=False)
         reply_language = shopping_reply_language(language, message)
-    reply = (order_payment_method_message(order, reply_language) if method_locale
-             else order_payment_message(order, reply_language, verification_only=bool(verification_locale)))
+    if total_read:
+        seller_currency = None
+        if order and total_read[2]:
+            # Orders normally inherit Vendly's LKR ledger. Check the seller's
+            # denomination alone, not its banking details or product catalogue.
+            seller = (database.collection("businesses").document(session["businessId"])
+                      .get(field_paths=("currency",)))
+            if seller.exists:
+                seller_currency = (seller.to_dict() or {}).get("currency", "LKR")
+        reply = recorded_order_total_text(order, reply_language, seller_currency=seller_currency,
+                                          historical=total_read[1], currency_supported=total_read[2])
+    elif method_locale:
+        reply = order_payment_method_message(order, reply_language)
+    else:
+        reply = order_payment_message(order, reply_language, verification_only=bool(verification_locale))
     metadata = {"action": "show-order-info", "language": language, "state": session["state"]}
     # Keep these private turns visible in the authorized chat only, not in the
     # reusable provider context. Do not change cart, checkout, or order state.
     save_chat_message(reference, "customer", message, session=session, remember_for_ai=False)
     save_chat_message(reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
     return {**metadata, "message": reply, "product": None, "products": [], "cart": session.get("cart", []),
-            **({"readOnlyMenu": True} if method_locale else {})}
+            **({"readOnlyMenu": True} if method_locale or total_read else {})}
 
 
 def message_tokens(value):
@@ -3632,6 +3648,22 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                               session=session, remember_for_ai=False)
             return {**metadata, "message": reply, "cart": session.get("cart", []), "product": None, "products": [],
                     "readOnlyCheckoutHelp": True}
+
+    if (session.get("state") in {"completed", "browsing"} and session.get("orderId")
+            and not (session.get("aiPaused") or receipt_amount_pending or whatsapp_button or whatsapp_product_id
+                     or payload.get("overviewProductId") or payload.get("productCode") or is_cancel_order_request(message))):
+        total_request = parse_reply_request(message)
+        # While browsing, allow only the explicit currency-qualified form to
+        # reach a prior linked order before the legacy cart/order-start logic.
+        if recorded_total := linked_order_total_reply_request(
+            total_request.question or message,
+            allow_unqualified=session.get("state") == "completed",
+        ):
+            locale, historical, currency_supported = recorded_total
+            return linked_order_payment_reply(
+                database, session_snapshot.reference, session, message,
+                total_read=(total_request.locale or locale, historical, currency_supported),
+            )
 
     if (session.get("state") == "completed" and session.get("orderId") and not session.get("aiPaused")
             and not (whatsapp_button or whatsapp_product_id or is_cancel_order_request(message))):
