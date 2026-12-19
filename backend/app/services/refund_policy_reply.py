@@ -4,6 +4,9 @@ import re
 import unicodedata
 
 
+_LOCALE_INDEX = {"en": 0, "si": 1, "si-Latn": 2, "ta": 3}
+
+
 def _key(text):
     return " ".join(unicodedata.normalize("NFC", text).replace("’", "'").casefold().split())
 
@@ -34,7 +37,7 @@ _CASH_PROOF = re.compile(
 )
 _APPROVAL = re.compile(r"\bapprov\w*\b|අනුමත|තහවුරු|ஒப்புதல்|அங்கீகார")
 _TIMING = re.compile(r"\b(?:timing|same day|how long|when|days?|dawas|instant)\b|දවස්|එදාම|කවදා|எப்போது|எத்தனை நாள்")
-_RECEIPT = re.compile(r"\breceipts?\b|රිසිට්|බිල්පත|ரசீது")
+_RECEIPT = re.compile(r"\breceipts?\b|රිසිට්|බිල්පත|ரசீ(?:து|தின்)")
 _IMAGE = re.compile(r"\b(?:photo|picture|image|upload\w*)\b|ඡායාරූප|පින්තූර|புகைப்படம்|படம்")
 _CREDIT = re.compile(r"\b(?:voucher|(?:promo(?:tional)?|store|coupon) credit)\b|වවුචර්|வவுச்சர்|கூப்பன்")
 _COUNTER = re.compile(r"\bcounter\b|කවුන්ටර|கவுண்டர்")
@@ -45,7 +48,7 @@ _PAID_AMOUNT = re.compile(r"\b(?:list(?:ed)? price|item payment|amount (?:actual
                           r"ගෙවූ තහවුරු|ඇත්තටම ගෙවූ|ගෙවූ මුදල|செலுத்திய தொகை|பட்டியல் விலை")
 _ROMANIZED = frozenset({
     "eka", "ekata", "eken", "unoth", "unama", "thiyenawada", "tiyenawada", "puluwanda",
-    "kale", "tikak", "karanne", "denne", "nathuwa", "gaththoth", "dekam",
+    "kale", "tikak", "karanne", "denne", "nathuwa", "gaththoth", "dekam", "kiyala",
 })
 
 
@@ -88,7 +91,7 @@ def refund_policy_language(message, fallback="en"):
     if re.search(r"[\u0b80-\u0bff]", message):
         return "ta"
     words = set(re.findall(r"[a-z]+", _key(message)))
-    return "si-Latn" if len(words & _ROMANIZED) >= 2 else fallback if fallback in _REPLY else "en"
+    return "si-Latn" if len(words & _ROMANIZED) >= 2 else fallback if fallback in _LOCALE_INDEX else "en"
 
 
 # These whole-clause grammars have fixed meanings. Unparsed conditions,
@@ -219,5 +222,5 @@ _REPLY = {
 
 def refund_policy_reply(source, topic, locale):
     clause = _evidence(topic, source)
-    language_index = {"en": 0, "si": 1, "si-Latn": 2, "ta": 3}.get(locale, 0)
+    language_index = _LOCALE_INDEX.get(locale, 0)
     return _REPLY[topic if clause else "unknown"][language_index].format(clause=clause)

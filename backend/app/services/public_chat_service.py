@@ -18,6 +18,7 @@ from app.services import realtime_access_service
 from app.core.serialization import serialize_snapshot
 from app.services.customer_contact_service import customer_order_contact
 from app.services.message_service import _message_rows, chat_day
+from app.services.linked_public_policy import linked_public_policy_question
 from app.services.customer_service import (
     create_customer,
     list_customers,
@@ -3732,6 +3733,34 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
                               session=session, remember_for_ai=False)
             return {"message": reply, **metadata, "readOnlyMenu": True}
+
+    if (current_state == "completed" and session.get("orderId")
+            and not (session.get("aiPaused") or receipt_draft or private_input or private_reply
+                     or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or existing_order_number or payment_purchase or is_cancel_order_request(message)
+                     or is_explicit_new_order_request(message))):
+        if public_question := linked_public_policy_question(message):
+            delivery = delivery_policy_request(public_question)
+            refund = refund_policy_topic(public_question)
+            if bool(delivery) != bool(refund) and (not delivery or "fee" not in delivery.topics):
+                # Read only the current merchant's published policy, not the
+                # record of the order that happens to be linked to this chat.
+                published = (session_catalog(database, session)["business"].get("storefrontPolicyAnswers") or {})
+                preferred = turn_reply_locale()
+                stored = session.get("replyLocale") or session.get("language", "en")
+                if refund:
+                    locale = preferred or refund_policy_language(public_question, stored)
+                    reply = refund_policy_reply(published.get("returns"), refund, locale)
+                else:
+                    locale = delivery_policy_locale(public_question, preferred=preferred, stored=stored)
+                    reply = delivery_policy_reply(delivery, published.get("deliveryTime"), locale)
+                if reply is not None:
+                    metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+                    save_chat_message(session_snapshot.reference, "customer", original_message,
+                                      session=session, remember_for_ai=False)
+                    save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                                      session=session, remember_for_ai=False)
+                    return {"message": reply, **metadata, "readOnlyMenu": True}
 
     whatsapp_webhook = is_meta_chat and has_request_context() and getattr(g, "whatsapp_pilot", False)
     shopping_ai_enabled = whatsapp_webhook and (
