@@ -60,6 +60,7 @@ from app.services.chat_payment_service import (
     parse_chat_transfer_amount,
     stage_chat_receipt,
 )
+from app.services.checkout_preview_text import checkout_preview_text
 from app.services.checkout_requote_text import checkout_requote_text
 from app.services.conditional_delivery_policy import (
     delivery_policy_locale, delivery_policy_reply, delivery_policy_request,
@@ -446,23 +447,6 @@ def chat_payment_method(customer_draft):
     # No explicit answer - an older draft, or a route that skipped the
     # question. Fall back to whatever the conversation inferred.
     return customer_draft.get("paymentMethod", "cod")
-
-
-def payment_summary_text(choice):
-    """One line for the confirmation summary, so the terms are on screen."""
-    if choice == "bank-full":
-        return (
-            "Payment: full bank transfer - I will send our bank details once "
-            "you confirm, and the seller holds the order until it arrives. "
-        )
-
-    if choice == "bank-half":
-        return (
-            "Payment: part bank transfer - I will send our bank details once "
-            "you confirm, and the courier collects the balance on delivery. "
-        )
-
-    return "Payment: cash on delivery. "
 
 
 def payment_choice_from_message(message, ai_intent=None):
@@ -3566,8 +3550,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     deterministic_confirmation = session.get("state") == "awaiting-confirmation" and confirms_chat_order(
         message, session.get("customerDraft") or {},
     )
+    # Recognized payment choices are local purchase decisions, not shopping
+    # history or language-detection input. Keep the authorized transcript.
+    local_payment_choice = (session.get("state") == "choosing-payment"
+                            and bool(payment_choice_from_message(message)))
     private_input = (private_payment_input or order_change_input or deterministic_confirmation
-                     or bool(_PRIVATE_CHAT_TEXT.search(message)))
+                     or local_payment_choice or bool(_PRIVATE_CHAT_TEXT.search(message)))
     if has_request_context():
         g.shopping_private_input = private_input
 
@@ -5638,11 +5626,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         else:
             customer_draft.pop("depositChoice", None)
 
-        item_text = ", ".join(
-            f"{item['quantity']} × {item['productName']}"
-            + (f" ({item["size"]})" if item["size"] else "")
-            for item in cart_summary
-        )
         subtotal_minor = sum(item["lineTotalMinor"] for item in cart_summary)
         # The customer approves both the price and the named courier.
         customer_draft["confirmedAmounts"] = {
@@ -5650,39 +5633,16 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "deliveryFeeMinor": quote["deliveryFeeMinor"],
             "courierId": quote["courierId"],
         }
-        totals_text = (
-            f"Items: LKR {subtotal_minor / 100:,.2f}\nDelivery to "
-            "VENDLY_PRIVATE_DISTRICT by "
-            f"{quote['courierName']}: LKR {quote['deliveryFeeMinor'] / 100:,.2f}\n"
-            f"Total: LKR "
-            f"{(subtotal_minor + quote['deliveryFeeMinor']) / 100:,.2f}"
+        quote_locale = payment_reply_locale(
+            message, stored=session.get("replyLocale") or language, preferred=preferred_locale,
         )
-
-        contact = f"{customer_draft['name']}, {customer_draft['phoneNumber']}"
-        if customer_draft.get("secondaryPhoneNumber"):
-            contact += f" / {customer_draft['secondaryPhoneNumber']}"
-        private_values = {
-            "VENDLY_PRIVATE_CONTACT": contact,
-            "VENDLY_PRIVATE_ADDRESS": f"{address['line1']}, {address['city']}, {address['district']}",
-            "VENDLY_PRIVATE_DISTRICT": quote["district"],
-        }
-        if customer_draft.get("deliveryNote"):
-            private_values["VENDLY_PRIVATE_NOTE"] = customer_draft["deliveryNote"]
-        # Preserve section breaks when the surrounding text is translated.
-        response_message = (
-            f"Please confirm your order\n\n{item_text}\n\n"
-            "Customer: VENDLY_PRIVATE_CONTACT\nDelivery address: VENDLY_PRIVATE_ADDRESS\n"
-            + ("Note: VENDLY_PRIVATE_NOTE\n" if customer_draft.get("deliveryNote") else "")
-            + "\n" + totals_text + "\n"
-            + payment_summary_text(customer_draft.get("paymentChoice", "cod")).strip()
-            + "\n\nReply 'confirm order' to submit, or 'change order' to edit the details."
-        ).replace("\n", " VENDLY_PRIVATE_NEWLINE ")
-        private_values["VENDLY_PRIVATE_NEWLINE"] = "\n"
+        language = coarse_language(quote_locale)
         return respond(
-            response_message,
+            checkout_preview_text(cart_summary, customer_draft, quote, subtotal_minor, quote_locale),
             "confirm-order",
             next_state="awaiting-confirmation",
-            private_values=private_values,
+            is_translated=True,
+            remember_reply_for_ai=False,
             publish_checkout_quote=True,
         )
 

@@ -475,15 +475,19 @@ def test_checkout_details_stay_out_of_ai_requests_and_history(chat, monkeypatch,
     name = "Synthetic Checkout Customer Name"
     details = [name, "0770000123", "0710000456", "Synthetic Apartment Number Twelve",
                "Colombo", "Synthetic Nearest City", "Leave by the synthetic side gate"]
+    chat.session["language"] = "si"
     greeting = chat.say(name)
     assert name in greeting["message"]
+    # Earlier prompts that still translate keep their redaction/fallback.
+    assert greeting["message"].startswith("සිංහල ") == translation_keeps_markers
     for detail in details[1:]:
         chat.say(detail)
-    assert chat.session["language"] == "en"
-    chat.session["language"] = "si"
+    assert chat.session["language"] == "si"
+    calls_before_preview = len(provider_inputs)
     summary = chat.say("cash on delivery")
     assert summary["state"] == "awaiting-confirmation"
-    assert summary["message"].startswith("සිංහල ") == translation_keeps_markers
+    assert summary["message"].startswith("කරුණාකර ඇණවුම")
+    assert len(provider_inputs) == calls_before_preview
     for detail in details:
         assert detail in summary["message"]
         assert any(message["message"] == detail for message in saved_messages)
@@ -492,9 +496,11 @@ def test_checkout_details_stay_out_of_ai_requests_and_history(chat, monkeypatch,
 
     # A later normal provider call can still use shopping context.
     chat.session["recentTurns"].append({"role": "customer", "text": "Unmarked mixed-version reply"})
+    provider_inputs.clear()
     chat.say("show my cart")
     assert any(isinstance(item, tuple) for item in provider_inputs)
-    assert "cash on delivery" in str(provider_inputs)
+    assert "cash on delivery" not in str(provider_inputs)
+    assert "cash on delivery" not in str(chat.session["recentTurns"])
     for detail in [*details, "Legacy private delivery detail", "Unmarked mixed-version reply"]:
         assert detail not in str(provider_inputs)
         assert detail not in str(chat.session["recentTurns"])
