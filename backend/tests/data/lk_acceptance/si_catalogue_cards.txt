@@ -1,0 +1,449 @@
+# Synthetic catalogue cards. @ = shop context, + = product, other lines = Sinhala ask | exact seller evidence.
+@laptop-carry|Laptop Bags|දවසට laptop එකත් එක්ක office යන්න|kandy|මහනුවර|පේරාදෙණිය|420|150|3|10|බදාදා සවස|cod|laptop sleeve|rain cover|14-inch laptop එකත් charger එකත් වෙන වෙනම දාගන්න
++Savi Metro|7250|Navy|Olive|Ivory|820|6|strap එකේ buckle එක මාරු කරන්න spare එකක් දෙන්න පුළුවන්ද
+මගේ laptop එක 14 inch. මේකේ padded sleeve එකට ඒක හරියනවද|Padded laptop sleeve එක 14 inch දක්වා laptop වලට ගැළපෙනවා.
+charge කරන cable ටික දාගන්න main pocket එකට අමතර pocket තියෙනවද|Charger එකයි cables ටිකයි දාන්න zip accessory pocket එකක් තියෙනවා.
+වැස්සට යනකොට නිකම් splash එකකට බෑග් එක කොහොමද|Outer fabric එක splash-resistant, ඒත් zip seams waterproof නැහැ.
+හිස් bag එක පුරවන්න කලින් බර කොච්චරද|Empty bag weight එක 820 g.
++Savi Corner|5490|Slate|Ochre|Navy|560|3|මේ bag එකේ colour එක හිරු එළියට දිගටම තිබ්බොත් අඩු වෙනවද
+bus card එක ඉක්මනට අරගන්න එළියේ pouch එකක් තියෙනවද|Front pocket එකේ bus card එකට වෙනම zip pouch එකක් තියෙනවා.
+මේකේ laptop sleeve එක ලොකු model එකකටත් ඇතිද|Laptop sleeve එක 13 inch දක්වායි.
+තද වැස්සක් ආවොත් දාන්න rain cover එක අඩංගුද|Rain cover එක box එකට ඇතුළත් නැහැ.
+strap එක ගලවලා cleaner කරන්න පුළුවන්ද|Shoulder straps ගලවන්න බැහැ; back panel එක අතින් පිහදාන්න.
++Savi Haul|9290|Black|Teal|Olive|990|12|under-seat luggage හැටියට හැම airline එකේම මේක ගන්නවද
+වැඩට යද්දී ලීටර් කීයක main bag එකක්ද ඕක|Main compartment capacity එක 22 L.
+බෑග් එකේ දෙපැත්තේ water bottle pockets දෙකක් තියෙනවද|Water bottle pockets දෙකක් තියෙනවා; එක pocket එකකට 750 mL දක්වා.
+airport එකේ suitcase handle එකට bag එක ගහගන්න පුළුවන්ද|Trolley sleeve එක suitcase handle එක හරහා දාන්න පුළුවන්.
+rain cover එක වෙනම ගන්නවද මේ model එකට|Removable rain cover එක bottom pocket එකේ ඇතුළත්.
+@phone-backup|Power Banks|ගමනේදී phone එකට power නැති නොවෙන්න|kurunegala|කුරුණෑගල|මාවතගම|410|145|2|5|සඳුදා දවල්|prepaid|USB-C output|wireless charging|socket එකක් නැති වෙලාවට USB-C cable එකෙන් ඉක්මනට charge කරන්න
++Yala Pocket|6850|Ink|Rust|Snow|260|12|USB-C port එකට laptop එක සම්බන්ධ කළොත් එය slow charge වෙයිද
+phone එකට USB-C එකෙන් දෙන්න පුළුවන් උපරිම watt ගාන කීයද|USB-C output එක compatible phone එකකට 20 W දක්වායි.
+cover එක තිබ්බත් wireless charging කරන්න පුළුවන්ද|Wireless charging නැහැ; phone එක cable එකෙන් connect කරන්න.
+battery capacity එක 10000 mAh කියලා box එකේම තියෙනවද|Rated cell capacity එක 10,000 mAh.
+phone එක charge කරද්දී power bank එකත් wall socket එකට ගහලා charge වෙයිද|Pass-through charging support නැහැ; එක වෙලාවේ input සහ output දෙකම භාවිතා කරන්න එපා.
++Yala Duo|5290|Plum|Ash|Ink|225|6|charging cable එකේ දිග කොච්චරද
+පරණ USB-A cable එකකට ගැහුවොත් output කොපමණද|USB-A output එක 12 W දක්වායි.
+USB-C cable එකෙන් phone එකටත් මේකෙන් current ගන්න පුළුවන්ද|මේ unit එකේ USB-C port එක input විතරයි.
+බැටරිය කොච්චර ඉතුරුද කියලා පෙන්වන්නේ කොහොමද|Charge level එක LED lights හතරකින් පෙන්වනවා.
+box එක ඇරියම phone එකට ගහන්න cable එකක් ලැබෙනවද|USB-A to USB-C cable එකක් box එකට ඇතුළත්.
++Yala Field|9850|Charcoal|Tan|Plum|420|18|මේක carry-on එකක් විදිහට ගුවන් සමාගමෙන් තහනම් ද නැද්ද
+20000 mAh unit එකෙන් phone දෙකක් එකපාර charge කරන්න පුළුවන්ද|20,000 mAh cell එකකින් USB ports දෙකක් එකවර භාවිතා කරන්න පුළුවන්.
+port දෙකම යොදාගන්නකොට W 30 දෙනවද එක එකට|දෙකම යොදාගන්නකොට 30 W කියන්නේ එකතුව, port එකකට දෙන ගාණ නෙවෙයි.
+USB-C වලින් bank එක පුරවන්න charger එක කොහොම එකක් ඕනද|Input charging උපරිම 18 W; compatible USB-C PD charger එකක් අවශ්‍යයි.
+පොඩි bluetooth earbuds case එකක් charge කරද්දී power cutoff වෙන එකට mode එකක් තියෙනවද|Low-current mode එක earbuds වගේ කුඩා devices සඳහා තියෙනවා.
+@small-kettles|Kettles|කුස්සියේ එකවර කෝප්ප දෙකකට වතුර උණු කරන්න|kalutara|කළුතර|පානදුර|390|160|2|7|බ්‍රහස්පතින්දා සවස|cod|capacity|temperature control|tea හදන එකට auto cut-off තියෙන kettle එකක් ගන්න
++Kiri Rise|5450|Cream|Copper|Black|920|12|වාෂ්පය එළියට යන hole එකේ පළල කීයද
+හෝටලේ කෝප්ප දෙකට වතුර පුරවන්න ලීටර් ගණන කීයද|Capacity එක 1.2 L.
+වතුර උතුරපු ගමන් switch එක ආපහු උඩට එනවද|Boil වෙනකොට auto cut-off ක්‍රියා කරනවා.
+වතුර නැතුව ගැහුවොත් heat එක කපනවද|Boil-dry protection එක වතුර නැති විට heat එක නවත්වනවා.
+කොළ තේට අඩු temperature එකක් set කරගන්න පුළුවන්ද|Temperature setting එකක් නැහැ; unit එක වතුර boil කරනවා.
++Kiri Solo|3890|White|Stone|Cream|700|6|base එකේ cord එක ඇතුළට ඔතාගන්න channel එකක් තියෙනවද
+තනියම එක කෝප්පයක් හදාගන්න මේ kettle එකේ full mark එක කොච්චරද|Maximum fill line එක 0.8 L.
+plug එකට adapter එකක් ඕන වෙයිද ලංකාවේ socket එකකට|UK 3-pin plug එකක් සවි කරලා එනවා.
+heater plate එක සෝදද්දී වතුරට base එකත් දාන්න පුළුවන්ද|Kettle base එක වතුරට දාන්න එපා.
+පුරවන වතුර පැත්තකින් බලන්න window එකක් තියෙනවද|Water level window එක handle එක ළඟ තියෙනවා.
++Kiri Dial|8290|Steel|Matte|White|1350|18|මේ model එකේ replacement filter එක service centre එකක තියෙනවද
+green tea වලට තාප අගයන් මාරු කරන්න පුළුවන් පරාසය කීයද|Temperature control එක 70°C සිට 100°C දක්වා සකස් කරන්න පුළුවන්.
+keep warm mode එක කොච්චර වෙලාවකින් off වෙනවද|Keep-warm mode එක විනාඩි 30කට පස්සේ off වෙනවා.
+බොන වතුරට ලයිම් කැබලි නොයන්න spout filter එක ගලවන්න පුළුවන්ද|Removable spout filter එක අතින් සෝදන්න පුළුවන්.
+හෑන්ඩ්ල් එක වම් අතට හරවලා තියාගන්න base එක වටේට හැරෙනවද|360-degree swivel base එක දෙපැත්තටම තියාගන්න පුළුවන්.
+@night-desk|Desk Lamps|රෑ පාඩම් කරද්දී ඇස් දෙකට හොඳ විදිහට මේසය එළිය කරගන්න|jaffna|යාපනය|නල්ලූර්|620|210|4|6|අඟහරුවාදා උදේ|prepaid|brightness control|colour temperature|පාට මාරු වෙනවාට වඩා brightness අඩු කරන්න පුළුවන් desk lamp එකක් ගන්න
++Malli Trace|4590|Pearl|Pine|Lilac|610|12|ලයිට් එක ලඟින් phone camera එක ගත්තොත් video එකේ flicker පේනවද
+කියවද්දී brightness levels කීයක් අතර මාරු වෙන්න පුළුවන්ද|Brightness levels තුනක් තියෙනවා.
+ලයිට් එක warm yellow කරගන්න mode එකක් තියෙනවද|මේක fixed white light; colour temperature මාරු කරන්න බැහැ.
+මේසයේ edge එකට clamp එක දාන්න උපරිම thickness කීයද|Clamp එක 45 mm දක්වා desk edge එකකට ගැළපෙනවා.
+power ගන්න battery එකක් ඕනද USB එකක්ද|USB-C power input එකෙන් වැඩ කරනවා; built-in battery නැහැ.
++Malli Dot|3190|Snow|Black|Pearl|390|6|lamp arm එක අවුරුද්දක් පාවිච්චි කරලා loose වුණොත් තද කරන්න පුළුවන්ද
+මේ ලොකු desk එකට light head එක පැත්තට හරවන්න පුළුවන්ද|Lamp head එක 90° දක්වා tilt කරන්න පුළුවන්.
+රෑට නිදාගන්න වෙලාවට off වෙන්න timer එකක් දාන්න පුළුවන්ද|Sleep timer එක මේ model එකට නැහැ.
+මේසෙට clamp කරන්නේද නැත්නම් තියාගන්න base එකක්ද|Weighted round base එක උඩ තියාගෙන භාවිතා කරන්න.
+power adapter එකත් ලයිට් එකත් එකට ලැබෙනවද|5 V adapter එක box එකට ඇතුළත්.
++Malli Arc|7350|Grey|Gold|Snow|1030|24|lamp එක off කරලා ආපහු on කරද්දී කලින් brightness එක මතකද
+පාඩම් කරන්න cool white සහ නිදාගන්න warm white modes දෙකම තියෙනවද|Warm, neutral සහ cool colour temperature modes තුනක් තියෙනවා.
+screen එකට reflection වැටෙන්නේ නැතිව අත මාරු කරන්න පුළුවන් පැති කොච්චරද|Arm එක double hinge එකකින් උස සහ කෝණය වෙනස් කරනවා.
+USB port එක phone එකක් fast charge කරන්නද තිබ්බේ|USB-A outlet එක 5 V 1 A; fast charging outlet එකක් නෙවෙයි.
+base එක ගන්න desk එකෙන් කොච්චර ඉඩක් ඉතුරු කරන්න ඕනද|Base footprint එක 18 × 13 cm.
+@rice-and-steam|Rice Cookers|ගෙදර තුන් දෙනාට බත් සහ එළවළු එකවර හදන්න|anuradhapura|අනුරාධපුර|මිහින්තලේ|540|220|3|8|සිකුරාදා සවස|cod|steam tray|keep warm|බත් දාන ගමන් උඩින් එළවළු වාෂ්පෙන් තම්බගන්න
++Hela Simmer|10850|Ivory|Ruby|Grey|2300|12|මේ pot එකට වෙනම spare inner bowl එක පස්සේ ගන්න පුළුවන්ද
+බත් එක්ක එළවළු උඩින් දාන්න steam tray එක box එකේ තියෙනවද|Removable steam tray එකක් box එකේ තියෙනවා.
+මේ එකට අමු හාල් කෝප්ප කීයක් දාන්න පුළුවන්ද|Uncooked rice capacity එක 5 measuring cups.
+බත් ඉදුණම keep warm එකට ඉබේම මාරු වෙනවද|Cook cycle එක ඉවර වුණම auto keep-warm වෙයි.
+pressure cooker එකක් වගේ seal එක තද කරලා pressure ගන්න model එකක්ද|මේ unit එක pressure cooker එකක් නෙවෙයි.
++Hela Mini|7890|Silver|Blush|Ivory|1600|6|ඇතුළේ cooking markings ලීටර් සහ කෝප්ප දෙකෙන්ම තියෙනවද
+තනියම දෙන්නෙක්ට දාන compact size එකට ලීටර් ගණන කීයද|Inner pot capacity එක 0.6 L.
+බත් පුරවන්න කලින් non-stick coating එකේ care කොහොමද|Non-stick inner pot එකට metal spoon භාවිතා කරන්න එපා.
+මේ cooker එකේ timer එක දාලා පස්සේ උයන්න තියාගන්න පුළුවන්ද|Delay timer එකක් නැහැ; switch එක ඔබපු වෙලාවේ cook කරනවා.
+rice scoop එකයි measure cup එකයි ගන්න වෙනම ගාණක් තියෙනවද|Rice scoop සහ measuring cup දෙකම box එකට ඇතුළත්.
++Hela Weekend|15450|Black|Cream|Silver|3600|24|steam tray එකේ holes හරහා කුඩා හාල් ඇට වැටෙනවද
+පැය ගාණක් බත් උණුවෙන් තියෙන්න keep warm සීමාව කොච්චරද|Keep-warm duration එක උපරිම පැය 8යි.
+lid එක ගලවලා දවස ගානේ සෝදන්න පුළුවන්ද|Removable inner lid එක අතින් සෝදන්න පුළුවන්.
+brown rice වලට වෙනම preset එකක් තියෙනවද|Brown-rice programme එක ඇතුළත්.
+මේක තියාගන්න counter එකට පළලින් සෙන්ටිමීටර් කීයක් ඕනද|Counter footprint එක පළල 31 cm සහ දිග 28 cm.
+@rain-jackets|Rain Jackets|දවස්පතා බයික් එකෙන් වැඩට යද්දී වැස්සට අඳින්න|ratnapura|රත්නපුර|කුරුවිට|460|175|3|14|සඳුදා උදේ|cod|taped seams|water resistance|වැස්සට ඉස්සරහ zip එකෙන් වතුර නොයන jacket එකක් ගන්න
++Green Trail Ridge|7450|M|L|XL|480|0|jacket එකේ transport pouch එකට locker එකේ clip කරගන්න loop එකක් තියෙනවද
+මේකේ මැහුම් අතරින් වැස්ස යන්නැතිව seams tape කරලාද|Shoulder සහ side seams දෙකම taped seams.
+ඉස්සරහ zip එක උඩින් වැස්ස වහගන්න flap එකක් තියෙනවද|Main zip එකට storm flap එකක් තියෙනවා.
+hood එක helmet එකකට උඩින් දාගන්න හදලාද|Hood එක helmet-compatible කියලා දක්වලා නැහැ; සාමාන්‍ය hood එකක්.
+අඳින්නේ නැති වෙලාවට jacket එක පොඩි කරලා pack කරගන්න පුළුවන්ද|Jacket එක ඇතුළේ pocket එකකට pack කරගන්න පුළුවන්.
++Green Trail Lane|4950|S|M|L|350|0|ඔෆිස් යනකොට ඇතුළට hoodie එකක් ඇඳලා fit වෙයිද
+මේ material එක full waterproof ද නැත්නම් පොඩි ජල බිඳු වලටද|Fabric එක water-resistant; heavy rain එකට waterproof නැහැ.
+අත් දෙකේ අග rubber elastic එකක්ද velcro strap එකක්ද|Cuffs දෙක elastic; Velcro adjustment නැහැ.
+වොෂින් මැෂින් එකෙන් සෝදන්න temperature එක කොපමණද|Machine wash කරන්නේ 30°C gentle cycle එකේ.
+ඉදිරිපස pockets වලට zip තියෙනවද හුළඟට වැටෙන්නැතිව|Front pockets දෙක open pockets; zip නැහැ.
++Green Trail Peak|10950|L|XL|S|720|3|අත්වල දිග කෙටි කරලා වෙනස් කිරීමට warranty එකට බලපානවද
+දුවද්දී පිටේ උණු වෙන්නැතිව air vents තියෙනවද|Underarm vents දෙක zip වලින් අරින්න පුළුවන්.
+හුළඟට hood එක පස්සට යන්නැතිව tighten කරන්න පුළුවන්ද|Hood එකට drawcord adjustment එකක් තියෙනවා.
+රාත්‍රී ගමනට එළිය වැටෙද්දී reflect වෙන strip තියෙනවද|Back hem එකේ reflective strip එකක් තියෙනවා.
+zip කරද්දී lining එක ගැලවෙලා එනවද, liner එක ගලවන්න පුළුවන්ද|Inner mesh lining එක ස්ථිරව සවි කරලා තියෙනවා; ගලවන්න බැහැ.
+@pedal-helmets|Bike Helmets|දවස් ගානේ cycle එකෙන් station එකට යද්දී අඳින්න|matara|මාතර|වැලිගම|490|185|2|7|සෙනසුරාදා දවල්|prepaid|adjustment dial|visor|හිස වටේට හරියන sizes සහ visor තියෙන cycle helmet එකක් බලන්න
++Bay Cycle Lane|8750|M 54–58 cm|L 58–62 cm|S 50–54 cm|340|6|හිස අසල intercom clip එකක් දාන්න standard slot එකක් තියෙනවද
+හිස වටේ 56 cm නම් මේ helmet එකේ M range එකට ඇතුළත්ද|M adjustment range එක 54–58 cm.
+ඇතුළේ fit එක තද ලිහිල් කරන්න dial එක තියෙන්නේ කොහෙද|Back adjustment dial එකෙන් fit සකස් කරන්න පුළුවන්.
+තොප්පිය උඩට ගහන්න detachable visor එක package එකට තියෙනවද|Detachable visor එක package එකට ඇතුළත්.
+බිම වැටිලා තදින් හැප්පුණාම ආපහු පාවිච්චි කරන්න හොඳද|Impact එකකට පස්සේ helmet එක replace කරන්න කියලා listing එකේ සටහන්.
++Bay Cycle Loop|5990|S 51–54 cm|M 55–58 cm|L 59–62 cm|295|3|strap pad එක දෙපැත්තට හරවලා සෝදලා ඉක්මනට වියළෙනවද
+හෙල්මට් එකේ පෑඩ් ගලවලා සෝදන්න පුළුවන්ද|Removable pads දෙක අතින් සෝදන්න පුළුවන්.
+උඩ vents කීයක් තියෙනවද උණු වෙන්නැතිව|Air vents 11ක් තියෙනවා.
+ඇස්වලට හිරු එළිය අඩු කරන visor එකත් එක්කද එන්නේ|Visor එක box එකට ඇතුළත් නැහැ.
+chin strap එකේ අග buckle එක අතින් ඉක්මනට අරින්න පුළුවන්ද|Quick-release chin buckle එකක් තියෙනවා.
++Bay Cycle Coast|11750|M 55–59 cm|L 59–63 cm|S 51–55 cm|380|12|back light එක වතුරට තෙමුණොත් test කරපු rating එකක් තියෙනවද
+මේකේ shell එකට දාලා තියෙන cycle safety standard එක මොකක්ද|Seller listing එක EN 1078 කියලා සඳහන් කරනවා.
+පිටිපස්සේ light එකට battery එක වෙනම ගන්න ඕනද|Rear LED battery එක package එකට ඇතුළත්.
+sun peak එක ගලවන්න tools ඕනද|Visor එක tool-free විදිහට ගලවන්න පුළුවන්.
+හිස් helmet එක බර ග්‍රෑම් කීයක්ද දුර ගමනට හොයන්නේ|M shell weight එක 380 g.
+@indoor-planters|Indoor Planters|ජනේලේ ළඟ පැළ කිහිපයක් තියාගන්න|galle|ගාල්ල|අහංගම|430|170|2|5|බ්‍රහස්පතින්දා උදේ|cod|water reservoir|drainage tray|ජනේලයේ පටු තැනට reservoir එකක් තියෙන pot එකක් තෝරගන්න
++Kola Wick|2650|Sage|Clay|Cream|420|0|වසා තියෙන apartment එකක fungus gnat එන්නැතිව reservoir එක cover කරන sealed lid එකක් තිබේද
+සතිය අග ගෙදර නැතිවෙලාවට පහළින් මල් පැළේට වතුර යන්නේ කොහොමද|Water reservoir එකෙන් cotton wick එක හරහා පසට වතුර යනවා.
+පහළට වෙනම අල්ලන වතුර බඳුන කොච්චර පුරවන්නද|Reservoir capacity එක 350 mL.
+ළඟ ළඟ pots දෙකක් තියන්න උඩේ diameter එක කීයද|Top diameter එක 13 cm.
+මේ pot එකට පස් packet එකත් seeds ටිකත් එක්කද එන්නේ|Pot එක විතරයි; soil හෝ seeds ඇතුළත් නැහැ.
++Kola Dish|1790|Sand|Moss|Sage|270|0|මේ tray එක සූර්ය එළියට දාද්දී plastic පාට මැලි වෙනවද
+වතුර දානකොට වැඩිපුර වතුර පහළින් යන්න holes තියෙනවද|Bottom drainage holes තුනක් තියෙනවා.
+පහළට වැටෙන වතුර අල්ලන්න tray එක වෙනම order කරන්න වෙයිද|Matching drainage tray එක box එකට ඇතුළත්.
+පැළේ පසත් එක්ක මාරු කරන්න inner cup එක ගලවන්න පුළුවන්ද|Fixed pot body එකයි; removable inner cup එකක් නැහැ.
+මේ indoor planter එකට බැල්කනියේ හුළඟට ස්ථිරව තියාගන්න base එකක් තියෙනවද|Flat base එකක් තියෙනවා; fixing clips ඇතුළත් නැහැ.
++Kola Rail|3750|Smoke|Olive|Sand|590|3|මේ planters දෙක railing එකේ එකට join කරන්න support bar එකක් තියෙනවද
+balcony railing එකේ පළල කීය නම් clip එක fit වෙයිද|Rail clip එක 35–50 mm පළල rail සඳහායි.
+පසට වතුර දාන්න inner pot එක ගලවන්න පුළුවන්ද|Removable inner pot එක හසුරුවලින් උස්සන්න පුළුවන්.
+වතුර මට්ටම දැකගන්න marker එක කොහෙද තියෙන්නේ|Clear water level window එක ඉදිරිපස තියෙනවා.
+railing එකෙන් ගලවලා flat floor එකකට තියාගන්න පුළුවන්ද|Flat base එක නිසා railing clip එක නැතුවත් තියාගන්න පුළුවන්.
+@bed-linens|Duvet Covers|ගෙදර guest room එකේ double bed එක අලුත් කරන්න|nuwara-eliya|නුවරඑළිය|හැටන්|560|220|4|14|බ්‍රහස්පතින්දා දවල්|prepaid|cotton|zip closure|guest room එකට zip තියෙන double duvet cover එකක් බලන්න
++Lotus Plain|5150|Double Ivory|Double Blue|Single Ivory|740|0|පළමුවැන්න wash කළාම හරියටම සෙන්ටිමීටර් කීය shrink වෙනවද
+කවරේ රෙද්ද cotton විතරද නැත්නම් polyester mix එකක්ද|Cover fabric එක 100% cotton.
+double වෙනුවට queen duvet එකක් දාන්න මිනුම් දෙක කීයද|Double cover එක 200 × 200 cm; queen size එකක් ලෙස සලකන්න එපා.
+duvet එක ඇතුළට දාලා ඉවර වුණාම පැත්ත lock කරන්නේ zip එකෙන්ද|Concealed zip closure එකක් තියෙනවා.
+වොෂින් මැෂින් එකේ පළමු වතාවට වතුර කොච්චර උණු කරලා සෝදන්නද|First machine wash එක 30°C; වෙනම සෝදන්න.
++Lotus Stripe|3890|Single Moss|Double Moss|Double Clay|630|0|මේ stripe pattern එක cover එකේ දෙපැත්තෙන්ම එක වගේ පෙනෙනවද
+single size එකේ මිනුම් pillowcase එකත් එක්කද කියලා දැනගන්න පුළුවන්ද|Single cover එක 140 × 200 cm; pillowcase මිනුම වෙනමයි.
+cover එක ඇතුළත duvet කොන් හතර අල්ලගන්න ties තියෙනවද|Corner ties හතරක් තියෙනවා.
+මේ එකට pillowcase එකක් included ද දෙකක්ද|Single set එකට pillowcase එකක් ඇතුළත්.
+මේ cloth එක tumble dryer එකේ high heat එකට දාන්න පුළුවන්ද|Tumble dry කරන්න එපා; හෙවනේ line dry කරන්න.
++Lotus Cloud|7650|Queen Ash|Queen Sand|Double Ash|990|0|single queen එක unpack කළාම iron කරගන්න ඕනද crease-proof ද
+මේ cover එක ඇඳට ගන්න duvet insert එකත් එක්කද එන්නේ|Duvet insert එක ඇතුළත් නැහැ; cover සහ pillowcases විතරයි.
+queen size දෙපැත්තේ හැරෙන fabric texture එක මොකක්ද|Fabric finish එක brushed cotton.
+pillowcases දෙකේ වහන අග hidden zip ද envelope ද|Pillowcases දෙක envelope closure.
+මේ set එකට mattress fitted sheet එකක්ත් ගාණට ඇතුළත්ද|Fitted sheet එක මේ set එකට ඇතුළත් නැහැ.
+@daily-shoes|Running Shoes|උදේ වැඩට කලින් paved road එකේ දුවන්න|gampaha|ගම්පහ|මීගමුව|390|125|2|10|අඟහරුවාදා සවස|cod|rubber sole|wide fit|පළල් පාදයකට ගැළපෙන sole එක තියෙන දුවන සපත්තු හොයන්න
++Galle Stride|9450|EU 40|EU 42|EU 41|670|3|මගේ custom orthotic එකෙන් heel එක උඩට ලිස්සලා යයිද
+වැස්සට තෙමුණු pavement එකක sole එකේ material එක මොකක්ද|Rubber outsole එක wet pavement වලට traction දෙනවා; ලිස්සන්නේ නැහැ කියලා guarantee කරලා නැහැ.
+පාදයේ ඇඟිලි පළල් නම් shape එක අමාරු වෙයිද|Wide fit toe box එකක් තියෙනවා.
+insole එක footbed එකෙන් ගලවලා වෙනම සෝදන්න පුළුවන්ද|Removable insole එක අතින් සෝදන්න පුළුවන්.
+සපත්තු දෙකම රෙදි එක්ක machine එකට දාලා සෝදන එක හොඳද|Machine wash කරන්න එපා; damp cloth එකකින් පිරිසිදු කරන්න.
++Galle Dash|6750|EU 38|EU 39|EU 37|530|0|මේකේ heel-to-toe drop එක මිලිමීටර කීයද
+දුවද්දී උඩින් වාතය යන්න mesh තියෙනවද|Breathable mesh upper එකක් තියෙනවා.
+ඇතුළේ gym floor එකේ outsole එක ලකුණු තබනවද|Non-marking sole එක indoor floor සඳහා සුදුසුයි.
+lace දෙකෙන් එකක් කැඩුණොත් spare pair එක ලැබෙනවද|Spare laces box එකට ඇතුළත් නැහැ.
+මේ model එක wide fit නෙවෙයිද කොච්චර පළලද|Standard fit එකයි; wide fit version එකක් නොවේ.
++Galle Trail|11890|EU 41|EU 43|EU 42|790|6|ඇතුළේ ඇඟිලි වටේ cushioning එක foam ද gel ද
+ගල් ගොඩේ දුවන්න outsole එකේ lugs උස කීයද|Trail outsole lug depth එක 4 mm.
+toe එකට ගල් වැදුණොත් උඩින් toe guard එකක් තියෙනවද|Reinforced toe guard එක ඉදිරිපස තියෙනවා.
+තද වැස්සේ වතුර නොයන්න waterproof membrane එකක් තියෙනවද|Splash-resistant upper එකක්; waterproof membrane එකක් නැහැ.
+අඳුරේ දුවද්දී පිටිපස්සෙන් reflect වෙන ලකුණක් තියෙනවද|Reflective heel tab එකක් තියෙනවා.
+@short-keyboards|Keyboards|පාඩම්, code සහ office වැඩ එකම මේසෙක කරන්න|colombo|කොළඹ|බොරැල්ල|320|115|1|7|වැඩ කරන දවස්වල උදේ|cod|switches|backlight|රෑ typing කරනකොට backlight එකක් ඇති කුඩා keyboard එකක් ගන්න
++Kavi Deck|7790|Graphite|Pearl|Green|610|12|මේ keyboard එකේ keycap profile එක OEM ද Cherry ද
+අකුරු අල්ලද්දී click කරනවද switches මොන model එකද|Linear red switches; audible click mechanism නැහැ.
+backlight එකේ පාට මාරු කරන්න පුළුවන්ද නැත්නම් brightness එක විතරද|White backlight එකේ brightness levels තුනක් තියෙනවා; colour change නැහැ.
+laptop එකට cable එක අයින් කරලා Bluetooth වලින් ගහන්න පුළුවන්ද|USB-C wired only; Bluetooth support නැහැ.
+keyboard එක දිගින් 60 percent ද numpad එකක් තියෙනවද|65% layout එකට arrow keys තියෙනවා; numpad නැහැ.
++Kavi Quiet|5390|Charcoal|Tan|Graphite|520|6|වැඩ කරද්දී Sinhala layout එකට key letters software එකෙන් remap කරන්න පුළුවන්ද
+රෑ අනිත් අයට ඇහෙන්නැතිව typing කරන්න මේ switches silent ද|Silent tactile switches තියෙනවා; hall-effect switches නෙවෙයි.
+අංක ගොඩක් ගහන්න separate numpad key block තියෙනවද|Full-size layout එකට numpad ඇතුළත්.
+Windows key එක Mac වලට මාරු කරන්න extra keys දෙන්නවද|Windows සහ Mac keycaps දෙකම included.
+key අස්සේ තේ වැටුණොත් board එක waterproof ද|Liquid resistance rating එකක් නැහැ; liquid එකෙන් ඈත් කරලා තියන්න.
++Kavi Beam|11250|Ocean|Ice|Tan|745|18|firmware update එකක් Linux වලින් කරන්න official updater එකක් තියෙනවද
+desk එකේ RGB පාට එක් එක් key එකට වෙනම හදන්න පුළුවන්ද|Per-key RGB lighting support තියෙනවා.
+wireless එකේ dongle එකයි Bluetooth එකයි දෙකම තියෙනවද|2.4 GHz receiver සහ Bluetooth modes දෙකම තියෙනවා.
+battery එක ඉවර වුණොත් cable ගහලා type කරන ගමන් charge වෙයිද|USB-C cable එකෙන් charge කරන ගමන් typing කරන්න පුළුවන්.
+key switches වලින් එකක් කැඩුණොත් solder නැතුව මාරු කරන්න පුළුවන්ද|Switch sockets hot-swappable; solder කරන්න ඕන නැහැ.
+@travelling-mice|Computer Mice|ලැප්ටොප් එකත් එක්ක coworking space එකට ගෙනියන්න|kegalle|කෑගල්ල|වරකාපොළ|455|170|3|6|බදාදා දවල්|cod|Bluetooth|silent clicks|වැඩ කරන තැන click සද්දේ අඩු mouse එකක් ගන්න
++Nimble Desk|4450|Charcoal|Petrol|Pink|110|6|side button එකට Linux app එකක් විවෘත වෙන්න bind කරන්න පුළුවන්ද
+මේ laptop එකට dongle නැතුව Bluetooth pair කරන්න පුළුවන්ද|Bluetooth 5.0 pairing තියෙනවා; receiver එක අවශ්‍ය නැහැ.
+primary click දෙකේ සද්දේ අඩු කරලා තියෙනවද|Silent clicks තියෙන්නේ left සහ right buttons දෙකටයි.
+sensitivity එක screen දෙකක් අතර ඉක්මනට මාරු කරන්න levels කීයක්ද|DPI levels තුන: 800, 1200, 1600.
+battery AA එක box එකට included ද|AA battery එක box එකට ඇතුළත් නැහැ.
++Nimble Pad|2990|White|Mint|Black|95|3|glass table එකෙත් mouse mat එකක් නැතුව cursor එක හරියට track වෙයිද
+පරණ PC එකට USB dongle එකත් එක්ක දෙන්නවද|2.4 GHz USB-A receiver එක box එකට ඇතුළත්.
+office desks දෙකකට එකපාර Bluetooth profiles save වෙනවද|මේ model එකට Bluetooth නැහැ; receiver එක විතරයි.
+mouse එකේ left-hand mode එකට shape එක පැති දෙකම එක වගේද|Ambidextrous shell එක දෙපැත්තටම ගැළපෙනවා.
+කාලෙකින් use නොකළොත් power switch එක ස්වයංක්‍රීයව off වෙනවද|විනාඩි 10ක් අක්‍රිය නම් sleep mode එකට යනවා.
++Nimble Sketch|6690|Slate|Lavender|Mint|135|12|scroll wheel එකේ free-spin mode එකක් ඇත්තටම තියෙනවද
+connect කරන device තුනක් අතරේ button එකෙන් මාරු කරන්න පුළුවන්ද|Pairing memory එක devices තුනක් තියාගන්නවා.
+recharge කරන්න mouse එකට කවර port එකක්ද තියෙන්නේ|USB-C port එකෙන් mouse එක recharge කරන්න පුළුවන්.
+cursor speed එක detail drawing එකට කොච්චර පහළින් පටන් ගන්නවද|Minimum setting එක 400 DPI.
+thumb buttons දෙක silent click වෙනවද front දෙක විතරද|Silent mechanism එක main buttons දෙකට විතරයි; thumb buttons silent නැහැ.
+@charge-cables|USB C Cables|වැඩේදී laptop charger එකත් phone charger එකත් එක cable එකකින් බෙදාගන්න|puttalam|පුත්තලම|හලාවත|475|175|3|5|සිකුරාදා උදේ|prepaid|100 W|video output|laptop එක charge වෙන්න watt rating එක හරියට තියෙන දිග cable එකක් හොයන්න
++Lantern Cord|2890|1 m Black|2 m Black|3 m Black|85|12|මේ cable එක USB-IF site එකෙත් certification එක්ක හොයාගන්න පුළුවන්ද
+100 W ගන්න පුළුවන් වෙන්නේ මොන charger එකකින්ද|100 W charging requires a compatible USB-C PD charger and device.
+USB-C monitor එක direct ගැහුවොත් display එක එනවද|Video output support නැහැ; charging සහ USB 2.0 data විතරයි.
+ඇතුළේ current rating එක device එකට කියන E-marker එකක් තියෙනවද|E-marker chip එක cable එකට ඇතුළත්.
+මේ cable එකේ data speed එක කොච්චරද photo copy කරන්න|USB 2.0 data rate එක 480 Mbps දක්වායි.
++Lantern Flex|1590|0.5 m Ivory|1 m Ivory|2 m Ivory|45|3|cable එකේ plug එකේ පිට sleeve එක phone case එකේ පොඩි opening එකට fit වෙනවද
+කෙටි cable එක 60 W ට වඩා power ගෙනියනවද|Charging rating එක උපරිම 60 W.
+බෑග් එකේ නැමිලා තියෙද්දී outer cover එක braided ද|Flexible silicone jacket එකක්; braided jacket එකක් නොවේ.
+right-angle connector එකක් එක අගකට හරි තියෙනවද|අග දෙකේම straight USB-C connectors.
+cable clip එක hook එකක එල්ලන්න box එකේ තියෙනවද|Reusable cable tie එක box එකට ඇතුළත්.
++Lantern View|5490|1 m Slate|2 m Slate|0.5 m Slate|125|24|Thunderbolt eGPU එකක් මේකෙන් වැඩ කරනවද
+display එකට 4K refresh rate එක කොපමණ දක්වා support ද|4K 60 Hz video output requires DisplayPort Alt Mode on the host.
+දුර monitor එක connect කරලා files දාලා speed එක කොච්චරද|Data transfer rate එක උපරිම 20 Gbps.
+charger එක අරන් යන්න නැතුව cables එක්ක adapter එකත් එනවද|Power adapter එක ඇතුළත් නැහැ.
+දෙපැත්තෙන්ම එකම direction එකෙන් video එන්නේද passive cable එකක්ද|Bidirectional passive cable එකක්; දෙපැත්තටම සම්බන්ධ කරන්න පුළුවන්.
+@monitor-hubs|USB C Hubs|phone එකත් monitor එකත් එක desk එකේ connect කරගන්න|trincomalee|ත්‍රිකුණාමලය|කින්නියා|570|200|4|9|සිකුරාදා දවල්|prepaid|HDMI|DisplayPort Alt Mode|screen එකකට HDMI දෙන hub එකක් ගන්න
++Lagoon Dock|8650|Steel|Black|Blue|190|12|iPad එකේ Stage Manager එක හරහා monitor දෙකක් මේ adapter එකෙන් දාන්න පුළුවන්ද
+HDMI monitor එක phone එකෙන් වැඩ කරන්න කලින් phone එකේ මොන support එකක් තිබ්බ ඕනද|HDMI output requires DisplayPort Alt Mode on the phone.
+4K resolution එකේ refresh rate එක කීයද මේ hub එකේ|HDMI output එක 4K 30 Hz දක්වායි.
+60 W adapter එක හබ් එකට දාද්දී laptop එකට 60 W ම යනවද|60 W input එකෙන් hub එකටත් power ඕන; host charging උපරිම 48 W.
+SD card එකයි microSD card එකයි එක පාර කියවන්න පුළුවන්ද|SD සහ microSD slots එකවර භාවිතා කරන්න බැහැ.
++Lagoon Link|5690|Pearl|Ocean|Steel|115|6|එක USB-A port එකකින් VR headset එකට stable data rate එකක් ලැබෙනවද
+මේ adapter එක monitor එකට HDMI ගහන්න පුළුවන්ද, නැත්නම් USB ports විතරද|HDMI port එකක් නැහැ; USB-A ports තුනක් තියෙනවා.
+wireless නැති desktop එකට wire එකෙන් internet ගහන්න LAN port තියෙනවද|Gigabit Ethernet port එකක් තියෙනවා.
+මේක වැඩ කරන්න වෙනම charger එකකට මුලින් ගහන්න ඕනද|Bus-powered hub එකක්; external charger එකක් අවශ්‍ය නැහැ.
+laptop එකේ USB port එකකට වැඩට ගෙනියන්න cable එක ගලවන්න පුළුවන්ද|Integrated USB-C cable එක ගලවන්න බැහැ.
++Lagoon Screen|13800|Carbon|Bronze|Pearl|290|18|Linux එකේ MST mode එක suspend පස්සේ ආපහු නැගිටිනවද
+1080p monitors දෙකකට video ගන්න support එකට host එකේ තිබ්බ ඕන මොකක්ද|Dual 1080p screens require a host with DisplayPort MST support.
+microSD slot එකේ UHS speed class එක මොකක්ද|microSD reader එක UHS-I.
+Audio jack එකට headphones වල mic එකෝ headphones sound විතරද|3.5 mm jack එක audio output විතරයි; mic input නැහැ.
+hub එකගේ දිග cable එක desk එක යටට යන්න cm කීයක්ද|Integrated cable length එක 24 cm.
+@fitted-sheets|Fitted Sheets|උස mattress එකේ කොන්වලින් පැටලෙන්නේ නැති sheet එකක් දාන්න|badulla|බදුල්ල|බණ්ඩාරවෙල|590|220|4|14|සෙනසුරාදා සවස|cod|pocket depth|cotton|උස mattress එකේ කොන් හතරෙන් ගැලවෙන්නේ නැති fitting sheet එකක් බලන්න
++Sudu Fit|4850|Double Pearl|Queen Pearl|Single Pearl|695|0|white sheet එක chlorine bleach දාලා පැහැය තියාගන්න හොඳද
+mattress එක උස 28 cm නම් sheet pocket එක හරියනවද|Pocket depth එක 30 cm දක්වා mattress එකකටයි.
+වටේම rubber elastic එක තියෙනවද කොන් හතරේ විතරද|Full-perimeter elastic එක වටේම තියෙනවා.
+fabric එක combed cotton ද කියලා listing එකේ තියෙනවද|Combed cotton fabric එකක්.
+නිතර wash කරන නිසා අඩු heat එකක iron කරන්න පුළුවන්ද|Low-heat ironing විතරක් කරන්න.
++Sudu Breeze|3350|Single Sky|Double Sky|Queen Sky|490|0|sheet එකේ patterned edge එකට matching pillow case එක පස්සේ ගන්න පුළුවන්ද
+මේ එක standard single bed එකටය කියන මිනුම කොච්චරද|Single size එක 90 × 190 cm.
+cloth එක polycotton නම් cotton ප්‍රතිශතය කොච්චරද|Polycotton blend එක 60% cotton සහ 40% polyester.
+sheet එක නාස්ති නොවෙන්න wash කරන්න extra හුඟක් උණු වතුර එපාද|Machine wash maximum 40°C.
+sheet එක විතරද නැත්නම් flat top sheet එකක්ත් ලැබෙනවද|Fitted sheet එක විතරයි; top sheet එකක් නැහැ.
++Sudu Deep|7250|Queen Moss|King Moss|Single Moss|975|0|mattress topper එක දාලා sheet එකෙන් heat එක රැඳෙනවද
+mattress topper එකත් එක්ක 36 cm වුණොත් deep pocket එක ලොකු ඇතිද|Deep pocket range එක 32–40 cm.
+cloth එකේ weave එක stretchy jersey ද plain weave ද|Stretch jersey knit fabric එකක්.
+king packet එකට pillow covers කීයක් දාලා තියෙනවද|King set එකට pillow covers දෙකක් ඇතුළත්.
+tumble dryer එකෙන් වේලද්දී heat level එක කොහොමද|Tumble dry කරන්නේ low heat එකේ.
+@drawing-books|Sketchbooks|art class එකට pen සහ පාට පැන්සල් එක්ක ගෙනියන්න|matale|මාතලේ|දඹුල්ල|465|155|3|7|සඳුදා සවස|cod|paper GSM|watercolour|pen ink පහල පිටුවට ලේසියෙන් නොයන sketchbook එකක් තෝරන්න
++Pera Study|2250|A5 Kraft|A4 Kraft|A6 Kraft|315|0|alcohol markers දාලා එකම image එක තට්ටු දෙකක් කරන්න පුළුවන්ද
+pen එකෙන් ලියනවට ඇතුළේ කඩදාසිය GSM කීයද|Paper weight එක 160 gsm.
+පොත ඇතුළේ drawing sheets ගාණ කීයද දෙපැත්තම අරගෙන නෙවෙයි|40 sheets තියෙනවා; දෙපැත්ත ගත්තොත් pages 80යි.
+desk එකේ අත අල්ලගෙන නැතුව flat එකේ තියාගන්න binding එක හොඳද|Wire binding එක 180° flat open කරන්න පුළුවන්.
+watercolour wash එකක් දාන්න මේ paper එක හදලාද|Paper එක dry media සඳහායි; watercolour සඳහා නිර්දේශ කරන්නේ නැහැ.
++Pera Field|1590|A6 Grey|A5 Grey|A4 Grey|165|0|cover එක අලුත් paint එකේ වතුරට පැල්ලම් ගහනවද
+bag එකේ ලේසියෙන් ගෙනියන්න A6 paper size එක කොච්චරද|A6 paper size එක 105 × 148 mm.
+පැන්සල් අඳිනකොට කඩදාසියේ tooth එක smooth ද textured ද|Lightly textured paper surface එකක්.
+finished page එක කපන්නේ නැතුව ගලවන්න perforated edge එකක් තියෙනවද|Perforated sheet edges නැහැ.
+කඩදාසියේ natural colour එක සුදුම සුදුද cream ද|Off-white paper colour එකක්.
++Pera Wash|4690|A5 Blue|A4 Blue|A6 Blue|610|0|කඩදාසිය cotton percentage එක 100% ද කියලා සඳහන් ද
+watercolour එකේ වතුර ගන්න මේ පොතේ 300 gsm තියෙනවද|Cold-pressed watercolour paper එක 300 gsm.
+paint එක ඉවර වෙලා sheet එක torn edge නැතුව ගලවන්න පුළුවන්ද|Perforated tear-off sheets තියෙනවා.
+watercolour පොතේ landscape අතට හරවන්න binding එක කොයි පැත්තටද|Landscape format එකේ short-edge wire binding තියෙනවා.
+box එකත් එක්ක watercolour paint set එකක්ත් දෙනවද|Paint හෝ brushes box එකට ඇතුළත් නැහැ.
+@stovetop-pans|Frying Pans|ඉරිදා උදේ ගෙදර induction එකේ බිත්තර බදින්න|hambantota|හම්බන්තොට|තංගල්ල|510|200|3|12|සිකුරාදා සවස|prepaid|induction|oven-safe|induction hob එකේ වැඩ කරන ලොකු frying pan එකක් ගන්න
++Dela Flat|5990|24 cm Black|28 cm Black|20 cm Black|1050|12|මේ coating එක නිෂ්පාදකයා PFAS free කියලා වෙනම confirm කරනවද
+induction cooker එකට magnet base එක හරියනවද|Magnetic base එක induction-compatible.
+වටේ අග මැනීමෙන් මේ pan එක 24 cm ද cooking surface එකත් 24 ද|24 cm කියන්නේ rim diameter එක; flat cooking surface එක 18 cm.
+handle එකත් එක්ක pan එක oven එකට දාන්න පුළුවන්ද|Fixed handle එක oven-safe නැහැ.
+coating එක ආරක්ෂා කරන්න metal spatula එකක් දාන්න හොඳද|Use wood or silicone tools; metal utensils භාවිතා කරන්න එපා.
++Dela Daily|4190|22 cm Grey|26 cm Grey|28 cm Grey|840|6|handle එක තද කරගන්න square screwdriver එකක් ඕනද
+gas stove එකට යනවාද induction base එක නැද්ද|Gas සහ electric hob වලට සුදුසුයි; induction support නැහැ.
+පාට කෑම රැඳුනොත් dishwasher එකේ දාලා සෝදන්න පුළුවන්ද|Hand-wash only; dishwasher භාවිතා කරන්න එපා.
+ඉහළට glass lid එකක් මේ price එකටම එනවද|Glass lid එක included නැහැ.
+පෑන් එක කළු වෙනකොට seasoning එකක් මුලින් දාන්න ඕනද|Pre-seasoning අවශ්‍ය නැහැ; පළමුව භාවිතයට පෙර සෝදන්න.
++Dela Roast|10900|26 cm Iron|30 cm Iron|24 cm Iron|2160|24|handle grip එක අමතරව ගන්න online part code එක මොකක්ද
+oven එකේ 220°C ගාණට pan එක දාන්න support ද|With removable grip off, pan එක oven-safe up to 230°C.
+පෑන් එකේ තෙතමනය අයින් කරලා ගබඩා කරන්නෙ කොහොමද|Hand wash කරලා වියළා, thin oil coat එකක් දාලා ගබඩා කරන්න.
+එක අතට උස්සන්න ඇති බර කොච්චර වෙයිද පෑන් එක විතරක්|Pan weight එක 2.16 kg.
+pan එකෙන් කෑමට තෙල් වත් කරන්න pour spout දෙපැත්තේද|Pour spouts දෙපැත්තේම තියෙනවා.
+@yoga-mats|Yoga Mats|ගෙදර tile floor එකේ උදේ stretching කරන්න|ampara|අම්පාර|කල්මුණේ|610|220|4|7|සඳුදා දවල්|prepaid|thickness|carry strap|දණහිසට support ඇති, වියළි tile floor එකට grip තියෙන mat එකක් ගන්න
++Kona Hold|3950|Olive|Rust|Cream|905|3|කැඩුණු edge එකකට contact cement පාවිච්චි කරන්න හොඳද කියලා instruction තියෙනවද
+හෙමින් exercise කරද්දී දණහිස තියාගන්න thickness එක කීයද|Mat thickness එක 6 mm.
+floor එක තෙත් වෙලා තිබ්බොත් grip එක ඒ විදිහටම තියෙනවද|Textured grip එක dry floor වලටයි; තෙත් පෘෂ්ඨයක භාවිතා කරන්න එපා.
+material එක රබර් ද TPE ද|TPE foam material එකක්.
+උස්සගෙන යන්න carry strap එකත් එක්කද|Carry strap එක box එකට ඇතුළත් නැහැ.
++Kona Fold|2850|Sky|Mint|Olive|540|0|fold lines ටික මාස ගානක් තියාගෙන පාවිච්චි කළාම පැලෙනවද
+bag එකක දාගෙන යන්න folded size එක කොච්චරද|Folded size එක 31 × 25 cm.
+mat එකේ දිග 170 cm කෙනෙකුට ඇතිද|Unfolded length එක 178 cm.
+soap වතුර ගොඩක නවලා දාලා සෝදන්න පුළුවන්ද|Damp cloth එකකින් පිහදාන්න; soak කරන්න එපා.
+mat එක මත දෙපැත්තම එකම texture එකද|Top side textured; underside smooth.
++Kona Cushion|6590|Slate|Berry|Sky|1380|6|මෙම foam එකේ latex content එකක් තියෙනවද
+kneeling posture වලට extra padding එක කොපමණද|Mat thickness එක 10 mm.
+මේක gym class එකට රෝල් කරගෙන යන්න strap දෙකක් ලැබෙනවද|Adjustable carry strap එකක් included.
+tile floor එකේ mat එකේ පැතලි වෙන්න settle වෙන කාලයක් තියෙනවද|Rolled mat එක unfold කරලා භාවිතයට පෙර flat තබන්න.
+mat එක උඩෙත් යටෙත් වෙනස් grip design තියෙනවද|Top සහ bottom දෙපැත්තට වෙන වෙනම anti-slip patterns තියෙනවා.
+@desk-power|Power Strips|home office මේසේ monitor සහ charger දෙකට sockets ගන්න|vavuniya|වවුනියාව|වව්නියාව නගරය|590|180|4|5|බ්‍රහස්පතින්දා සවස|cod|surge protection|USB port|phone charge කරන්න USB එක්ක surge protection තියෙන power strip එකක් බලන්න
++Diyatha Desk|4650|White 2 m|Black 3 m|White 5 m|650|12|wall mount hole දෙක අතර දුර කොච්චරද
+monitor එකට surge protector එකක් ගන්න එපාද මේකෙම තියෙනවද|Surge protection නැහැ; fused extension strip එකක්.
+extension එකේ watt limit එක කියන්න desk එකට load එක හදන්න|Maximum total rated load එක 2500 W.
+USB ports වලෙන් දෙකට phone ගැහුවොත් output එක එකතුව කීයද|USB-A ports දෙක 5 V 2.1 A total output බෙදාගන්නවා.
+cable එකේ දිග socket එකේ මූණෙන් plug එක වෙනකම් කොච්චරද|Standard cable length එක 2 m.
++Diyatha Snap|3090|Ivory 1 m|Grey 2 m|Black 1 m|510|6|cable එක දවස ගානේ නවලා තියාගත්තොත් sheath එකට warranty cover වෙනවද
+එක එක socket එකට වෙනම switch එකක් තියෙනවද|එක main switch එකක් තියෙනවා; individual switches නැහැ.
+strip එකේ USB-C එකකට charger cable දාන්න පුළුවන්ද|USB ports නැහැ; mains sockets හතරක් තියෙනවා.
+මේ extension එකේ plug එක 3-pin type එකක් ද|UK-style 3-pin fused plug එකක් තියෙනවා.
+floor එකේ ඉඳන් මේසෙට අරන් යන්න cable length එක 1 m ට මදි නම් option එක මොකක්ද|Standard cable 1 m; longer 2 m variant එක වෙනම තියෙනවා.
++Diyatha Shield|7950|Graphite 2 m|Sand 3 m|Black 5 m|910|24|unit එකේ replaceable fuse එකට අවශ්‍ය part number එක තියෙනවද
+surge protection සහිත model එකේ listing rating එක joules කීයද|Surge protection rating එක 650 J.
+USB-C එක phone fast charge කරන්නේ W කීයක් දක්වාද|USB-C PD output එක 20 W දක්වායි.
+plug එකක උස adapter එක දාද්දී අනිත් socket වහන්නේ නැති wide spacing එකක් තියෙනවද|Two end sockets wide-spaced adapters සඳහා වැඩි ඉඩක් දෙනවා.
+light එකෙන් surge component එක වැඩද නැද්ද දැනගන්න පුළුවන්ද|Protected status indicator එක පත්තු වෙන්නේ surge circuit active නම්.
+@laptop-stands|Laptop Stands|නිවසේ කුඩා මේසයක laptop screen එක ඉහළට උස්සන්න|polonnaruwa|පොළොන්නරුව|කදුරුවෙල|570|190|3|8|බදාදා උදේ|cod|tilt angles|weight limit|බර laptop එකක් කෝණය වෙනස් කරලා මේසයේ තියාගන්න
++Maha Lift|5850|Steel|Midnight|Ivory|890|6|hinge වල torque එක දවස ගානේ adjust කළාම අඩු වෙනවද
+laptop එකට stand එකේ support කරන උපරිම බර කොච්චරද|Stand weight limit එක 4 kg.
+15.6 inch laptop එකට arms දෙක පළලින් ඇතිද|Laptop compatibility එක 11–15.6 inch.
+keyboard එකෙන් type කරද්දී angle එක කොච්චර වෙනස් කරන්න පුළුවන්ද|Tilt positions හයක් තියෙනවා.
+laptop එක අස්සේ උණු වෙන්නැතිව යටින් fan එකක් සවි කරලා තියෙනවද|Open-frame passive airflow එකක්; fan එකක් නැහැ.
++Maha Fold|3590|Pebble|Moss|Steel|420|3|desk එකේ silicone pads අලුත් ඒවා ගන්න පුළුවන්ද
+bag එකට දාගන්න stand එක සම්පූර්ණයෙන් fold කළාම ඝනකම කීයද|Folded thickness එක 22 mm.
+තිරය ඉහළට ගන්න lowest position එකේ table එකෙන් උස කොච්චරද|Lowest platform height එක 7 cm.
+stand එකේ feet වල rubber තියෙනවද පැනලා නොයන්න|Non-slip silicone feet හතරක් තියෙනවා.
+laptop එක අල්ලන surface එකේ side-to-side swivel එකක් තියෙනවද|Platform swivel support නැහැ.
++Maha Rotate|9450|Carbon|Rose|Pebble|1240|12|monitor arm එකක VESA plate එක පස්සේ සවි කරන්න පුළුවන්ද
+video call එකේ laptop එක අනිත් පැත්තට හරවන්න base එක කොච්චර කැරකෙනවද|Base rotation එක 360°.
+laptop එක තියාගෙන platform එක maximum උස්සන්න cm ගණන කීයද|Maximum platform height එක 27 cm.
+17 inch mobile workstation එකක් තියන්න support ද බර සීමාවට යටත්ව|17 inch දක්වා laptops සඳහායි; weight limit 5 kg.
+stand එකේ cable clip දෙපැත්තෙන් power සහ HDMI දෙකට වෙන වෙනම දාන්න පුළුවන්ද|Rear cable clips දෙකක් included.
+@portable-umbrellas|Umbrellas|රෑ bus stop එකට පයින් යනකොට වැස්සට පොඩි කුඩයක් ගන්න|monaragala|මොණරාගල|වැල්ලවාය|630|220|4|7|අඟහරුවාදා දවල්|prepaid|wind vent|folded size|බෑග් එකට දාගන්න ඒත් හුළඟට vent එකක් ඇති කුඩයක් බලන්න
++Badulla Pocket|2890|Forest|Indigo|Yellow|340|3|කැඩුණු rib එකක් replacement එකක් දාලා repair කරන්න පුළුවන්ද
+fold කළාම work bag එකට දාගන්න දිග කොච්චරද|Folded length එක 25 cm.
+මම එක අතකට බෑග් එකත් අරන් යද්දී open button එක auto ද|Auto-open button එකක් තියෙනවා; close කරන්නේ අතින්.
+වැස්ස තෙමුණු ගමන් bag එක ඇතුළේ දාගන්න pouch එක waterproof ද|Slip pouch එක included; waterproof pouch එකක් නොවේ.
+වැහි දවස්වල දෙන්නෙක් යටින් ඉන්න canopy span එක කොපමණද|Open canopy diameter එක 95 cm.
++Badulla Walk|1990|Black|Brick|Forest|280|0|කුඩේ fabric එකේ UV protection factor එක කීයද
+වෙළඳපොළට යද්දී හෑන්ඩ්ල් එක wrist එකට අල්ලගන්න loop එක තියෙනවද|Wrist loop එක handle එකට සවි කරලා තියෙනවා.
+බෑග් එකේ බර අඩු කරන්න මේකේ weight එක 300 g ට අඩුද|Umbrella weight එක 280 g.
+තද හුළඟට දෙතට්ටුවක air vent එකක් ඇත්තටම තියෙනවද|Single canopy එකක්; wind vent නැහැ.
+අතින් අරින්නද spring button එකත් එක්කද|Manual open සහ manual close.
++Badulla Vent|4890|Slate|Copper|Brick|460|6|කොටස් ගලවලා rainy season එක ඉවර වෙද්දී වෙන් කරලා ගබඩා කරන්න පුළුවන්ද
+කුණාටු හුළඟක් නොව සාමාන්‍ය gust වලට canopy vent එක කොහොමද|Double canopy wind vent එක gust pressure අඩු කරනවා; storm rating එකක් නැහැ.
+දැඩි හුළඟට ribs metal ද නැත්නම් fiberglass ද|Fiberglass ribs අටක් තියෙනවා.
+තෙමුණු කුඩේ කාර් එකේ තියාගන්න absorbent sleeve එක package එකේ තියෙනවද|Absorbent travel sleeve එක package එකට ඇතුළත්.
+handle එක හරවලා දිග අඩු කරන්න telescoping shaft එකට sections කීයක්ද|Telescoping shaft එකට sections තුනක් තියෙනවා.
+@school-lunch|Lunch Bags|ළමයාට දවල් කෑම සහ yogurt එක school එකට දාන්න|batticaloa|මඩකලපුව|කාත්තන්කුඩි|620|205|4|5|බදාදා සවස|prepaid|insulation|ice pack|lunchbox දෙකක් දාගන්න තරම් ඉඩ තියෙන insulated bag එකක් හොයන්න
++Oya Lunchbox|3490|Mint|Plum|Mustard|485|3|මේ ලයිනර් එක කිරි හැළුණොත් සුවඳ රඳලා තියාගන්නවද
+lunch box දෙක දාන්න insulated compartment එකේ ඇතුළේ මිනුම් කීයද|Insulated compartment එක 24 × 18 × 16 cm.
+යෝගට් එක සීතලට තියන්න ice pack එකත් එක්කද එන්නේ|Ice pack එක package එකට ඇතුළත් නැහැ.
+ඇතුළේ liner එක ජලයෙන් පුරවලා cooler එකක් වගේ පාවිච්චි කරන්න පුළුවන්ද|Wipe-clean liner එකක්; loose water වත් කරන්න එපා.
+බෝතල් එක ඇතුළට දානවාට වඩා එළියේ sleeve එකක් තියෙනවද|Bottle sleeve එක bag එකේ පිටත තියෙනවා.
++Oya Snack|1990|Berry|Sky|Mint|225|0|කෙටි spoon එකක් pouch එකේ තියාගන්න ඇතුළේ loop එකක් තියෙනවද
+lunch bag එකේ zip එක වටේම අරින්න පුළුවන්ද, උඩ විතරද|Top zip එක පැති තුනක් අරිනවා.
+කෑමට අමතරව napkin එක ඉස්සරහ පොකට් එකට දාන්න පුළුවන්ද|Front pocket එක thin napkin සහ cutlery සඳහායි.
+bag එකෙන් temperature එක holding පැය ගණනක් label එකේ ලියලාද|මේ bag එකට temperature retention පැය ගණනක් දක්වලා නැහැ.
+අතේ ගෙනියන handle එකේ padding තියෙනවද|Unpadded carry handle එකක් තියෙනවා.
++Oya Picnic|6350|Slate|Lake|Berry|980|12|දවසම ice packs ඇතුළේ තියාගත්තොත් zip එකේ condensation ගොඩක් එනවද
+සීතලට පැය කීයක් වගේ රඳන්නේ ice pack එක්ක යනකොට|Cold retention එක ice packs එක්ක උපරිම පැය 5යි.
+bag එකේ ice packs දෙකක් මුලින් ලැබෙනවද|Reusable ice packs දෙකක් included.
+shoulder strap එක දරුවාට කෙටි කරන්න length කොච්චර දක්වා adjust ද|Shoulder strap එක 55–105 cm අතර adjust කරන්න පුළුවන්.
+බස් එකේ පටු seat එකට ඔතාගන්න empty bag එක fold වෙනවද|Empty bag එක flat fold කරන්න පුළුවන්.
+@glass-containers|Food Containers|දවස දෙකකට උයපු කෑම fridge එකේ තියාගන්න|kilinochchi|කිලිනොච්චිය|පරන්තන්|650|235|0|14|සිකුරාදා උදේ|prepaid|oven-safe|silicone seal|කෑම refrigerator එකෙන් උණු කරන්න lid restrictions තියෙනවද බලන්න
++Nila Stack|4250|700 mL Clear|1.1 L Clear|350 mL Clear|680|0|ප්ලාස්ටික් lid එකේ ළමයින්ට ආරක්ෂිත වෙනම lock tab එකක් තියෙනවද
+ඉස්ටුව fridge එකෙන් අරන් වීදුරු බඳුන oven එකට දාලා උණු කරන්න පුළුවන්ද|Glass base එක oven-safe up to 230°C; lid එක oven එකට දාන්න එපා.
+ලිඩ් එකට පිටින් එන smell එක නවත්වන්න seal එකක් තියෙනවද|Lid එකේ removable silicone seal එකක් තියෙනවා.
+බෑග් එකේ හරවලා soup එක දාගෙන යන්න leakage ගැන restriction මොකක්ද|Liquids ගෙනියන්නේ upright විතරයි; sideways leakproof නොවේ.
+dishwasher එකට bowl එකත් lid එකත් දෙකම දාන්න recipe එක මොකක්ද|Glass base එක dishwasher-safe; lid එක අතින් සෝදන්න.
++Nila Bento|2790|650 mL Blue|900 mL Blue|1.2 L Blue|490|0|divider එක ගලවලා gravy වතුර එක පැත්තෙන් එන්නේද නැද්ද
+lunch box එකේ බත් දෙපැත්තට දාන්න compartments කීයක් තියෙනවද|Compartments දෙකක් තියෙනවා.
+office microwave එකට ලිඩ් එක වහලාම දාන්න පුළුවන්ද|Microwave කරද්දී lid එක ඉවත් කරන්න.
+freezer එකෙන් අරන් hot pan එකක ඍජුව තියන්න පුළුවන්ද|Frozen glass එක hot surface එකක කෙළින්ම තියන්න එපා.
+කුස්සියේ cupboard එකක boxes දෙක stack කරලා තියාගන්න edges lock වෙනවද|Stackable lid shape එක නිසා containers එක මත එක තියාගන්න පුළුවන්.
++Nila Prep|6890|2-piece Clear|3-piece Clear|4-piece Clear|1180|6|700 mL size එකේ අඩියෙ dimensions කීයද හරියටම
+මේ set එකේ මුල් pack එකේ capacity දෙක කීයද|Two-piece set එක 400 mL සහ 900 mL containers දෙකකින් සමන්විතයි.
+lid එක වහලා fridge එකේ දාද්දී ඉවුම් සුවඳ අඩු කරන්න lock කීයක්ද|Snap locks හතරක් සහ silicone seal එකක් තියෙනවා.
+බෝල් එකේ material එක සාමාන්‍ය glass ද borosilicate ද|Borosilicate glass base එකක්.
+කෑම tag කරන්න lid උඩ marker එකකට ලියන තැනක් තියෙනවද|Lid එකේ writable label strip එකක් ඇතුළත්.
+@window-curtains|Curtains|නිදන කාමරේ ජනේලෙන් උදේ එළිය අඩු කරගන්න|mannar|මන්නාරම|මුරුන්කන්|660|245|4|10|සඳුදා උදේ|prepaid|blackout|panel width|නිදාගන්න room එකට පළල හරි light-blocking curtain එකක් බලන්න
++Hantha Shade|5250|140 cm Slate|160 cm Slate|120 cm Slate|950|0|මේ fabric එක curtain pole එකේ කෙළවරවල් වලින් light bleed නැති කරනවද
+උදේ හිරු එළිය සම්පූර්ණයෙන් blackout කරනවද ගාණ කොච්චරද|Fabric එක light 80% දක්වා අඩු කරනවා; full blackout නොවේ.
+මගේ ජනේලේ පළල 130 cm, panel එකකට කොච්චර fabric width තියෙනවද|Listing width එක 140 cm per panel, pair එකට නෙවෙයි.
+window pole එකට ring එකත් එක්ක fabric එක සවි කරලා එනවද|Metal eyelets අටක් panel එකට සවි කරලා තියෙනවා.
+curtain එක පැත්තට ගැටගහන්න tieback දෙක package එකේ තියෙනවද|Tiebacks ඇතුළත් නැහැ.
++Hantha Sheer|3190|130 cm Pearl|150 cm Pearl|170 cm Pearl|510|0|fabric colour එක daylight එකේ cream පැත්තටද blue-white පැත්තටද
+මේ sheer එක දවල්ට privacy දෙනවද එළිය ඇතුළට එනවද|Sheer layer එක daylight ඇතුළට එවයි; full privacy cover එකක් නොවේ.
+කථින rod එකක් ඇතුළට දාන්න top pocket එකේ උපරිම දණ්ඩ diameter එක කීයද|Rod pocket එක 25 mm diameter දක්වා rod සඳහායි.
+ජනේලෙට panel දෙකක් ඕන නම් මේ පාටේ pack එකේ කීයද|Pack එකට එක panel එකක් විතරයි.
+ribbon එකට අඩු heat එකෙන් press කරන්න පුළුවන්ද|Low-heat ironing කරන්නේ cloth එකේ reverse side එකට.
++Hantha Dark|8350|150 cm Indigo|180 cm Indigo|130 cm Indigo|1280|3|curtain fabric එක commercial room එකකට fire-resistant certificate එක්කද
+ඇතුළේ lining වෙනම දාලා full block කරන්නද මේක හදලා තියෙන්නේ|Separate blackout lining එක window-facing පැත්තට සවි කරලා තියෙනවා.
+pack එකේ panels දෙකම එකසේ දිගද 220 cm da|Pair එකේ panels දෙකම දිග 220 cm.
+tiebacks නැතිව bundle එක අරගත්තොත් ඒව තව ගන්න වෙනවද|Matching tiebacks දෙක bundle එකට ඇතුළත්.
+මේ curtains ලොකු machine එකක සෝදන්න පුළුවන්ද නැත්නම් dry clean ද|Dry clean only; machine wash කරන්න එපා.
+@cabin-bags|Cabin Bags|දවස් තුනක ගමනට දේවල් ටික carry-on එකකට අසුරන්න|hambantota|හම්බන්තොට|අම්බලන්තොට|560|270|3|14|බ්‍රහස්පතින්දා දවල්|cod|outer dimensions|wheel lock|අමතර ලොකු බෑග් එකක් check-in නොකර cabin එකට ගෙනියන්න
++Sandalu Cabin|13950|Petrol 20 in|Sand 20 in|Black 20 in|2800|12|මේ bag එක SriLankan economy cabin එකට ගන්නවද කියලා shop එක guarantee කරනවද
+wheels සහ handle එක්ක bag එකේ එළියේ පිට මිනුම් මොනවද|Outer dimensions including wheels and handle are 54 × 36 × 22 cm.
+capacity එක එළියේ ගාණෙන් නෙවෙයි අසුරන්න පුළුවන් ලීටර් කීයද|Packing capacity එක 35 L.
+පිටිපස්සේ wheels දෙක lock කරන්න brake එකක් තියෙනවද|Wheel locks නැහැ.
+තනි lock එකක් ගන්න ඕනද number lock එක ඇතුළේම එනවද|Built-in 3-digit combination lock එකක් තියෙනවා.
++Sandalu Soft|9750|Ash 18 in|Pine 18 in|Petrol 18 in|1850|6|handle එකේ metal rod එක ගෙදර අලුත් එකක් දාලා මාරු කරන්න පුළුවන්ද
+කුඩා seat එක යට තියාගන්න pockets පුරවපු ගමන් බෑග් එකේ depth එක කොච්චරද|Unexpanded external depth එක 18 cm.
+මේකේ laptop එකට තද පැඩ් sleeve එකක් හොයනවා, තියෙනවද|Padded add-on sleeve එකක් නැහැ; front zip pocket එකක් තියෙනවා.
+බෑග් එක දුවද්දී wheels හතර පැති හැරෙන spinner ද inline ද|Inline wheels දෙකක් තියෙනවා.
+සීරුමාරු ගමන් උස්සන්න empty bag එකේ බර කොච්චර වගේද|Empty weight එක 1.85 kg.
++Sandalu Spin|17700|Carbon 19 in|Rose 19 in|Ash 19 in|3100|24|direct sunlight එකේ shell එකේ colour එක මැකෙනවද කොච්චර කාලෙකින්ද
+train එකේ floor එකේ bag එක දුවන්නැතිව wheel lock button එකක් තියෙනවද|Rear wheels දෙකට lock levers දෙකක් තියෙනවා.
+zip එක අරිද්දී expansion එකේ අවසාන depth එක කීයද|Expanded depth එක 26 cm; collapsed depth එක 21 cm.
+packing කරනකොට ඇඳුම් තද කරන්න දෙපැත්තේ belts තියෙනවද|Compression straps තියෙන්නේ එක් compartment එකකට විතරයි.
+wheels දෙකෙන් එකක් කැඩුණොත් පොඩි screwdriver එකකින් ගලවලා මාරු කරන්න පුළුවන්ද|Wheel assemblies replaceable; service kit එක ඇතුළත් නැහැ.
+@household-torches|Torches|විදුලිය ගියාම ගෙදර පඩිපෙළට එළිය දාගන්න|mullaitivu|මුලතිව්|පුදුකුඩිඉරිප්පු|680|240|4|5|සෙනසුරාදා උදේ|prepaid|battery included|brightness modes|ගෙදර හදිසියේ use කරන්න battery එක්කම එන torch එකක් ගන්න
++Kalu Path|2990|Lime|Slate|Blue|240|6|මේ torch එකේ beam එකේ පාට daylight ද neutral ද
+ගෙදර light ගියාම ගන්න box එකට batteries දාලාද එන්නේ|Three AAA batteries included.
+ඉතා එළියෙන් high mode එක කොපමණ lumens ද|High mode output එක 180 lumens.
+battery ඉතුරු කරන්න අඩු brightness mode එකෙන් උපරිම කොච්චර වෙලා තියේද|Low mode runtime එක උපරිම පැය 9යි.
+වැස්සේ එළියේ ගෙනියද්දී torch එකේ ජල rating එක මොකක්ද|IPX4 splash rating එකක්; වතුර යට භාවිතා කරන්න එපා.
++Kalu Hook|1890|Red|White|Lime|155|3|hook එකට දොර frame එකක metal පාට හීරෙන්නේ නැති cover එකක් තියෙනවද
+light එක එල්ලලා අත් දෙක නිදහස් කරගන්න hook එක ගලවන්න පුළුවන්ද|Fold-out hook එක body එකට සවි කරලා තියෙනවා.
+එකට battery ආයෙ charge වෙනවද standard AA දෙකක් ද?|Replaceable AA batteries දෙකක් ඕන; rechargeable cell එකක් නැහැ.
+ඒකේ light beam එක wide area flood ද හුඟක් පටු spot ද|Wide flood beam එකක්; focused spot එකක් නොවේ.
+torch box එකට charger එකක් හෝ batteries දෙකක් තියෙනවද|Batteries සහ charger ඇතුළත් නැහැ.
++Kalu Night|5490|Ink|Sand|Red|380|12|charging එක වෙලාවේ body එක කොච්චර උණු වුණොත් normal ද කියලා instructions තියෙනවද
+USB එකකින් torch එක charge කරන්නේ micro USB ද type C ද|Recharge port එක USB-C.
+කලාතුරකින් මීදුමට ගියාම high mode එකේ හෙළි වෙන දුර කීයද|Clear-air beam reach එක උපරිම 90 m.
+recharge වෙන එක ඉවරද කියලා indicator එක කියලා දෙනවද|Green indicator එක full charge වුණාම පත්තු වෙනවා.
+box එක ඇතුළේ wall charger එකට plug adapter එක ඇතුළත්ද|USB-C cable එක ඇතුළත්; wall adapter එක ඇතුළත් නැහැ.
+@small-food-scales|Kitchen Scales|කුස්සියේ baking වලට පිටි සහ සීනි හරියට මනින්න|jaffna|යාපනය|චාවකච්චේරි|650|190|4|8|බදාදා දවල්|cod|increment|tare|කෝප්පේ බර අයින් කරලා ග්‍රෑම් එකෙන් මනින්න scale එකක් ගන්න
++Mora Measure|3850|Cream|Black|Berry|320|6|නිවසේ මම දාන known weight එකෙන් නැවත calibrate කරන්න menu එකක් තියෙනවද
+බඳුන මුලින් තියලා ඒකේ බර zero කරන්න tare button එක තියෙනවද|Tare button එක container weight එක zero කරන්න.
+පිටි ටිකට 1 g වෙනසක් පෙන්වන්න increments කීයද|Reading increment එක 1 g.
+එකම bowl එකට බර දේවල් දානකොට උපරිම බර කොපමණද|Maximum capacity එක 5 kg including bowl weight.
+scale එක මුළුමනින් වතුරට දාලා පිරිසිදු කරන්න පුළුවන්ද|Wipe-clean platform එකක්; මුළු scale එක වතුරේ දාන්න එපා.
++Mora Pocket|2490|Silver|Blue|Cream|225|3|battery compartment එකේ cover එක තදින් අල්ලන්න screw එක තියෙනවද
+තේ කුඩු ග්‍රෑම් භාගයකින් අඩු වැඩි කරන්න increment එක 0.1 g ද|Fine reading increment එක 0.1 g.
+මේකේ උපරිම 500 g weight එකට tray එකත් ඇතුළත්ද|500 g capacity එක tray weight එක්ක මුළු එකතුවයි.
+display එක light නැතිවෙද්දී පේන්න backlight තියෙනවද|Backlit LCD display එකක් තියෙනවා.
+මේ පොඩි model එක USB වලින් charge කරගන්න හදපු එකක්ද|Button-cell battery එකෙන් වැඩ කරනවා; USB charging නැහැ.
++Mora Mix|6590|Stone|Ruby|Silver|890|12|liquid measure mode එක වෙනම oil සහ water සඳහා වෙනස් කරනවද
+kitchen counter එකේ මිශ්‍රණ බඳුනත් එක්ක උපරිම scale load එක කොච්චරද|Maximum load එක 10 kg including container.
+gram සහ ounce මාරු කරන unit button එක තියෙනවද|Unit modes g, kg, oz සහ lb අතර මාරු කරන්න පුළුවන්.
+charging cable එක නැතුව බැටරි දෙක තියෙනවද package එකේ|AAA batteries දෙකක් included.
+අතට පිටි තිබ්බොත් display එක cap එකෙන් cover කරලා පිහදාන්න පුළුවන්ද|Glass platform එක damp cloth එකකින් පිහදාන්න; control buttons වලට වතුර යවන්න එපා.
+@brewing-tea|Tea Infusers|office එකේ mug එකට loose-leaf තේ හදාගන්න|kandy|මහනුවර|කටුගස්තොට|395|140|2|7|සිකුරාදා උදේ|cod|fine mesh|cup rim|සිහින් තේ කොළ mug එකට වැටෙන්නේ නැති strainer එකක් බලන්න
++Ketu Leaf|1990|Steel Short|Copper Long|Black Short|145|0|filter screen එක කැඩුණොත් spare mesh එක shop එකේ තියෙනවද
+සිහින් තේ කුඩු mug එකට නොයන්න mesh එකේ සිදුර කීයද|Fine mesh aperture එක 0.3 mm.
+මගේ mug එකේ කට 9 cm පළල නම් අල්ලන දෙපැත්තේ handles දෙක ඇතිද|Rim compatibility එක 7–10 cm diameter cups සඳහායි.
+තේ හැදුවට පස්සේ පොඟවපු infuser එක මේසයට තියන්න tray එකක් included ද|Drip tray එකක් package එකට ඇතුළත්.
+මේ mesh එක aluminium ද stainless steel ද|304 stainless steel mesh එකක්.
++Ketu Cup|1250|Pearl Small|Mint Large|Steel Small|95|0|cup එකට දාලා තියනකොට handle එකට ඔරොත්තු දෙන උෂ්ණත්වය කොච්චරද
+මේ infuser එකේ basket එකට loose leaves කොච්චර අල්ලනවද|Basket capacity එක loose leaves teaspoons දෙකක්.
+mug එකට වැඩි වෙලා ගිල්වලා තියාගන්න chain clip එකක් තියෙනවද|Chain clip එක cup rim එකට අල්ලන්න පුළුවන්.
+තේ හැදුවට පස්සේ strainer එක dishwasher එකට දාන්න පුළුවන්ද|Hand-wash only; dishwasher භාවිතා කරන්න එපා.
+පැය ගාණක් උණු වතුරේ දාගෙන යන්න transport lid එකක් එක්කද|Transport lid එක ඇතුළත් නැහැ.
++Ketu Pot|3590|Steel Large|Onyx Large|Mint Large|310|6|basket එක tea pot එකේ කටට slip නොවෙන්න warranty එකෙන් fit guarantee කරනවද
+teapot එකට strainer එක දාන්න mouth එක අවම කොච්චර පළල ඕනද|Minimum teapot opening එක 8 cm.
+තේ කොළ පිරිසිදු කරන්න bottom cap එක ගලවලා අරින්න පුළුවන්ද|Twist-off bottom cap එක clean කරන්න ගලවන්න පුළුවන්.
+ඉතා සිහින් කොළ එක්ක coffee grounds දාන්න දෙකම design කරලාද|Loose tea leaves සඳහායි; coffee grounds සඳහා නිර්දේශ කරන්නේ නැහැ.
+පොට් එකේ lid එක වසාගෙනම tea steep කරන්න gasket එකක්ත් ලැබෙනවද|Heat-resistant silicone lid gasket එක package එකට ඇතුළත්.
