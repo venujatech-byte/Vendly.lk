@@ -174,7 +174,8 @@ def test_verified_sender_gets_their_own_chat_and_support_link(pilot, monkeypatch
     external_ai = Mock(side_effect=AssertionError("WhatsApp must not send data to AI"))
     monkeypatch.setattr(ai_service, "provider_credentials", external_ai)
 
-    def reply(_database, session_id, _token, _payload):
+    def reply(_database, session_id, _token, _payload, *, channel_stock_queue):
+        assert channel_stock_queue is True
         assert ai_service.request_ai_text("synthetic") is None
         return {"message": "Products available", "state": "browsing",
                 "products": [{"id": "mug", "name": "Test Mug"}]}
@@ -202,7 +203,8 @@ def test_payment_link_is_scoped_and_receipt_stays_pending_for_the_seller(pilot, 
              "paidAmountMinor": 0, "balanceAmountMinor": 500000, "fulfilmentStatus": "needs-confirmation"}
     store.put(order_path, order)
 
-    def answer(_database, session_id, _token, _payload):
+    def answer(_database, session_id, _token, _payload, *, channel_stock_queue):
+        assert channel_stock_queue is True
         store.client.document(f"publicChatSessions/{session_id}").update({"state": "completed", "orderId": "order-1"})
         return {"message": "Order VD-TEST was placed.", "order": {
             "id": "order-1", "paymentRequest": {"message": "Private bank account 00000001"},

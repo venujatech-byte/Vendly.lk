@@ -8,7 +8,9 @@ import httpx
 
 from app.core.errors import ApiError
 from app.services.whatsapp_connection_service import seller_connection_config
-from app.services.whatsapp_service import confirmed_category_throttle, graph_bad_request_error, handle_meta_message_event
+from app.services.whatsapp_service import (
+    _stock_notice, confirmed_category_throttle, graph_bad_request_error, handle_meta_message_event,
+)
 from app.services.whatsapp_messages import render_order_receipt
 
 
@@ -126,8 +128,16 @@ def _reply_messages(reply):
     followups = [{"photo": photos["link"]}] if photos.get("link") else []
     followups.extend(reply.get("followups") or [{"photo": photo} for photo in reply.get("photos", [])])
     messages = []
+    stock_notice = _stock_notice(reply.get("categoryStockNotice"))
     for item in followups:
-        if item.get("photo"):
+        if stock_notice and item == {"stockNotice": stock_notice}:
+            # Match WhatsApp order for this explicit two-part queue: controls
+            # precede the independent stock notice, including when retried.
+            continue
+        notice = _stock_notice(item.get("stockNotice"))
+        if notice:
+            messages.extend({"stockNotice": {**notice, **part}} for part in _text_messages(notice["text"]))
+        elif item.get("photo"):
             messages.append({"attachment": {"type": "image", "payload": {"url": item["photo"]}}})
         elif item.get("text"):
             messages.extend(_text_messages(item["text"]))
@@ -139,22 +149,31 @@ def _reply_messages(reply):
                 for choice in choices[:13]
             ]
     messages.extend(item for item in followups if "receipt" in item or "comparisonPng" in item)
+    if stock_notice:
+        messages.append({"stockNotice": stock_notice})
     return messages
 
 
-def send_messenger_reply(settings, recipient, reply, event_ref, *, category_menu=False):
+def send_messenger_reply(settings, recipient, reply, event_ref, *, category_menu=False, category_stock_notice=None,
+                         stock_notice_current=None):
     messages = _reply_messages(reply)
     accepted_menu = set()
     try:
         for index, message in enumerate(messages):
             pending = {"reply": {"messengerMessages": messages[index:]}}
-            only_category_menu = (category_menu and len(messages) == 1
-                                  and set(message) == {"text", "quick_replies"})
-            if only_category_menu:
+            expected_text = [{"stockNotice": category_stock_notice}] if category_stock_notice else []
+            menu_send = (category_menu and index == 0 and messages[1:] == expected_text
+                         and set(message) == {"text", "quick_replies"})
+            if menu_send:
                 pending["categoryMenuRejected"] = False
             event_ref.update(pending)
+            if "stockNotice" in message:
+                notice = _stock_notice(message["stockNotice"])
+                if not notice or not stock_notice_current or not stock_notice_current(notice["claimId"]):
+                    continue
+                message = {"text": notice["text"]}
             response = _post_message(settings, recipient, message)
-            if only_category_menu and confirmed_category_throttle(response):
+            if menu_send and confirmed_category_throttle(response):
                 event_ref.update({"categoryMenuRejected": True})
             error = graph_bad_request_error(response)
             fallback = None

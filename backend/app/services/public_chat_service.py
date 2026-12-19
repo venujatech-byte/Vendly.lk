@@ -14,6 +14,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.core.errors import ApiError
 from app.services.cache_revision_service import mark_cache_changed
+from app.services.queued_stock_offer import STOCK_WATCH_CLAIM, bind_queued_stock_offer, queued_stock_offer_current
 from app.services.stock_watch_advice import (
     WATCH_LIFETIME_DAYS, stock_watch_advice_locale, stock_watch_advice_text, stock_watch_advice_topic,
 )
@@ -2138,7 +2139,7 @@ def availability_match(watch, products):
     return next(iter(priced_stock(candidates, watch.get("ceilingMinor"))), None)
 
 
-def claim_availability_alert(database, reference, watch):
+def claim_availability_alert(database, reference, watch, *, queued_offer=None):
     # A second browser tab or concurrent webhook must not consume the same alert twice.
     @google_firestore.transactional
     def claim(transaction):
@@ -2148,7 +2149,14 @@ def claim_availability_alert(database, reference, watch):
                 or current.get("businessId") != watch.get("businessId")
                 or watch["expiresAt"] <= datetime.now(timezone.utc)):
             return False
-        transaction.update(reference, {"availabilityWatch": None})
+        updates = {"availabilityWatch": None}
+        if queued_offer:
+            # Bind the one-shot claim only while the authoritative, projected
+            # public offer still matches the cached shortlist and consent.
+            if not queued_stock_offer_current(database, current["businessId"], queued_offer, transaction=transaction):
+                return False
+            updates[STOCK_WATCH_CLAIM] = queued_offer
+        transaction.update(reference, updates)
         return True
 
     return claim(database.transaction())
@@ -3593,7 +3601,7 @@ def validate_checkout_button(session, payload):
 
 @isolated_reply_locale
 def answer_public_message(database, session_id, provided_token, payload, *,
-                          whatsapp_product_id=None, whatsapp_button=False):
+                          whatsapp_product_id=None, whatsapp_button=False, channel_stock_queue=False):
     session_snapshot, session = authorize_public_chat_session(
         database,
         session_id,
@@ -4591,7 +4599,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     if session.get("aiPaused", False):
         if message.casefold().strip() == "stop alerts":
-            session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": None})
+            session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": None, STOCK_WATCH_CLAIM: None})
         notify_seller_attention(
             database,
             session_snapshot.reference,
@@ -5133,14 +5141,21 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             localized_message = markers.sub(lambda match: private_values[match.group()], localized_message)
             if "VENDLY_PRIVATE_NEWLINE" in private_values:
                 localized_message = "\n".join(line.strip() for line in localized_message.split("\n"))
+        stock_notice = None
+        queued_offer = None
         watch = session.get("availabilityWatch")
         if (not preserve_checkout and watch and state == current_state == "browsing" and watch["expiresAt"] > datetime.now(timezone.utc)
                 and lowered_message not in {"stop alerts", "notify me"}):
             match = availability_match(watch, products)
-            if match and claim_availability_alert(database, session_snapshot.reference, watch):
-                alert = conversation_text("stock-found", watch["language"], product=match["name"],
-                                          price=money_text(match["sellingPriceMinor"]))
-                localized_message += f"\n\n{alert}"
+            bind_offer = is_meta_chat and channel_stock_queue
+            if match and bind_offer:
+                queued_offer = bind_queued_stock_offer(watch, match, business)
+            claim_options = {"queued_offer": queued_offer} if queued_offer else {}
+            if (match and (not bind_offer or queued_offer)
+                    and claim_availability_alert(database, session_snapshot.reference, watch, **claim_options)):
+                stock_notice = conversation_text("stock-found", watch["language"], product=match["name"],
+                                                 price=money_text(match["sellingPriceMinor"]))
+                localized_message += f"\n\n{stock_notice}"
         suggestions_list = chat_suggestions(
             action,
             state,
@@ -5317,6 +5332,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 "cartSubtotalMinor": sum(item["lineTotalMinor"] for item in cart_summary),
             } if not preserve_checkout else {}),
             **({"offerSeller": True, "handoffOfferId": seller_offer_id} if seller_offer_id else {}),
+            **({"stockNotice": {"claimId": queued_offer["claimId"], "text": stock_notice}}
+               if queued_offer and stock_notice else {}),
             **({"comparison": True, "comparisonMarkdown": comparison_markdown or ""}
                if is_comparison else {}),
         }
@@ -5415,13 +5432,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         return respond("Please type the brand or model to search this shop.", "conversation")
 
     if lowered_message == "stop alerts":
-        session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": None})
+        session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": None, STOCK_WATCH_CLAIM: None})
         return respond(conversation_text("stock-stop", language), "conversation", is_translated=True)
     offer = session.get("availabilityOffer")
     if lowered_message == "notify me" and current_state == "browsing" and offer:
         if offer["expiresAt"] > datetime.now(timezone.utc):
             watch = {**offer, "expiresAt": datetime.now(timezone.utc) + timedelta(days=WATCH_LIFETIME_DAYS)}
-            session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": watch})
+            session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": watch, STOCK_WATCH_CLAIM: None})
             return respond(conversation_text("stock-saved", offer["language"]), "conversation", is_translated=True)
     if offer:
         session_snapshot.reference.update({"availabilityOffer": None})

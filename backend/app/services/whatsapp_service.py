@@ -25,6 +25,7 @@ from app.services.public_chat_service import (
     save_chat_message, submit_chat_payment,
 )
 from app.services.shopper_language import coarse_language, parse_reply_request
+from app.services.queued_stock_offer import STOCK_WATCH_CLAIM, queued_stock_offer_current
 from app.services.whatsapp_connection_service import seller_whatsapp_config
 from app.services.whatsapp_messages import (
     GREETINGS, LANGUAGES, _buttons, conversation_text, format_reply, language_prompt,
@@ -117,7 +118,7 @@ def _claim_event(database, sender_ref, event_ref, lease):
     def claim(transaction):
         event = event_ref.get(transaction=transaction).to_dict() or {}
         if event.get("state") in {"sent", "superseded-category-menu"}:
-            return "sent", "", None, False, False
+            return "sent", "", None, False, False, None
         sender = sender_ref.get(transaction=transaction).to_dict() or {}
         if sender.get("leaseUntil") and sender["leaseUntil"] > now:
             raise ApiError("messaging_busy", "Please retry this messaging event.", 503)
@@ -128,8 +129,10 @@ def _claim_event(database, sender_ref, event_ref, lease):
             transaction.set(event_ref, {"state": "processing", "expiresAt": now + timedelta(days=7)})
         # Event records from before replySessionId was introduced still use the current session.
         session_id = event.get("replySessionId", sender.get("sessionId")) if state == "ready" else sender.get("sessionId")
+        stock_notice = _stock_notice(event.get("categoryStockNotice"))
         return (state, event.get("reply", ""), session_id,
-                event.get("categoryBrowseMenu") is True, event.get("categoryMenuRejected") is True)
+                event.get("categoryBrowseMenu") is True or bool(stock_notice),
+                event.get("categoryMenuRejected") is True, stock_notice)
 
     return claim(database.transaction())
 
@@ -142,8 +145,11 @@ def _checkpoint_reply(database, sender_ref, event_ref, lease, reply, session_id)
             raise ApiError("messaging_busy", "Please retry this messaging event.", 503)
         # Bind an unsent reply to the exact conversation that produced it.
         pending = {"state": "ready", "reply": reply, "replySessionId": session_id}
-        if isinstance(reply, dict) and reply.get("categoryBrowseMenu") is True:
-            pending["categoryBrowseMenu"] = True
+        if isinstance(reply, dict):
+            if reply.get("categoryBrowseMenu") is True:
+                pending["categoryBrowseMenu"] = True
+            if reply.get("categoryStockNotice"):
+                pending["categoryStockNotice"] = reply["categoryStockNotice"]
         transaction.update(event_ref, pending)
         if sender.get("sessionId") != session_id or isinstance(reply, dict) and reply.get("preserveMenu"):
             return
@@ -229,7 +235,7 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
         text = str(text or "Customer sent an attachment or selected a button.")[:2000]
         reference = database.collection("publicChatSessions").document(session_id)
         if text.casefold().strip() == "stop alerts":
-            reference.update({"availabilityOffer": None, "availabilityWatch": None})
+            reference.update({"availabilityOffer": None, "availabilityWatch": None, STOCK_WATCH_CLAIM: None})
         save_chat_message(reference, "customer", text, session=session, remember_for_ai=False)
         notify_seller_attention(database, reference, business_id, text, reason="ai-paused")
         return None
@@ -380,10 +386,16 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
     product_choice = {"whatsapp_product_id": action["productId"]} if action.get("productId") else {}
     if action:
         product_choice["whatsapp_button"] = True
-    response = answer_public_message(database, session_id, token, {"message": body}, **product_choice)
+    response = answer_public_message(database, session_id, token, {"message": body},
+                                     channel_stock_queue=True, **product_choice)
     if response.get("aiPaused"):
         return None
     text = response.get("message") or "Ask for a product by name, or reply 'seller' for help."
+    stock_notice = _stock_notice(response.get("stockNotice"))
+    if stock_notice:
+        # The transcript and website keep the complete text. The card formatter
+        # may replace the lead text entirely, so carry the claimed notice apart.
+        text = text.removesuffix(f"\n\n{stock_notice['text']}")
     order = response.get("order") or {}
     if order.get("paymentRequest"):
         reply = f"{text}\n\nPay or upload your receipt on Vendly: {_payment_url(settings, session_id, order['id'])}"
@@ -399,6 +411,13 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
             else response
         )
         reply = format_reply(card_response, text, body, storefront, action)
+    if stock_notice:
+        if isinstance(reply, str):
+            reply = {"fallback": reply}
+        # A typed part stays identifiable after either adapter checkpoints its
+        # unsent suffix. Never infer revocation by inspecting reply text.
+        followups = reply.get("followups") or [{"photo": url} for url in reply.get("photos", [])]
+        reply["followups"] = [*followups, {"stockNotice": stock_notice}]
     if response.get("action") == "order-confirmed" and order.get("items"):
         if isinstance(reply, str):
             reply = {"fallback": reply}
@@ -426,13 +445,17 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
                 *(reply.get("followups") or []),
                 {"comparisonMediaId": media_id},
             ]
-    # Only an unadorned category chooser in response to ordinary browse text
-    # can be retired later. Product answers, handoffs and orders stay owed.
+    # Only an ordinary unadorned category chooser is supersedable. A single
+    # locally claimed stock notice can outlive that chooser, never other content.
     if (not action and response.get("state") == "browsing" and response.get("action") == "show-category"
             and not (order or response.get("handoffOfferId") or response.get("comparison"))
             and isinstance(reply, dict) and (reply.get("interactive") or {}).get("type") == "list"
-            and reply.get("menu") and not (reply.get("followups") or reply.get("photos"))):
-        reply["categoryBrowseMenu"] = True
+            and reply.get("menu") and not reply.get("photos")):
+        if not reply.get("followups"):
+            reply["categoryBrowseMenu"] = True
+        elif (stock_notice and len(stock_notice["text"]) <= 2000
+              and reply["followups"] == [{"stockNotice": stock_notice}]):
+            reply["categoryStockNotice"] = stock_notice
     return reply
 
 
@@ -576,7 +599,16 @@ def confirmed_category_throttle(response):
     return isinstance(error, dict) and type(error.get("code")) is int and error["code"] == 4
 
 
-def _superseded_category_menu(reply, sender):
+def _stock_notice(value):
+    if not isinstance(value, dict):
+        return None
+    claim_id, text = value.get("claimId"), value.get("text")
+    if isinstance(claim_id, str) and re.fullmatch(r"[0-9a-f]{32}", claim_id) and isinstance(text, str) and text:
+        return {"claimId": claim_id, "text": text}
+    return None
+
+
+def _superseded_category_menu(reply, sender, *, stock_notice=None):
     active = sender.get("menu") or {}
     expiry = sender.get("menuExpiresAt")
     if (sender.get("menuProviderAccepted") is not True or not active or not isinstance(expiry, datetime)
@@ -584,19 +616,22 @@ def _superseded_category_menu(reply, sender):
         return False
     if "messengerMessages" in reply:
         pending = reply["messengerMessages"]
-        if (not isinstance(pending, list) or len(pending) != 1 or not isinstance(pending[0], dict)
+        expected_text = [{"stockNotice": stock_notice}] if stock_notice else []
+        if (not isinstance(pending, list) or len(pending) != 1 + len(expected_text)
+                or pending[1:] != expected_text or not isinstance(pending[0], dict)
                 or set(pending[0]) != {"text", "quick_replies"} or not isinstance(pending[0]["quick_replies"], list)):
             return False
         old_choices = {choice.get("payload") for choice in pending[0]["quick_replies"] if isinstance(choice, dict)}
     else:
+        expected_text = [{"stockNotice": stock_notice}] if stock_notice else []
         if ((reply.get("interactive") or {}).get("type") != "list"
-                or reply.get("followups") or reply.get("photos")):
+                or (reply.get("followups") or []) != expected_text or reply.get("photos")):
             return False
         old_choices = set(reply.get("menu") or {})
     return bool(old_choices and old_choices.isdisjoint(active))
 
 
-def _send_reply(settings, recipient, reply, event_ref, *, category_menu=False):
+def _send_reply(settings, recipient, reply, event_ref, *, category_menu=False, stock_notice_current=None):
     def rejected_format(response):
         code = graph_bad_request_error(response).get("code")
         return type(code) is int and code in {100, 131009, 131051, 131053}
@@ -625,12 +660,22 @@ def _send_reply(settings, recipient, reply, event_ref, *, category_menu=False):
             followups = [{"text": fallback}, *followups]
         messages = []
         for item in followups:
-            messages.extend(_text_messages(item["text"]) if "text" in item else [item])
+            if "stockNotice" in item:
+                notice = _stock_notice(item["stockNotice"])
+                if notice:
+                    messages.extend({"stockNotice": {**notice, **part}} for part in _text_messages(notice["text"]))
+            else:
+                messages.extend(_text_messages(item["text"]) if "text" in item else [item])
         for index, item in enumerate(messages):
             # Checkpoint before each send so retries skip the accepted card and earlier messages.
             if index or reply.get("interactive"):
                 event_ref.update({"reply": {"followups": messages[index:]}})
-            if "receipt" in item:
+            if "stockNotice" in item:
+                notice = item["stockNotice"]
+                if not stock_notice_current or not stock_notice_current(notice["claimId"]):
+                    continue
+                response = _post_message(settings, recipient, _text_payload(notice["text"]))
+            elif "receipt" in item:
                 media = _upload_whatsapp_image(settings, render_order_receipt(item["receipt"]), "vendly-order.png")
                 response = _post_message(settings, recipient, {"type": "image", "image": {"id": media}})
             elif "comparisonMediaId" in item:
@@ -698,7 +743,9 @@ def handle_meta_message_event(database, settings, message, business_id):
     sender_ref = database.collection(f"{channel}Conversations").document(key)
     event_ref = sender_ref.collection(f"{channel}Events").document(hashlib.sha256(message_id.encode()).hexdigest())
     lease = secrets.token_hex(16)
-    state, reply, session_id, category_menu, category_rejected = _claim_event(database, sender_ref, event_ref, lease)
+    state, reply, session_id, category_menu, category_rejected, stock_notice = _claim_event(
+        database, sender_ref, event_ref, lease,
+    )
     if state == "sent":
         return
 
@@ -719,7 +766,9 @@ def handle_meta_message_event(database, settings, message, business_id):
                     reply = (str(error) if error.code == "whatsapp_image_invalid" else
                              "Vendly could not finish that message. Ask for your order status or reply 'seller' for help.")
             _checkpoint_reply(database, sender_ref, event_ref, lease, reply, session_id)
-            category_menu = isinstance(reply, dict) and reply.get("categoryBrowseMenu") is True
+            if isinstance(reply, dict):
+                stock_notice = _stock_notice(reply.get("categoryStockNotice"))
+                category_menu = reply.get("categoryBrowseMenu") is True or bool(stock_notice)
         if reply is not None:
             # A seller may pause the conversation while a reply is being prepared or retried.
             current_sender = sender_ref.get().to_dict() or {}
@@ -732,17 +781,51 @@ def handle_meta_message_event(database, settings, message, business_id):
             if current_sender.get("sessionId") == session_id and (
                 not session_id or active_session and not active_session.get("aiPaused")
             ):
-                if state == "ready" and category_menu and category_rejected and _superseded_category_menu(reply, current_sender):
-                    # Retire only this obsolete, explicitly rejected chooser.
-                    # Do not report it as sent, replace the new menu, or rerun the turn.
-                    event_ref.update({"state": "superseded-category-menu", "reply": None, "replySessionId": None})
-                    return
+                if (state == "ready" and category_menu and category_rejected
+                        and _superseded_category_menu(reply, current_sender, stock_notice=stock_notice)):
+                    if not stock_notice:
+                        # Do not report a retired chooser as sent.
+                        event_ref.update({"state": "superseded-category-menu", "reply": None, "replySessionId": None})
+                        return
+                    # The provider explicitly declined these obsolete controls,
+                    # and the separate notice has not been attempted. Checkpoint
+                    # its plain retry before sending; keep the newer menu intact.
+                    reply = {"followups": [{"stockNotice": stock_notice}]}
+                    stock_notice = None
+                    category_menu = False
+                    event_ref.update({"reply": reply, "categoryMenuRejected": False, "categoryStockNotice": None})
+                def stock_notice_current(claim_id):
+                    if not session_id:
+                        return False
+                    try:
+                        owner = sender_ref.get(field_paths=("lease", "sessionId")).to_dict() or {}
+                        if owner.get("lease") != lease:
+                            raise ApiError("messaging_busy", "Please retry this messaging event.", 503)
+                        if owner.get("sessionId") != session_id:
+                            return False
+                        current = database.collection("publicChatSessions").document(session_id).get(
+                            field_paths=("businessId", "status", "aiPaused", STOCK_WATCH_CLAIM),
+                        ).to_dict() or {}
+                    except (GoogleAPICallError, RetryError):
+                        return False
+                    claim = current.get(STOCK_WATCH_CLAIM)
+                    return (current.get("businessId") == business_id and current.get("status") in {"active", "completed"}
+                            and not current.get("aiPaused") and isinstance(claim, dict) and claim.get("claimId") == claim_id
+                            and queued_stock_offer_current(database, business_id, claim))
+
                 if channel == "messenger":
                     from app.services.messenger_service import send_messenger_reply
 
-                    accepted_menu = send_messenger_reply(settings, sender, reply, event_ref, category_menu=category_menu)
+                    accepted_menu = send_messenger_reply(
+                        settings, sender, reply, event_ref, category_menu=category_menu,
+                        category_stock_notice=stock_notice, stock_notice_current=stock_notice_current,
+                    )
                 else:
-                    accepted_menu = _send_reply(settings, sender, reply, event_ref, category_menu=category_menu)
-        event_ref.update({"state": "sent", "reply": None, "replySessionId": None})
+                    accepted_menu = _send_reply(settings, sender, reply, event_ref, category_menu=category_menu,
+                                                stock_notice_current=stock_notice_current)
+        terminal = {"state": "sent", "reply": None, "replySessionId": None}
+        if stock_notice:
+            terminal["categoryStockNotice"] = None
+        event_ref.update(terminal)
     finally:
         _release_event(database, sender_ref, lease, session_id=session_id, accepted_menu=accepted_menu)

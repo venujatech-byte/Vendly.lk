@@ -211,7 +211,8 @@ def test_manual_messenger_reply_distinguishes_unknown_delivery_from_rejection(pi
 def test_seller_pause_during_first_question_suppresses_the_automated_reply(pilot, monkeypatch, channel):
     app, store, send = pilot
 
-    def pause_while_preparing_reply(database, session_id, token, payload):
+    def pause_while_preparing_reply(database, session_id, token, payload, *, channel_stock_queue):
+        assert channel_stock_queue is True
         path = f"publicChatSessions/{session_id}"
         store.put(path, {**store.documents[path], "aiPaused": True})
         return {"message": "This reply is no longer wanted."}
@@ -255,7 +256,8 @@ def test_retry_never_replays_reply_after_seller_pause_or_conversation_replacemen
 def test_worker_with_superseded_sender_lease_cannot_checkpoint_or_send(pilot, monkeypatch):
     app, store, send = pilot
 
-    def replace_lease(database, session_id, token, payload):
+    def replace_lease(database, session_id, token, payload, *, channel_stock_queue):
+        assert channel_stock_queue is True
         path, = (key for key in store.documents if key.startswith("whatsappConversations/") and key.count("/") == 1)
         store.put(path, {**store.documents[path], "lease": "new-worker"})
         return {"message": "The expired worker no longer owns the reply."}
