@@ -430,47 +430,57 @@ def upload_product_media(
     if len(uploads) > 12:
         raise ApiError("too_many_media_files", "Upload no more than 12 files.", 422)
 
-    product = get_product(database, business_id, product_id)
-    existing_media = product.get("media", [])
-
-    if len(existing_media) + len(uploads) > 12:
-        raise ApiError(
-            "too_many_media_files",
-            "A product can contain no more than 12 media files.",
-            422,
-        )
-
-    uploaded_media = []
-
-    for upload in uploads:
-        uploaded_media.append(
-            upload_to_cloudinary(
-                upload,
-                business_id,
-                product_id,
-                cloudinary_config or {},
-            ),
-        )
-
     product_reference = (
         database.collection("businesses")
         .document(business_id)
         .collection("products")
         .document(product_id)
     )
-    changes = {
-        "media": firestore.ArrayUnion(uploaded_media),
-        "updatedAt": firestore.SERVER_TIMESTAMP,
-    }
 
-    if not existing_media and uploaded_media:
-        changes["primaryMediaPath"] = uploaded_media[0]["path"]
+    def read_gallery(transaction=None):
+        snapshot = product_reference.get(transaction=transaction)
+        if not snapshot.exists:
+            raise ApiError("product_not_found", "Product not found.", 404)
+        product = snapshot.to_dict() or {}
+        current = product.get("media", [])
+        if not isinstance(current, list):
+            raise ApiError("product_gallery_changed", "The product gallery changed. Reload and try again.", 409)
+        if len(current) + len(uploads) > 12:
+            raise ApiError(
+                "too_many_media_files",
+                "A product can contain no more than 12 media files.",
+                422,
+            )
+        return current
 
-    # Publish media metadata and its cache revision in one batch after upload succeeds.
-    batch = database.batch()
-    batch.update(product_reference, changes)
-    mark_cache_changed(database, business_id, "products", batch)
-    batch.commit()
+    # Check for obvious errors before transferring files to storage.
+    read_gallery()
+    uploaded_media = [
+        upload_to_cloudinary(upload, business_id, product_id, cloudinary_config or {})
+        for upload in uploads
+    ]
+
+    @firestore.transactional
+    def append_to_gallery(transaction):
+        # Another seller action may have added or chosen a primary image
+        # during the upload. Read the latest gallery again on every retry.
+        current = read_gallery(transaction)
+        gallery = list(current)
+        for media in uploaded_media:
+            if media not in gallery:
+                gallery.append(media)
+        changes = {
+            "media": gallery,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }
+        if not current:
+            changes["primaryMediaPath"] = uploaded_media[0]["path"]
+
+        transaction.update(product_reference, changes)
+        mark_cache_changed(database, business_id, "products", transaction)
+
+    # Never repeat a storage upload because a database transaction retries.
+    append_to_gallery(database.transaction())
     return get_product(database, business_id, product_id)
 
 
