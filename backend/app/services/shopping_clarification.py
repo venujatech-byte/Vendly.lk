@@ -235,6 +235,61 @@ _COMMON_VARIANT_COLOURS = {
     "blue": "Blue", "red": "Red", "green": "Green", "brown": "Brown", "cream": "Cream",
     "orange": "Orange", "pink": "Pink", "purple": "Purple", "navy": "Navy", "yellow": "Yellow", "beige": "Beige",
 }
+_COLOUR_WORD = "|".join(_COMMON_VARIANT_COLOURS)
+_EXCLUSIVE_DESCRIPTION_COLOUR = re.compile(
+    rf"(?:(?:the )?(?:current seller|this shop|this store) (?:has|lists|offers) (?:the )?"
+    rf"({_COLOUR_WORD}) (?:colou?r|variant|option) only"
+    rf"|(?:colou?r\s*:\s*|(?:this listing is )?available in )({_COLOUR_WORD}) only"
+    rf"|only available in ({_COLOUR_WORD}))"
+)
+_OTHER_COLOUR_STATEMENT = re.compile(
+    rf"\b(?:{_COLOUR_WORD}|colou?rs?|variants?|shades?|also (?:comes in|offers|lists|has))\b"
+)
+_COLOUR_IN_SKU = re.compile(rf"\b(?:{_COLOUR_WORD}|blk|wht|blu|grn|gry|ylw)\b")
+_NON_LISTING_SECTION = re.compile(
+    r"(?im)^[ \t]*[#* \t]*(?:(?:customer|buyer|product|shop) +)?"
+    r"(?:reviews?|testimonials?|promos?|promotions?|special offers?)\s*(?=[:—–-]|$)"
+)
+_LISTING_ONLY_COLOUR = {
+    "en": "The listing description names {colour} as its only colour.",
+    "si": "මේ listing එකේ සඳහන් කරලා තියෙන්නේ {colour} පාට විතර.",
+    "si-Latn": "Listing eke sandahan karala thiyenne {colour} paata witharai.",
+    "ta": "பட்டியலில் {colour} நிறம் மட்டுமே குறிப்பிடப்பட்டுள்ளது.",
+}
+
+
+def _description_alternative_for(product, requested):
+    """Return an explicit listing colour, not a purchasable replacement."""
+    requested = plain_text(requested)
+    if requested not in _COMMON_VARIANT_COLOURS:
+        return None
+    live_options = product.get("variants") or []
+    if (product.get("colourName") or product.get("colourHex") or product.get("hasSizes")
+            or len(live_options) != 1 or any(
+                option.get("size") or _COLOUR_IN_SKU.search(plain_text(option.get("sku") or ""))
+                for option in live_options
+            )):
+        # A named or multiple SKU option may encode a different colour. If
+        # no SKU is visible, the public view may have omitted sold-out labels.
+        return None
+    description = product.get("description") or ""
+    if _NON_LISTING_SECTION.search(description):
+        return None
+    colours = set()
+    for sentence in re.split(r"\n|(?<=[.!?。])\s+(?=[^\W\d_])", description):
+        sentence = plain_text(sentence)
+        if match := _EXCLUSIVE_DESCRIPTION_COLOUR.fullmatch(sentence):
+            colours.add(next(colour for colour in match.groups() if colour))
+        elif _OTHER_COLOUR_STATEMENT.search(sentence):
+            # Do not settle conflicting, qualified or ambiguous seller prose.
+            return None
+    if len(colours) == 1:
+        colour = next(iter(colours))
+        if colour.replace("gray", "grey") != requested.replace("gray", "grey"):
+            return _COMMON_VARIANT_COLOURS[colour]
+    return None
+
+
 _WHOLE_OPTION = r"[A-Za-z0-9][A-Za-z0-9\-–./]*(?:\s+[A-Za-z0-9][A-Za-z0-9\-–./]*){0,4}"
 _SPOKEN_OPTION = re.compile(
     r"(?:මට\s+ඕන(?:ේ)?|මට\s+අවශ්‍ය|mata\s+(?:ona|one))\s+"
@@ -460,4 +515,7 @@ def variant_detail_text(product, ask, locale):
         }
         if labels:
             lines.append(conversation_text("listing-colour-alternatives", locale, options=", ".join(sorted(labels)[:2])))
+        elif not ambiguous and len(options) == 1:
+            if colour := _description_alternative_for(product, options[0][0]):
+                lines.append(_LISTING_ONLY_COLOUR.get(locale, _LISTING_ONLY_COLOUR["en"]).format(colour=colour))
     return "\n".join(lines)

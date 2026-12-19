@@ -105,6 +105,10 @@ _CONNECTION_EVIDENCE = re.compile(
     re.I,
 )
 _PORT_ID = re.compile(r"\b(?:usb(?:[- ]type)?|type)[- ]?([abc])\b|\b(hdmi|displayport|thunderbolt|lightning)\b", re.I)
+_PORT_POSITION_BEFORE = re.compile(r"\b(front|rear)(?:[- ](?:panel|side))?[- ]+$", re.I)
+_PORT_POSITION_AFTER = re.compile(r"^\s*(?:(?:port|connector)\s+)?(?:on|at)\s+(?:the\s+)?(front|rear)\b", re.I)
+_UNNAMED_PORT_POSITION = re.compile(r"\b(front|rear)(?:[- ](?:panel|side))?[- ]+(?:port|connector)\b", re.I)
+_MULTIPLE_PORT_POSITIONS = re.compile(r"\b(?:front\s*(?:/|or|and)\s*rear|rear\s*(?:/|or|and)\s*front)\b", re.I)
 _PORT_DIRECTIONS = {
     "input": re.compile(r"\b(?:inputs?|upstream|power[- ]?in)\b|ආදාන|உள்ளீடு", re.I),
     "output": re.compile(r"\b(?:outputs?|downstream|power[- ]?out)\b|ප්‍රතිදාන|வெளியீடு", re.I),
@@ -144,6 +148,10 @@ _PORT_UNKNOWN = {
     "si": "ඒ සම්බන්ධක විස්තරය listing එකේ සඳහන් කරලා නැහැ.",
     "si-Latn": "E port detail eka listing eke sadahan karala na.",
 }
+_CLAUSE_SEPARATOR = re.compile(r";|(?<!\d),|,(?!\d)|\s+(?:but|however|නමුත්|ஆனால்)\s+", re.I)
+_PORT_SPEED_CONTINUATION = re.compile(
+    r"\s*(?:(?:up to|maximum(?: of)?|max)\s+)?\d+(?:[.,]\d+)?\s*[kmg]bps\s*(?=[.!?]?(?:$|;))", re.I,
+)
 
 
 def _matching_text(text):
@@ -156,9 +164,21 @@ def _port_ids(text):
                      for match in _PORT_ID.finditer(text))
 
 
+def _port_positions(text):
+    if _MULTIPLE_PORT_POSITIONS.search(text):
+        return frozenset({"front", "rear"})
+    places = {match[1].lower() for match in _UNNAMED_PORT_POSITION.finditer(text)}
+    for port in _PORT_ID.finditer(text):
+        before = _PORT_POSITION_BEFORE.search(text[:port.start()])
+        after = _PORT_POSITION_AFTER.match(text[port.end():])
+        places.update(match[1].lower() for match in (before, after) if match)
+    return frozenset(places)
+
+
 @dataclass(frozen=True)
 class _ConnectionRequest:
     ports: frozenset
+    positions: frozenset
     directions: frozenset
     capabilities: frozenset
     fit: bool
@@ -166,6 +186,7 @@ class _ConnectionRequest:
 
 def _connection_request(question):
     ports = _port_ids(question)
+    positions = _port_positions(question)
     directions = frozenset(key for key, pattern in _PORT_DIRECTIONS.items() if pattern.search(question))
     capabilities = {key for key, pattern in _PORT_CAPABILITIES.items() if pattern.search(question)}
     if "alt-mode" in capabilities:
@@ -174,9 +195,9 @@ def _connection_request(question):
         capabilities.discard("power")
     fit = bool(_DEVICE_FIT.search(question))
     if _CONNECTION_EVIDENCE.search(question) and (
-        _PORT_ASK.search(question) or fit or (ports and (directions or capabilities))
+        _PORT_ASK.search(question) or fit or positions or (ports and (directions or capabilities))
     ):
-        return _ConnectionRequest(ports, directions, frozenset(capabilities), fit)
+        return _ConnectionRequest(ports, positions, directions, frozenset(capabilities), fit)
     return None
 
 
@@ -216,7 +237,7 @@ def _sections(text):
 
 def _clauses(text):
     return [piece.strip() for sentence in _sections(text)
-            for piece in re.split(r";|(?<!\d),|,(?!\d)|\s+(?:but|however|නමුත්|ஆனால்)\s+", sentence, flags=re.I)
+            for piece in _CLAUSE_SEPARATOR.split(sentence)
             if piece.strip()]
 
 
@@ -309,12 +330,31 @@ def _answer_box(raw_sources, part, locale):
     return " ".join(filter(None, [context, conversation_text("unlisted-box-part", locale, part=part)]))
 
 
+def _port_clauses(text):
+    for sentence in _sections(text):
+        start = 0
+        for separator in _CLAUSE_SEPARATOR.finditer(sentence):
+            piece = sentence[start:separator.start()]
+            # Only keep a trailing speed with the same single, already
+            # identified data connector. Never pull it across a new clause.
+            if separator[0] == "," and _PORT_SPEED_CONTINUATION.match(sentence, separator.end()):
+                key = _matching_text(piece)
+                if len(_port_ids(key)) == 1 and len(_port_positions(key)) <= 1 and _PORT_CAPABILITIES["data"].search(key):
+                    continue
+            if piece.strip():
+                yield piece.strip()
+            start = separator.end()
+        if sentence[start:].strip():
+            yield sentence[start:].strip()
+
+
 def _connection_facts(text):
-    for line in _clauses(text):
+    for line in _port_clauses(text):
         clean = _matching_text(line)
         ids = _port_ids(clean)
-        if len(ids) != 1:
-            # Don't bind one role to several different connectors in a clause.
+        positions = _port_positions(clean)
+        if len(ids) != 1 or len(positions) > 1:
+            # Even two USB-C sockets must not share a detail we cannot assign.
             continue
         directions = {key for key, pattern in _PORT_DIRECTIONS.items() if pattern.search(clean)}
         for port in _PORT_ID.finditer(clean):
@@ -322,19 +362,32 @@ def _connection_facts(text):
                 directions.add("input" if short[1].lower() == "in" else "output")
         capabilities = {key for key, pattern in _PORT_CAPABILITIES.items() if pattern.search(clean)}
         denied = bool(_PORT_DENIAL.search(clean))
-        yield line, next(iter(ids)), directions, capabilities, denied, clean
+        socket = next(iter(ids)), next(iter(positions), None)
+        yield line, socket, directions, capabilities, denied, clean
 
 
 def _answer_connection(raw_sources, request, locale):
     fit_unknown = conversation_text("listing-device-connection-unconfirmed", locale)
     detail_unknown = _PORT_UNKNOWN.get(locale, _PORT_UNKNOWN["en"])
+    if len(request.positions) > 1:
+        return fit_unknown if request.fit else detail_unknown
+    sources = [list(_connection_facts(source)) for source in raw_sources]
     related = None
     blocked_ports = set()
-    for source in raw_sources:
+    known_positions = {}
+    for facts in sources:
+        # A secondary listing note cannot use its positional labels to
+        # reinterpret or disqualify a primary statement.
+        for _, (port, position), *_ in facts:
+            if position:
+                known_positions.setdefault(port, set()).add(position)
         exact = []
         exclusive_ports = set()
-        for line, port, directions, capabilities, denied, clean in _connection_facts(source):
-            if port in blocked_ports or (request.ports and port not in request.ports):
+        for line, socket, directions, capabilities, denied, clean in facts:
+            port, position = socket
+            if (socket in blocked_ports or (request.ports and port not in request.ports)
+                    or (request.positions and position not in request.positions)
+                    or (position is None and len(known_positions.get(port, ())) > 1)):
                 continue
             if related is None and not denied:
                 related = line
@@ -347,11 +400,11 @@ def _answer_connection(raw_sources, request, locale):
                 exclusive_role = not request.directions <= directions and _PORT_EXCLUSIVE_ROLE.search(clean)
                 exclusive_capability = not request.capabilities <= capabilities and _PORT_EXCLUSIVE_CAPABILITY.search(clean)
                 if exclusive_role or exclusive_capability:
-                    exclusive_ports.add(port)
+                    exclusive_ports.add(socket)
                     if request.ports:
-                        exact.append((line, port, True))
+                        exact.append((line, socket, True))
                 continue
-            exact.append((line, port, denied))
+            exact.append((line, socket, denied))
         blocked_ports.update(exclusive_ports)
         if not request.ports:
             exact = [item for item in exact if item[1] not in exclusive_ports]

@@ -5,7 +5,58 @@ from app.services.shopping_specific_facts import requested_specific_fact
 from scripts.replay_lk_storefront import Replay
 
 
+POSITIONED_PORTS = "The rear USB-C port is 5 V / 3 A power input only. The front USB-C port is data only, up to 5 Gbps."
+
+
 CASES = [
+    (
+        "rear-input-is-not-front-data", "en", "Palmyra Twin Dock",
+        "What does the rear USB-C power input take?", POSITIONED_PORTS,
+        "Unpositioned USB-C power input is 20 V.", ["rear USB-C port is 5 V / 3 A power input only."],
+        ["front USB-C port", "5 Gbps", "20 V"],
+    ),
+    (
+        "front-data-keeps-attached-speed", "en", "Palmyra Twin Dock",
+        "How fast is the front USB-C data port?", POSITIONED_PORTS,
+        "USB-C data is 10 Gbps.", ["front USB-C port is data only, up to 5 Gbps."],
+        ["rear USB-C port", "3 A", "10 Gbps"],
+    ),
+    (
+        "unscoped-port-does-not-answer-front", "en", "Palmyra Twin Dock",
+        "How fast is the front USB-C data port?", "USB-C data only, up to 5 Gbps.", "",
+        ["doesn’t specify that port detail"], ["5 Gbps"],
+    ),
+    (
+        "two-requested-positions-are-ambiguous", "en", "Palmyra Twin Dock",
+        "What is the front or rear USB-C input rating?", POSITIONED_PORTS, "",
+        ["doesn’t specify that port detail"], ["5 V", "3 A", "5 Gbps"],
+    ),
+    (
+        "detached-speed-is-not-a-port-rating", "en", "Palmyra Twin Dock",
+        "What does the front USB-C data port support?",
+        "The front USB-C port is data only; up to 9 Gbps. The rear USB-C port is power input only.", "",
+        ["front USB-C port is data only"], ["9 Gbps", "power input"],
+    ),
+    (
+        "unassigned-shared-connector-clause-is-unknown", "en", "Palmyra Twin Dock",
+        "What is the rear USB-C power input?",
+        "Front and rear USB-C ports: data and power input, 5 V.", "",
+        ["doesn’t specify that port detail"], ["5 V"],
+    ),
+    (
+        "secondary-positions-cannot-invalidate-primary-denial", "en", "Palmyra Twin Dock",
+        "Does the USB-C port support video output?",
+        "The USB-C port does not support video output.",
+        "The front USB-C port supports video output. The rear USB-C port supports video output.",
+        ["USB-C port does not support video output."], ["front USB-C", "rear USB-C"],
+    ),
+    (
+        "known-primary-positions-block-unlabeled-secondary-capability", "en", "Palmyra Twin Dock",
+        "Does the USB-C port support video output?",
+        "The rear USB-C port accepts power input. The front USB-C port carries data.",
+        "USB-C supports 4K video output.",
+        ["doesn’t specify that port detail"], ["4K"],
+    ),
     (
         "primary-video-denial-contradicts-alt-mode", "en", "Harbour Media Dock",
         "Does the USB-C port support DisplayPort Alt Mode?",
