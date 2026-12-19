@@ -118,6 +118,9 @@ from app.services.shopping_clarification import (
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
 from app.services.shopping_local_budget import local_budget_locale, local_budget_question, local_budget_text
 from app.services.shopping_private_history import has_private_payment_value, is_legacy_private_payment_text
+from app.services.shop_voucher_minimum import (
+    published_minimum, voucher_minimum_question, voucher_minimum_reply, voucher_reply_locale,
+)
 from app.services.shopping_split_names import split_name_reference
 from app.services.shopping_specific_facts import (
     answer_specific_fact, is_pre_purchase_technical_question, requested_specific_fact,
@@ -3737,6 +3740,28 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
         g.whatsapp_shopping = whatsapp_shopping
         g.whatsapp_ai_deadline = monotonic() + 18 if shopping_ai_enabled else None
+    if (current_state in {"browsing", "clarifying-scope", "quoting-district"}
+            and session.get("status") != "completed"
+            and not (private_input or private_reply or session.get("aiPaused") or session.get("orderId")
+                     or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or existing_order_number or parcel_estimate or explicit_payment_purchase(message)
+                     or is_cancel_order_request(message))
+            and voucher_minimum_question(message)):
+        shop = session_catalog(database, session)["business"]
+        terms = published_minimum(shop.get("storefrontFaq"), shop.get("currency", "LKR"))
+        if terms:
+            locale = voucher_reply_locale(message, session.get("replyLocale") or session.get("language", "en"),
+                                         turn_reply_locale())
+            if reply := voucher_minimum_reply(terms, message, locale):
+                # Save the ordinary transcript and inbox preview, not shopping
+                # memory, cart, draft, or a quote computed from buyer figures.
+                metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+                save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                                  remember_for_ai=False)
+                save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                                  remember_for_ai=False)
+                return {**metadata, "message": reply, "readOnlyMenu": True}
+
     conversation_history = model_conversation_history(session)
     save_chat_message(
         session_snapshot.reference,
