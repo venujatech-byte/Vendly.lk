@@ -2480,8 +2480,10 @@ def test_a_delivery_time_question_is_not_answered_with_a_price(chat, monkeypatch
 
     # Asking "how long does it take" and being told "I will check the fee",
     # twice, reads as not listening - the question was never registered.
-    assert "how long delivery takes" in reply["message"]
-    assert "delivery fee for that district" not in reply["message"]
+    assert reply["action"] == "collect-quote-district"
+    assert chat.session["customerDraft"]["deliveryQuestion"] == "time"
+    assert "district" in reply["message"].casefold()
+    assert "fee" not in reply["message"].casefold() and "LKR" not in reply["message"]
 
     reply = chat.say("Gampaha")
 
@@ -2493,7 +2495,10 @@ def test_a_delivery_time_question_is_not_answered_with_a_price(chat, monkeypatch
 def test_a_delivery_fee_question_still_leads_with_the_price(chat):
     reply = chat.say("delivery fee kiyada", intent="delivery_quote")
 
-    assert "delivery fee for that district" in reply["message"]
+    assert reply["action"] == "collect-quote-district"
+    assert chat.session["customerDraft"]["deliveryQuestion"] == "fee"
+    assert "district" in reply["message"].casefold()
+    assert "fee" in reply["message"].casefold() and "LKR" not in reply["message"]
 
     reply = chat.say("Gampaha")
 

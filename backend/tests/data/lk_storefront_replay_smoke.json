@@ -112,7 +112,9 @@
       "signature": "fee.missing-district",
       "expect": {
         "outcome": "clarify", "facts": [], "mutation": "none",
-        "actions": ["collect-quote-district"], "anyText": [["which district", "දිස්ත්‍රික්කය"]]
+        "actions": ["collect-quote-district"], "anyText": [["district", "දිස්ත්‍රික්කය"]],
+        "replyLanguage": "si", "replyScript": "mixed",
+        "noneText": ["full address", "send your phone"]
       }
     },
     {
