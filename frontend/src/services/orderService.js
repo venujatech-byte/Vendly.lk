@@ -167,6 +167,23 @@ export async function createOrder(businessId, orderData) {
   return mapOrderForTable(response.order);
 }
 
+export async function createStaffOrder(businessId, orderData, requestIsCurrent) {
+  const response = await apiRequest(`/businesses/${businessId}/orders`, {
+    method: "POST",
+    body: { ...orderData, staffOrderOutcome: "receipt-v1" },
+    retryInvalidToken: false,
+    requestIsCurrent,
+  });
+  if (!requestIsCurrent()) throw new DOMException("The order draft changed.", "AbortError");
+  const status = response?.receiptAttachment?.status;
+  if (typeof response?.order?.id !== "string" || !response.order.id
+    || !["not-requested", "not-attached", "unconfirmed", "attached"].includes(status)) {
+    throw new Error("Order outcome could not be confirmed.");
+  }
+  invalidateReadCache(`orders:${businessId}:`);
+  return { order: mapOrderForTable(response.order), receiptStatus: status };
+}
+
 export async function recordOrderPayment(businessId, orderId, payment) {
   const response = await apiRequest(
     `/businesses/${businessId}/orders/${orderId}/payment`,

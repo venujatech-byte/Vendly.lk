@@ -36,6 +36,8 @@ export async function apiRequest(
     body,
     headers = {},
     requiresAuthentication = true,
+    retryInvalidToken = true,
+    requestIsCurrent,
     signal,
   } = {},
 ) {
@@ -64,6 +66,9 @@ export async function apiRequest(
   if (requestBody !== undefined) requestOptions.body = requestBody;
 
   async function sendRequest() {
+    // A protected mutation must not send a prepared payload using a different
+    // login/tenant after its token lookup completes.
+    if (requestIsCurrent && !requestIsCurrent()) throw new DOMException("The request scope changed.", "AbortError");
     const response = await fetch(requestUrl, requestOptions);
     const responseType = response.headers.get("content-type") ?? "";
     const responseData = responseType.includes("application/json")
@@ -79,7 +84,7 @@ export async function apiRequest(
   // token from the previous auth state. Refresh it once and repeat only the
   // request that the backend explicitly rejected as an invalid token.
   if (
-    requiresAuthentication &&
+    requiresAuthentication && retryInvalidToken &&
     response.status === 401 &&
     responseData?.error?.code === "invalid_authentication_token"
   ) {

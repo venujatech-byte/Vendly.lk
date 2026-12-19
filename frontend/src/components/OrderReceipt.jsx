@@ -25,7 +25,7 @@ function dateLabel(value) {
     : date.toLocaleDateString("en-LK", { year: "numeric", month: "long", day: "numeric" });
 }
 
-export default function OrderReceipt({ business, order, onClose, closeLabel = "Return", chatLanguage = "en", chatSession, onOpenAccount }) {
+export default function OrderReceipt({ business, order, onClose, closeLabel = "Return", chatLanguage = "en", chatSession, onOpenAccount, staffReceiptStatus }) {
   const text = storefrontText(chatLanguage);
   const { user } = useAuth();
   const address = order.deliveryAddress || order.deliveryAddressObject || {};
@@ -40,6 +40,7 @@ export default function OrderReceipt({ business, order, onClose, closeLabel = "R
   const [emailError, setEmailError] = useState("");
 
   const isDashboardOrder = closeLabel === "Return to Orders";
+  const slipWarning = isDashboardOrder && ["not-attached", "unconfirmed"].includes(staffReceiptStatus);
   const hasEmail = Boolean(initialEmail || emailSubmitted);
   const shouldPromptForEmail = !hasEmail && !isDashboardOrder && (user?.isAnonymous || !user);
 
@@ -73,8 +74,12 @@ export default function OrderReceipt({ business, order, onClose, closeLabel = "R
   return <div className="receipt-layer">
     <section className="receipt-page">
       <div className="receipt-success-mark"><Check size={25} strokeWidth={3} /></div>
-      <h1>{text.orderConfirmed}</h1>
-      <p>{text.orderConfirmedHint}</p>
+      <h1>{slipWarning ? "Order saved" : text.orderConfirmed}</h1>
+      {slipWarning ? (
+        <p role="status">Payment was recorded. {staffReceiptStatus === "not-attached"
+          ? "The payment slip wasn’t attached."
+          : "We couldn’t confirm whether the payment slip was attached."} Don’t create the order again.</p>
+      ) : <p>{text.orderConfirmedHint}</p>}
 
       {shouldPromptForEmail ? (
         <div className="receipt-email-prompt">

@@ -35,13 +35,14 @@ const names = {
   "../services/customerService": ["createCustomer","getCustomers"],
   "../services/productService": ["getProducts"],
   "../services/courierService": ["getCouriers","recommendCouriers"],
-  "../services/orderService": ["createOrder"],
+  "../services/orderService": ["createStaffOrder"],
+  "../services/readCache": ["getReadCacheSession"],
   "./Motion": ["Reveal"],
 };
 const loader = registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL !== component.href) return next(specifier,context);
-    if (Object.hasOwn(names,specifier) || ["./ModalShell","./OrderReceipt","./AddOrderModal.css"].includes(specifier)) {
+    if (Object.hasOwn(names,specifier) || ["./ModalShell","./OrderReceipt","./AddOrderModal.css","../firebase/firebase"].includes(specifier)) {
       return {url:`vendly-add-order-test:${specifier}`,shortCircuit:true};
     }
     if (specifier === "../services/sellerOrderQuote") return next(specifier+".js",context);
@@ -52,8 +53,9 @@ const loader = registerHooks({
     if (!url.startsWith("vendly-add-order-test:")) return next(url,context);
     const spec = url.slice("vendly-add-order-test:".length);
     const exports = names[spec];
-    const source = exports
-      ? exports.map((n) => `export const ${n} = (...args) => globalThis.__vendlyAddOrderTest.${n}?.(...args);`).join("\n")
+    const source = spec === "../firebase/firebase"
+      ? "export const auth = { get currentUser() { return globalThis.__vendlyAddOrderTest?.firebaseUser(); } };"
+      : exports ? exports.map((n) => `export const ${n} = (...args) => globalThis.__vendlyAddOrderTest.${n}?.(...args);`).join("\n")
       : "export default function Placeholder() {}";
     return {format:"module",source,shortCircuit:true};
   },
@@ -79,9 +81,11 @@ const allNodes = (value) => Array.isArray(value) ? value.flatMap(allNodes) : !va
 const words = (value) => Array.isArray(value) ? value.map(words).join("") : value?.props
   ? words(value.props.children) : String(typeof value === "string" || typeof value === "number" ? value : "");
 
-function host(t, products = fixtureProducts) {
-  const saved = [], customerWrites = [], requested = [], created = [], file = [];
-  const props = { isOpen:true, businessId:"fixture-shop", business:{}, onClose(){props.isOpen=false;}, onCreated:(order)=>created.push(order) };
+function host(t, products = fixtureProducts, options = {}) {
+  const saved = [], customerWrites = [], requested = [], created = [], file = [], checked = [];
+  let actorUid = "fictional-seller", epoch = 0;
+  const props = { isOpen:true, businessId:"fixture-shop", business:{}, onClose(){props.isOpen=false;},
+    onCreated:(order)=>created.push(order), onCheckOrders(){checked.push(true);props.isOpen=false;} };
   let cursor = 0, pending = [], tree;
   const slots = [], timers = new Map();
   let timer = 0;
@@ -89,7 +93,7 @@ function host(t, products = fixtureProducts) {
   const originalDocument = globalThis.document, originalReader = globalThis.FileReader;
   globalThis.document = {addEventListener(){},removeEventListener(){}};
   globalThis.FileReader = class {
-    readAsDataURL(input) { file.push({input, finish:(result)=>{this.result=result;this.onload();}}); }
+    readAsDataURL(input) { file.push({input, finish:(result)=>{this.result=result;this.onload();}, fail:()=>this.onerror()}); }
   };
   const effect = (fn,deps) => {
     const index = cursor++;
@@ -120,8 +124,17 @@ function host(t, products = fixtureProducts) {
     getProducts:async()=>products,
     getCouriers:async()=>[{id:"courier-a",status:"active"},{id:"courier-b",status:"active"}],
     recommendCouriers:(...args)=>{ const wait=defer(); requested.push({args,...wait}); return wait.p; },
-    createCustomer:async(...args)=>{customerWrites.push(args);return {id:"fixture-new-customer"};},
-    createOrder:async(...args)=>{saved.push(args);return {id:"fixture-local-order"};},
+    createCustomer:async(...args)=>{
+      customerWrites.push(args);
+      return options.createCustomer ? options.createCustomer(...args) : {id:"fixture-new-customer"};
+    },
+    firebaseUser:()=>({uid:actorUid}),
+    getReadCacheSession:()=>epoch,
+    createStaffOrder:async(...args)=>{
+      saved.push(args);
+      return options.createStaffOrder ? options.createStaffOrder(...args)
+        : {order:{id:"fixture-local-order"},receiptStatus:"not-requested"};
+    },
   };
   globalThis.__vendlyAddOrderTest = mocks;
   const render = () => {
@@ -181,8 +194,9 @@ function host(t, products = fixtureProducts) {
   const attach = (name="seller-fixture-slip.jpg") => {
     find((n)=>n.props.type==="file").onChange({target:{files:[{name}]}});render();
   };
-  return {props,saved,customerWrites,requested,created,file,render,start,add,district,tick,tree:()=>tree,
-    find,button,clazz,submitForm,choosePayment,chooseBuyer,setAmount,attach};
+  const changeActor = (uid, newEpoch) => { actorUid=uid; epoch=newEpoch; };
+  return {props,saved,customerWrites,requested,created,file,checked,render,start,add,district,tick,tree:()=>tree,
+    find,button,clazz,submitForm,choosePayment,chooseBuyer,setAmount,attach,changeActor};
 }
 
 test("exact 1,001 g and multiplied quantity reach quote transport; a rate refusal cannot open or fake review", async (t)=>{
@@ -427,4 +441,168 @@ test("Paid in full uses the displayed cents even when the quoted total is 0.1 + 
   assert.equal(h.saved[0][1].paymentMethod,"paid");
   assert.equal(h.saved[0][1].depositAmount,0);
   assert.deepEqual(h.file,[]);
+});
+
+async function readyPositiveSlip(h) {
+  h.add("1001g Fixture");h.tick();h.requested.at(-1).resolve([rate("receipt-courier",2387)]);
+  await flush();h.render();h.submitForm();
+  h.choosePayment("Money already received");h.tick();h.requested.at(-1).resolve([rate("receipt-courier",2387)]);
+  await flush();h.render();h.setAmount("33.17");h.attach("current-fictional-slipped-image.png");
+}
+
+for(const status of ["not-attached","unconfirmed","attached"]) {
+  test("a known saved order is shown once with its exact "+status+" receipt status",async t=>{
+    const h=host(t,fixtureProducts,{createStaffOrder:()=>({
+      order:{id:"saved-known-order-471",orderNumber:"VD-207471"},receiptStatus:status,
+    })});
+    await h.start();await readyPositiveSlip(h);
+    const submit=h.button("Create order").onClick;
+    const active=submit();h.file[0].finish(imageData);await active;
+    // Keep the original captured handler and don't commit a new render yet.
+    const oldClick=submit();
+    assert.equal(h.file.length,1);
+    await oldClick;h.render();
+    assert.equal(h.saved.length,1);assert.equal(h.created.length,1);
+    assert.equal(h.created[0].id,"saved-known-order-471");
+    const confirmation=h.find(n=>n.props.staffReceiptStatus===status);
+    assert.equal(confirmation.order.orderNumber,"VD-207471");
+    assert.equal(confirmation.order.id,"saved-known-order-471");
+    assert.equal(h.file.length,1);
+    assert.doesNotMatch(words(h.tree()),/Attach the slip or screenshot|Create order/);
+  });
+}
+
+test("lost POST cannot be retried from the draft, and Check Orders only reopens the orders view",async t=>{
+  const h=host(t,fixtureProducts,{createStaffOrder:()=>{throw new SyntaxError("Fictional lost JSON result");}});
+  await h.start();await readyPositiveSlip(h);
+  const submit=h.button("Create order").onClick, active=submit();h.file[0].finish(imageData);await active;
+  const oldClick=submit();assert.equal(h.file.length,1);await oldClick;h.render();
+  assert.match(words(h.tree()),/Couldn’t confirm whether the order was saved/);
+  assert.doesNotMatch(words(h.tree()),/VD-|Create order|Fictional lost JSON/);
+  await submit();assert.equal(h.saved.length,1);assert.equal(h.created.length,0);
+  h.button("Check Orders").onClick();h.render();
+  assert.deepEqual(h.checked,[true]);assert.equal(h.saved.length,1);assert.equal(h.file.length,1);
+});
+
+test("local file error and explicitly rejected precommit data can be corrected",async t=>{
+  const h=host(t,fixtureProducts,{createStaffOrder:()=>{throw Object.assign(new Error("Deposit exceeds order."),
+    {status:422,details:{staffOrderRejected:true}});}});
+  await h.start();await readyPositiveSlip(h);
+  let form=h.button("Create order").onClick();
+  h.file[0].fail();await form;h.render();
+  assert.match(words(h.tree()),/That image could not be read/);assert.equal(h.saved.length,0);
+  h.submitForm();form=h.button("Create order").onClick();
+  h.file[1].finish(imageData);await form;h.render();
+  assert.match(words(h.tree()),/Deposit exceeds order/);
+  assert.doesNotMatch(words(h.tree()),/Check before continuing|Couldn’t confirm/);
+  assert.equal(h.saved.length,1);assert.equal(h.created.length,0);
+  assert.equal(h.button("Review & Checkout").disabled,false);
+});
+
+test("obsolete new-buyer setup does not proceed to a receipt-bearing order",async t=>{
+  const late=defer(), h=host(t,fixtureProducts,{createCustomer:()=>late.p});
+  await h.start();
+  h.chooseBuyer("");
+  await readyPositiveSlip(h);
+  const send=h.button("Create order").onClick();
+  h.file[0].finish(imageData);await flush();h.render();
+  assert.equal(h.customerWrites.length,1);
+  const canSend=h.customerWrites[0][2];
+  assert.equal(canSend(),true);
+  h.changeActor("different-authorized-fixture",1);
+  h.props.businessId="different-shop";h.render();
+  assert.equal(canSend(),false);
+  late.resolve({id:"old-private-buyer"});await send;h.render();
+  assert.equal(h.saved.length,0);assert.equal(h.created.length,0);
+  assert.doesNotMatch(words(h.tree()),/old-private-buyer|current-fictional-slipped-image/);
+});
+
+for(const scenario of ["same shop new authentication epoch","different tenant","closed and reopened buyer"]) {
+  test("late accepted payment-proof order does not cross "+scenario,async t=>{
+    const late=defer(), h=host(t,fixtureProducts,{createStaffOrder:()=>late.p});
+    await h.start();await readyPositiveSlip(h);
+    const old=h.button("Create order").onClick();h.file[0].finish(imageData);await flush();h.render();
+    assert.equal(h.saved.length,1);
+    const canSend=h.saved[0][2];
+    assert.equal(canSend(),true);
+    if(scenario==="same shop new authentication epoch") h.changeActor("fictional-seller",1);
+    if(scenario==="different tenant") h.props.businessId="other-fixture-shop";
+    if(scenario==="closed and reopened buyer"){h.props.isOpen=false;h.render();h.props.isOpen=true;}
+    await h.start("other-fixture-customer");
+    assert.equal(canSend(),false);
+    late.resolve({order:{id:"earlier-private-order",orderNumber:"VD-010101"},receiptStatus:"unconfirmed"});
+    await old;h.render();
+    assert.equal(h.saved.length,1);assert.equal(h.created.length,0);
+    assert.doesNotMatch(words(h.tree()),/VD-010101|current-fictional-slipped-image|Couldn’t confirm whether the order/);
+  });
+}
+
+test("closing while an order is pending shows authorized Check Orders rather than the old draft",async t=>{
+  const waiting=defer(),h=host(t,fixtureProducts,{createStaffOrder:()=>waiting.p});
+  await h.start();await readyPositiveSlip(h);
+  const submit=h.button("Create order").onClick, running=submit();
+  h.file[0].finish(imageData);await flush();h.render();
+  const wrapper=h.find(n=>n.props.title==="Saving order");
+  wrapper.onClose();h.render();
+  assert.match(words(h.tree()),/The order may already be saved/);
+  assert.equal(h.find(n=>n.props.title==="Add Order").isOpen,false);
+  assert.doesNotMatch(words(h.tree()),/Create order/);
+  assert.equal(h.checked.length,0);
+  h.button("Check Orders").onClick();
+  assert.equal(h.saved[0][2](),false); // synchronous scope revoke, no render yet
+  await submit();
+  assert.equal(h.saved.length,1);assert.equal(h.file.length,1);
+  waiting.resolve({order:{id:"fictional-departed"},receiptStatus:"unconfirmed"});
+  await running;h.render();
+  assert.deepEqual(h.checked,[true]); assert.equal(h.created.length,0);
+});
+
+test("closing pending customer setup cannot send an order or suggest it was submitted",async t=>{
+  const wait=defer(),h=host(t,fixtureProducts,{createCustomer:()=>wait.p});
+  await h.start();h.chooseBuyer("");await readyPositiveSlip(h);
+  const running=h.button("Create order").onClick();
+  h.file[0].finish(imageData);await flush();h.render();
+  h.find(n=>n.props.title==="Saving customer details").onClose();
+  assert.equal(h.customerWrites[0][2](),false); // before render
+  wait.resolve({id:"fictional-customer-only"});await running;h.render();
+  assert.match(words(h.tree()),/No order was submitted/);
+  assert.equal(h.saved.length,0);assert.equal(h.file.length,1);
+});
+
+test("proven order rejection allows a corrected review without recreating its saved customer",async t=>{
+  let calls=0;
+  const h=host(t,fixtureProducts,{createCustomer:()=>({id:"known-customer-246",name:"Fictional Buyer"}),
+    createStaffOrder:()=>{
+      if(++calls===1) throw Object.assign(new Error("Wrong deposit."),{status:422,details:{staffOrderRejected:true}});
+      return {order:{id:"finally-confirmed"},receiptStatus:"attached"};
+    },
+  });
+  await h.start();h.chooseBuyer("");await readyPositiveSlip(h);
+  const first=h.button("Create order").onClick();
+  h.file[0].finish(imageData);await first;h.render();
+  assert.match(words(h.tree()),/Wrong deposit/);
+  h.submitForm();h.setAmount("21.14");const retry=h.button("Create order").onClick();
+  h.file[1].finish(imageData);await retry;h.render();
+  assert.equal(h.customerWrites.length,1);
+  assert.deepEqual(h.saved.map(([,body])=>body.customerId),["known-customer-246","known-customer-246"]);
+  assert.equal(h.created.length,1);
+});
+
+test("a retained customer-stage Close uses the actual order phase even before rerender",async t=>{
+  const customer=defer(),order=defer();
+  const h=host(t,fixtureProducts,{createCustomer:()=>customer.p,createStaffOrder:()=>order.p});
+  await h.start();h.chooseBuyer("");await readyPositiveSlip(h);
+  const running=h.button("Create order").onClick();
+  h.file[0].finish(imageData);await flush();h.render();
+  const oldClose=h.find(n=>n.props.title==="Saving customer details").onClose;
+  customer.resolve({id:"fictional-reviewed-new-customer"});await flush();
+  assert.equal(h.saved.length,1); // actual order operation began; no new component render yet.
+  oldClose();h.render();
+  assert.match(words(h.tree()),/The order may already be saved/);
+  assert.doesNotMatch(words(h.tree()),/No order was submitted/);
+  h.button("Check Orders").onClick();
+  order.resolve({order:{id:"fictional-saved-on-older-view"},receiptStatus:"unconfirmed"});
+  await running;h.render();
+  assert.equal(h.saved.length,1);assert.equal(h.created.length,0);
+  assert.deepEqual(h.checked,[true]);
 });

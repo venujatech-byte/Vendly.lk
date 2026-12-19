@@ -819,7 +819,12 @@ function OrdersPage() {
         businessId={business?.id}
         business={business}
         onClose={() => setIsAddOrderOpen(false)}
-        onCreated={(order) => setOrders((current) => [order, ...current])}
+        onCreated={(order) => setOrders((current) => [order, ...current.filter((row) => row.id !== order.id)])}
+        onCheckOrders={() => {
+          setIsAddOrderOpen(false);
+          setActiveTab("onlineOrders");
+          resetOrderFilters();
+        }}
       />
       <AddShopSaleModal isOpen={isAddShopSaleOpen} businessId={business?.id} onClose={() => setIsAddShopSaleOpen(false)} onCreated={(sale) => setShopSales((current) => [sale, ...current])} />
       {Boolean(warrantySource) && (

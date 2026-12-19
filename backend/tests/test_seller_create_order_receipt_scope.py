@@ -108,3 +108,92 @@ def test_positive_payment_image_validation_remains_existing_post_commit_contract
     assert saved[0]["paidAmountMinor"]==27662
     assert not saved[0].get("paymentReceipts")
     upload.assert_not_called()
+
+
+@pytest.mark.parametrize(("branch","expected_receipt","expected_uploads"), [
+    ("bad-image","not-attached",0),
+    ("storage-timeout","not-attached",1),
+    ("attach-read","unconfirmed",1),
+    ("valid","attached",1),
+])
+def test_opted_in_saved_order_id_and_proof_status_through_real_staff_route(fake_seller,monkeypatch,branch,expected_receipt,expected_uploads):
+    from app.core.errors import ApiError
+    from app.services import order_service
+    client,store,variant,courier,upload=fake_seller
+    receipt=IMAGE
+    if branch=="bad-image":
+        receipt="fictional-invalid-image"
+    elif branch=="storage-timeout":
+        upload.side_effect=httpx.ReadTimeout("synthetic private storage timeout")
+    elif branch=="attach-read":
+        real=order_service.get_order
+        def read(database,business_id,order_id):
+            if store.documents[f"{BUSINESS}/orders/{order_id}"].get("paymentReceipts"):
+                raise ApiError("fake_read_unavailable","Synthetic unavailable.",503)
+            return real(database,business_id,order_id)
+        monkeypatch.setattr(order_service,"get_order",read)
+    body={"staffOrderOutcome":"receipt-v1","customerId":"buyer","items":[{"variantId":variant,"quantity":2}],
+          "deliveryAddress":ADDRESS,"courierId":courier,"paymentMethod":"deposit",
+          "depositAmount":"30.00","receiptImage":receipt}
+    response=client.post(URL,headers=HEADERS,json=body)
+    assert response.status_code==201,response.json
+    assert response.headers["Cache-Control"]=="no-store"
+    order=response.json["order"]
+    assert response.json["receiptAttachment"]=={"status":expected_receipt}
+    path,=[p for p in store.documents if p.startswith(f"{BUSINESS}/orders/") and len(p.split("/"))==4]
+    assert order["id"]==path.rsplit("/",1)[-1]
+    saved=store.documents[path]
+    assert saved["paidAmountMinor"]==order["paidAmountMinor"]==3000
+    assert bool(saved.get("paymentReceipts")) is (branch in {"valid","attach-read"})
+    assert upload.call_count==expected_uploads and receipt not in response.get_data(as_text=True)
+    assert client.get(f"{URL}/{order['id']}",headers=HEADERS).json["order"]["id"]==order["id"]
+
+
+def test_positive_postcreate_read_error_even_422_has_unknown_not_correctable_outcome(fake_seller,monkeypatch):
+    from app.core.errors import ApiError
+    from app.services import order_service
+    client,store,variant,courier,upload=fake_seller
+    def cant_read(_db,_business,order_id):
+        assert f"{BUSINESS}/orders/{order_id}" in store.documents
+        raise ApiError("validation_error","Synthetic post-commit read failed.",422)
+    monkeypatch.setattr(order_service,"get_order",cant_read)
+    response=client.post(URL,headers=HEADERS,json={
+        "staffOrderOutcome":"receipt-v1","customerId":"buyer","items":[{"variantId":variant,"quantity":2}],
+        "deliveryAddress":ADDRESS,"courierId":courier,"paymentMethod":"paid","receiptImage":IMAGE,
+    })
+    assert response.status_code==502 and response.headers["Cache-Control"]=="no-store"
+    path,=[p for p in store.documents if p.startswith(f"{BUSINESS}/orders/") and len(p.split("/"))==4]
+    assert store.documents[path]["paidAmountMinor"]==27662
+    assert path.rsplit("/",1)[-1] not in response.get_data(as_text=True)
+    assert response.json["error"]["code"]=="staff_order_unconfirmed"
+    assert "details" not in response.json["error"]
+    upload.assert_not_called()
+
+
+def test_staff_opt_in_precommit_validation_is_explicit_and_keeps_draft_correctable(fake_seller):
+    client,store,variant,courier,upload=fake_seller
+    before=dict(store.documents)
+    response=client.post(URL,headers=HEADERS,json={
+        "staffOrderOutcome":"receipt-v1","customerId":"buyer","items":[{"variantId":variant,"quantity":2}],
+        "deliveryAddress":ADDRESS,"courierId":courier,"paymentMethod":"deposit",
+        "depositAmount":"1000.00","receiptImage":IMAGE,
+    })
+    assert response.status_code==422,response.json
+    assert response.headers["Cache-Control"]=="no-store"
+    assert response.json["error"]["code"]=="invalid_deposit"
+    assert response.json["error"]["details"]["staffOrderRejected"] is True
+    assert store.documents==before
+    upload.assert_not_called()
+
+
+def test_staff_opt_in_requires_the_same_tenant_order_permission(fake_seller):
+    client,store,variant,courier,upload=fake_seller
+    before=dict(store.documents)
+    data={"staffOrderOutcome":"receipt-v1","customerId":"buyer","items":[{"variantId":variant,"quantity":2}],
+          "deliveryAddress":ADDRESS,"courierId":courier,"paymentMethod":"paid","receiptImage":IMAGE}
+    forbidden=client.post(URL,headers={"Authorization":"Bearer fictional-not-in-shop"},json=data)
+    assert forbidden.status_code==403 and "order" not in forbidden.json and "receiptAttachment" not in forbidden.json
+    foreign=client.post("/api/v1/businesses/fictional-other-owned-scope/orders",headers=HEADERS,json=data)
+    assert foreign.status_code==403 and "order" not in foreign.json and "receiptAttachment" not in foreign.json
+    assert store.documents==before
+    upload.assert_not_called()

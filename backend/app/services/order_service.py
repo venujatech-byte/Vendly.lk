@@ -350,7 +350,7 @@ def choose_courier(database, business_id, courier_id, weight_grams, district):
 
 
 def create_order(database, business_id, uid, payload, *, customer_contact=None, confirmed_amounts=None,
-                 checkout_quote_binding=None, register_checkout_customer=False):
+                 checkout_quote_binding=None, register_checkout_customer=False, on_committed=None):
     request_data = validate_order_request(payload)
     business_reference = database.collection("businesses").document(business_id)
     customer_reference = business_reference.collection("customers").document(
@@ -903,6 +903,8 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
         mark_cache_changed(database, business_id, "orders", current_transaction)
 
     create_in_transaction(transaction)
+    if on_committed is not None:
+        on_committed()
     created_order = get_order(database, business_id, order_reference.id)
 
     try:

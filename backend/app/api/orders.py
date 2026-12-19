@@ -2,6 +2,7 @@ from flask import Blueprint, current_app, g, jsonify, request
 
 from app.core.auth import require_firebase_user
 from app.core.authorization import require_business_member
+from app.core.errors import ApiError, api_error_payload
 from app.core.firebase import get_firestore_client
 from app.core.requests import get_json_object
 from app.services.media_service import payment_receipt_download_url, upload_review_data_url
@@ -56,47 +57,104 @@ def orders_version(business_id):
     return jsonify({"revision": get_cache_revision(get_firestore_client(), business_id, "orders")})
 
 
+def _private_staff_order_outcome(body, status):
+    response = jsonify(body)
+    response.headers["Cache-Control"] = "no-store"
+    return response, status
+
+
+def _unknown_staff_order_outcome():
+    return _private_staff_order_outcome({"error": {
+        "code": "staff_order_unconfirmed",
+        "message": "Couldn’t confirm whether the order was saved. Check Orders before creating it again.",
+    }}, 502)
+
+
 @orders_blueprint.post("/businesses/<business_id>/orders")
 @require_firebase_user
 @require_business_member("owner", "admin", "order_manager", permission="orders:manage")
 def add_order(business_id):
     payload = dict(get_json_object())
     receipt = payload.pop("receiptImage", "")
-    order = create_order(
-        get_firestore_client(),
-        business_id,
-        g.current_user["uid"],
-        payload,
-    )
-    bump_analytics_version(get_firestore_client(), business_id)
+    staff_outcome = payload.pop("staffOrderOutcome", None) == "receipt-v1"
+    committed = False
 
-    # Uploaded after the order exists, because the receipt is stored against
-    # it. The same path the Record payment popup uses, so a payment entered at
-    # creation and one entered later leave identical records.
-    # A COD or still-pending order has no recorded payment to file proof
-    # against. Ignore a stale file before storage, without failing the
-    # successful order after it has already committed.
-    paid_amount_minor = order.get("paidAmountMinor")
-    if receipt and type(paid_amount_minor) is int and paid_amount_minor > 0:
-        asset = upload_review_data_url(
-            receipt,
-            business_id,
-            order["id"],
-            _receipt_cloudinary_config(),
-            folder="payment-receipts", authenticated=True,
-        )
-        order = attach_order_payment_receipt(
+    def mark_committed():
+        nonlocal committed
+        committed = True
+
+    try:
+        order = create_order(
             get_firestore_client(),
             business_id,
-            order["id"],
             g.current_user["uid"],
-            "",
-            paid_amount_minor,
-            receipt_asset=asset,
+            payload,
+            **({"on_committed": mark_committed} if staff_outcome else {}),
         )
+    except Exception as error:
+        if not staff_outcome:
+            raise
+        # Domain rejections before commit are safe to correct. The service's
+        # post-commit read is not: the route doesn't know the saved order ID.
+        if not committed and isinstance(error, ApiError) and error.status_code in {400, 404, 409, 422}:
+            body = api_error_payload(error)
+            body["error"]["details"] = {
+                **(error.details if isinstance(error.details, dict) else {}),
+                "staffOrderRejected": True,
+            }
+            return _private_staff_order_outcome(body, error.status_code)
+        current_app.logger.warning("Seller order outcome is unconfirmed (%s).", type(error).__name__)
+        return _unknown_staff_order_outcome()
 
+    if staff_outcome and not (isinstance(order, dict) and isinstance(order.get("id"), str) and order["id"]):
+        return _unknown_staff_order_outcome()
+
+    bump_analytics_version(get_firestore_client(), business_id)
+    receipt_status = "not-requested"
+    paid_amount_minor = order.get("paidAmountMinor")
+    if receipt and type(paid_amount_minor) is int and paid_amount_minor > 0:
+        try:
+            asset = upload_review_data_url(
+                receipt,
+                business_id,
+                order["id"],
+                _receipt_cloudinary_config(),
+                folder="payment-receipts", authenticated=True,
+            )
+        except Exception as error:
+            if not staff_outcome:
+                raise
+            # This specific slip never reached the attachment call. The
+            # provider may still have accepted bytes before a timeout.
+            current_app.logger.warning("Saved order slip was not attached (%s).", type(error).__name__)
+            receipt_status = "not-attached"
+        else:
+            try:
+                attached_order = attach_order_payment_receipt(
+                    get_firestore_client(),
+                    business_id,
+                    order["id"],
+                    g.current_user["uid"],
+                    "",
+                    paid_amount_minor,
+                    receipt_asset=asset,
+                )
+            except Exception as error:
+                if not staff_outcome:
+                    raise
+                # Attachment may have committed before its post-read failed.
+                current_app.logger.warning("Saved order slip outcome is unconfirmed (%s).", type(error).__name__)
+                receipt_status = "unconfirmed"
+            else:
+                if staff_outcome and not (isinstance(attached_order, dict) and attached_order.get("id") == order["id"]):
+                    receipt_status = "unconfirmed"
+                else:
+                    order = attached_order
+                    receipt_status = "attached"
+
+    if staff_outcome:
+        return _private_staff_order_outcome({"order": order, "receiptAttachment": {"status": receipt_status}}, 201)
     return jsonify({"order": order}), 201
-
 
 @orders_blueprint.get("/businesses/<business_id>/orders/<order_id>")
 @require_firebase_user

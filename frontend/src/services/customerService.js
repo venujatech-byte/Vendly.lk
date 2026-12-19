@@ -90,11 +90,13 @@ export function downloadCustomersCsv(customers = []) {
   URL.revokeObjectURL(url);
 }
 
-export async function createCustomer(businessId, customerData) {
+export async function createCustomer(businessId, customerData, requestIsCurrent) {
   const response = await apiRequest(`/businesses/${businessId}/customers`, {
     method: "POST",
     body: customerData,
+    ...(requestIsCurrent ? { retryInvalidToken: false, requestIsCurrent } : {}),
   });
+  if (requestIsCurrent && !requestIsCurrent()) throw new DOMException("The order draft changed.", "AbortError");
   invalidateReadCache(`customers:${businessId}:`);
   return response.customer;
 }

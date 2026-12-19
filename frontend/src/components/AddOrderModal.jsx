@@ -19,7 +19,9 @@ import {
 
 import { createCustomer, getCustomers } from "../services/customerService";
 import { getCouriers, recommendCouriers } from "../services/courierService";
-import { createOrder } from "../services/orderService";
+import { createStaffOrder } from "../services/orderService";
+import { auth } from "../firebase/firebase";
+import { getReadCacheSession } from "../services/readCache";
 import { getProducts } from "../services/productService";
 import { sellerOrderWeightGrams, usableSellerCourierQuotes } from "../services/sellerOrderQuote";
 import ModalShell from "./ModalShell";
@@ -50,7 +52,7 @@ function paidAmountInMinorUnits(value, totalMinor) {
   return Number.isSafeInteger(amount) && amount > 0 && amount <= totalMinor ? amount : null;
 }
 
-function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
+function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onCheckOrders = onClose }) {
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
   const [couriers, setCouriers] = useState([]);
@@ -76,14 +78,36 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   const [isSaving, setIsSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [receiptOrder, setReceiptOrder] = useState(null);
+  const [loadedScope, setLoadedScope] = useState(null);
+  const [posting, setPosting] = useState(null);
   const courierPickerRef = useRef(null);
   const currentSubmission = useRef(null);
-  const submitting = useRef(false);
+  const submitting = useRef(null);
+  // React may not have rendered the result yet. A captured old button
+  // cannot start a second request during that gap.
+  const submittedAttempt = useRef(null);
+  const activeScope = useRef(null);
+  const actorUid = auth.currentUser?.uid;
+  const authEpoch = getReadCacheSession();
+  const modalScope = useMemo(() => (isOpen && businessId && actorUid
+    ? { businessId, actorUid, authEpoch } : null), [isOpen, businessId, actorUid, authEpoch]);
+
+  useLayoutEffect(() => {
+    activeScope.current = modalScope;
+    return () => { activeScope.current = null; };
+  }, [modalScope]);
+
+  const isActiveScope = () => Boolean(modalScope && activeScope.current === modalScope
+    && auth.currentUser?.uid === modalScope.actorUid && getReadCacheSession() === modalScope.authEpoch);
+  const activePosting = modalScope && posting?.scope === modalScope ? posting : null;
+  const savedReceipt = modalScope && receiptOrder?.scope === modalScope ? receiptOrder : null;
+  const draftReady = Boolean(modalScope && loadedScope === modalScope);
 
   useEffect(() => {
-    if (!isOpen || !businessId) return undefined;
+    if (!modalScope) return undefined;
     let current = true;
-    setIsLoading(true);
+    setIsLoading(true); setIsSaving(false); setLoadedScope(null); setPosting(null);
+    setCustomers([]); setProducts([]); setCouriers([]);
     setCustomerId(""); setCustomer(emptyCustomer); setItems([]); setSearch("");
     setCategoryId(""); setSelectedProductId(""); setVariantQuantities({});
     setSource("dashboard"); setPrivateNote(""); setCourierId(""); setQuoteResult(null);
@@ -92,15 +116,20 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
 
     Promise.all([getCustomers(businessId), getProducts(businessId), getCouriers(businessId)])
       .then(([customerRows, productRows, courierRows]) => {
-        if (!current) return;
+        if (!current || !isActiveScope()) return;
+        setLoadedScope(modalScope);
         setCustomers(customerRows);
         setProducts(productRows);
         setCouriers(courierRows.filter((courier) => courier.status === "active"));
       })
-      .catch((error) => current && setErrorMessage(error.message))
-      .finally(() => current && setIsLoading(false));
+      .catch((error) => {
+        if (!current || !isActiveScope()) return;
+        setLoadedScope(modalScope);
+        setErrorMessage(error.message);
+      })
+      .finally(() => current && isActiveScope() && setIsLoading(false));
     return () => { current = false; };
-  }, [businessId, isOpen]);
+  }, [modalScope]);
 
   // Close the courier popover on an outside click.
   useEffect(() => {
@@ -138,10 +167,10 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   // Identity belongs to this rendered basket, district and payment choice,
   // not just the total weight. A→B→A still needs a new response for A.
   const quoteScope = useMemo(() => (
-    isOpen && !isLoading && businessId && district && totalWeightGrams > 0
+    draftReady && !isLoading && district && totalWeightGrams > 0
       ? { businessId, district, totalWeightGrams, items, paymentMethod, quoteAttempt }
       : null
-  ), [isOpen, isLoading, businessId, district, totalWeightGrams, items, paymentMethod, quoteAttempt]);
+  ), [draftReady, isLoading, businessId, district, totalWeightGrams, items, paymentMethod, quoteAttempt]);
 
   // Revoke the old result handler as soon as the changed form commits.
   useLayoutEffect(() => {
@@ -191,10 +220,10 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   // Keep the exact submitted controls current while file/customer requests
   // are pending. A closed/reopened form is a different submission.
   const submission = useMemo(() => (
-    isOpen && isCheckoutOpen && selectedQuote
+    draftReady && isCheckoutOpen && selectedQuote
       ? { selectedQuote, customer, customerId, discountAmount, depositAmount, receiptFile, privateNote, source }
       : null
-  ), [isOpen, isCheckoutOpen, selectedQuote, customer, customerId, discountAmount, depositAmount, receiptFile, privateNote, source]);
+  ), [modalScope, draftReady, isCheckoutOpen, selectedQuote, customer, customerId, discountAmount, depositAmount, receiptFile, privateNote, source]);
   useLayoutEffect(() => {
     currentSubmission.current = submission;
     return () => { currentSubmission.current = null; };
@@ -301,6 +330,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
 
   function openCheckout(event) {
     event.preventDefault();
+    if (!isActiveScope() || activePosting || savedReceipt) return;
     if (!customer.name || !customer.phoneNumber || !customer.address.line1 || !customer.address.city || !customer.address.district) return setErrorMessage("Complete the required customer and delivery fields.");
     if (!items.length) return setErrorMessage("Add at least one item to the order.");
     if (!selectedQuote) return setErrorMessage("Get a current delivery quote before checking out.");
@@ -308,23 +338,68 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
     setIsCheckoutOpen(true);
   }
 
+  function checkOrdersAfterAttempt() {
+    if (!isActiveScope()) return;
+    // Revoke the old scope immediately, before a pending token/read can finish.
+    activeScope.current = null;
+    onCheckOrders();
+  }
+
+  function askToLeavePendingOrder() {
+    const attempt = submittedAttempt.current;
+    if (!isActiveScope() || attempt?.scope !== modalScope) return;
+    // The network phase can advance before the old modal button rerenders.
+    if (attempt.phase === "customer") {
+      attempt.phase = "customer-unknown";
+      currentSubmission.current = null;
+      setReceiptFile(null);
+      setPosting({ scope: modalScope, status: "customer-unknown" });
+    } else if (attempt.phase === "order") {
+      attempt.phase = "leaving-order";
+      setPosting({ scope: modalScope, status: "leaving-order" });
+    }
+  }
+
   async function createConfirmedOrder() {
-    const isCurrent = () => submission && submission === currentSubmission.current;
-    if (!canConfirm || !isCurrent() || submitting.current) return;
-    submitting.current = true;
+    const isCurrent = () => isActiveScope() && submission && submission === currentSubmission.current;
+    if (!canConfirm || !isCurrent() || activePosting || savedReceipt
+      || submitting.current?.scope === modalScope || submittedAttempt.current?.scope === modalScope) return;
+    const run = { scope: modalScope, phase: "file" };
+    submitting.current = run;
     setIsSaving(true);
     setErrorMessage("");
+    let stage = "file";
+    let createdCustomer;
+    let saved;
+    function stopForUnconfirmedResult() {
+      if (!isActiveScope()) return;
+      run.phase = stage === "customer" ? "customer-unknown" : "order-unknown";
+      setReceiptFile(null);
+      setPosting({ scope: modalScope, status: run.phase });
+      setIsCheckoutOpen(false);
+    }
     try {
-      // Read before any mutation and check the active review again afterward.
+      // Read before any mutation, and recheck the same review and login after each await.
       const receiptDataUrl = recordedAmountMinor !== null && receiptFile ? await readAsDataUrl(receiptFile) : "";
       if (!isCurrent()) return;
+      submittedAttempt.current = run;
       let finalCustomerId = customerId;
       if (!finalCustomerId) {
-        const created = await createCustomer(businessId, customer);
-        if (!isCurrent()) return;
-        finalCustomerId = created.id;
+        stage = "customer";
+        run.phase = stage;
+        setPosting({ scope: modalScope, status: "sending-customer" });
+        createdCustomer = await createCustomer(businessId, customer, isCurrent);
+        if (!isCurrent()) {
+          stopForUnconfirmedResult();
+          return;
+        }
+        if (typeof createdCustomer?.id !== "string" || !createdCustomer.id) throw new Error("Customer outcome unknown.");
+        finalCustomerId = createdCustomer.id;
       }
-      const order = await createOrder(businessId, {
+      stage = "order";
+      run.phase = stage;
+      setPosting({ scope: modalScope, status: "sending-order" });
+      saved = await createStaffOrder(businessId, {
         customerId: finalCustomerId,
         customerEmail: customer.email,
         email: customer.email,
@@ -332,9 +407,6 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
         items: items.map((item) => ({ variantId: item.variantId, quantity: item.quantity })),
         deliveryAddress: customer.address,
         courierId: submission.selectedQuote.courier.id,
-        // Mapped onto the order's own vocabulary, the same one the storefront
-        // fills in: "paid" with a partial amount is a deposit, and "pending"
-        // is a promise with nothing received.
         paymentMethod: paymentMethod === "pending"
           ? "paid"
           : partialPayment ? "deposit" : paymentMethod,
@@ -344,33 +416,62 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
         source,
         discountAmount,
         privateNote,
-      });
-      if (!isCurrent()) return;
-      const finalOrder = {
-        ...order,
-        customerEmail: customer.email || order.customerEmail || order.customerSnapshot?.email,
-        customerSnapshot: {
-          ...order.customerSnapshot,
-          email: customer.email || order.customerSnapshot?.email || "",
-        },
-      };
-      onCreated(finalOrder);
-      setReceiptOrder(finalOrder);
-      setIsCheckoutOpen(false);
+      }, isCurrent);
     } catch (error) {
-      if (isCurrent()) {
-        setErrorMessage(error.message);
-        setIsCheckoutOpen(false);
+      if (!isCurrent()) {
+        if (stage !== "file") stopForUnconfirmedResult();
+        return;
       }
+      const customerRejected = stage === "customer" && (
+        (error?.status === 422 && error.code === "validation_error")
+        || (error?.status === 409 && error.code === "customer_phone_already_exists")
+      );
+      if (stage === "file" || customerRejected || (stage === "order" && error?.details?.staffOrderRejected === true)) {
+        if (submittedAttempt.current === run) submittedAttempt.current = null;
+        currentSubmission.current = null; // correction must come from a newly rendered review.
+        if (createdCustomer?.id) {
+          // That separate, known customer creation already completed. Fix the
+          // order without attempting to recreate its customer.
+          setCustomers((current) => [createdCustomer, ...current.filter((row) => row.id !== createdCustomer.id)]);
+          setCustomerId(createdCustomer.id);
+        }
+        setErrorMessage(error?.message || "Check the details and try again.");
+        setPosting(null);
+        setIsCheckoutOpen(false);
+      } else {
+        stopForUnconfirmedResult();
+      }
+      return;
     } finally {
-      submitting.current = false;
-      setIsSaving(false);
+      if (submitting.current === run) {
+        submitting.current = null;
+        if (isActiveScope()) setIsSaving(false);
+      }
     }
+    if (!isCurrent()) {
+      stopForUnconfirmedResult();
+      return;
+    }
+    run.phase = "saved";
+    const { order, receiptStatus } = saved;
+    const finalOrder = {
+      ...order,
+      customerEmail: customer.email || order.customerEmail || order.customerSnapshot?.email,
+      customerSnapshot: {
+        ...order.customerSnapshot,
+        email: customer.email || order.customerSnapshot?.email || "",
+      },
+    };
+    setReceiptFile(null);
+    setReceiptOrder({ scope: modalScope, order: finalOrder, receiptStatus });
+    setPosting(null);
+    setIsCheckoutOpen(false);
+    onCreated(finalOrder);
   }
 
   return <>
     <ModalShell
-      isOpen={isOpen && !isCheckoutOpen && !receiptOrder}
+      isOpen={isOpen && !activePosting && !savedReceipt && (!draftReady || !isCheckoutOpen)}
       title="Add Order"
       description="Create and dispatch a customer order with courier routing."
       icon={ShoppingBag}
@@ -378,7 +479,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
       onClose={onClose}
       size="full"
     >
-      {isLoading ? (
+      {!draftReady || isLoading ? (
         <div className="order-dialog__loading">
           <Package size={28} />
           <span>Loading catalogue and couriers...</span>
@@ -685,7 +786,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
       )}
     </ModalShell>
 
-    {isOpen && isCheckoutOpen && <Reveal effect="fade" className="order-summary__backdrop" role="presentation">
+    {draftReady && isCheckoutOpen && !activePosting && <Reveal effect="fade" className="order-summary__backdrop" role="presentation">
       <Reveal as="section" effect="pop" className="order-summary" role="dialog" aria-modal="true" aria-labelledby="order-summary-title">
         <header>
           <div className="order-summary__heading">
@@ -810,7 +911,27 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
         </footer>
       </Reveal>
     </Reveal>}
-    {isOpen && receiptOrder && <OrderReceipt business={business} order={receiptOrder} closeLabel="Return to Orders" onClose={onClose} />}
+    {activePosting && <ModalShell isOpen size="medium"
+      title={activePosting.status === "sending-order" ? "Saving order" : activePosting.status === "sending-customer"
+        ? "Saving customer details" : "Check before continuing"}
+      onClose={activePosting.status.startsWith("sending-") ? askToLeavePendingOrder : checkOrdersAfterAttempt}>
+      {activePosting.status.startsWith("sending-") ? (
+        <p role="status">Waiting for the {activePosting.status === "sending-order" ? "order" : "customer"} result…</p>
+      ) : (
+        <>
+          <p role="alert">{activePosting.status === "customer-unknown"
+            ? "Couldn’t confirm whether the customer was saved. No order was submitted. Check Customers before adding the same customer again."
+            : activePosting.status === "leaving-order"
+              ? "The order may already be saved. Check Orders before creating it again."
+              : "Couldn’t confirm whether the order was saved. Check Orders before creating it again."}</p>
+          <button className="page__add-button" type="button" onClick={checkOrdersAfterAttempt}>
+            {activePosting.status === "customer-unknown" ? "Return to Orders" : "Check Orders"}
+          </button>
+        </>
+      )}
+    </ModalShell>}
+    {savedReceipt && <OrderReceipt business={business} order={savedReceipt.order} staffReceiptStatus={savedReceipt.receiptStatus}
+      closeLabel="Return to Orders" onClose={onClose} />}
   </>;
 }
 
