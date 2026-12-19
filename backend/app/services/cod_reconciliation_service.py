@@ -97,30 +97,51 @@ def build_cod_reconciliation(orders, settlements=None, now=None, overdue_days=7)
     settlements_by_order = {
         item.get("orderId") or item.get("id"): item for item in settlements
     }
+    # Preserve legacy lookups for eligible orders, but a reclassified order
+    # requires the exact server-owned settlement document and explicit link.
+    linked_settlements = {item["id"]: item for item in settlements
+                          if item.get("id") and item.get("orderId") == item["id"]}
     rows = []
 
     for order in orders:
-        balance = _eligible_balance(order)
-        if balance is None:
-            continue
         order_id = order.get("id", "")
-        settlement = settlements_by_order.get(order_id, {})
+        balance = _eligible_balance(order)
+        reclassified = balance is None
+        if reclassified and not (order.get("fulfilmentStatus") == "delivered"
+                                 and order.get("paymentMethod") == "paid"):
+            continue
+        settlement = (linked_settlements if reclassified else settlements_by_order).get(order_id, {})
         recorded_collection = _recorded_minor(settlement, "amountCollectedMinor")
         recorded_fee = _recorded_minor(settlement, "courierChargeMinor")
         recorded_receipt = _recorded_minor(settlement, "receivedSettlementMinor")
-        historical = balance == 0
+        basis = _collection_basis(settlement) or balance or None
+        if reclassified and not (basis and recorded_receipt
+                                 and type(settlement.get("openingCollectionMinor")) is int
+                                 and type(settlement.get("receivedSettlementMinor")) is int):
+            # The opening basis is captured only while delivered COD was
+            # eligible. A generic payment or an expected collection isn't
+            # evidence that the courier actually remitted money.
+            continue
+        if reclassified:
+            # The archive exposes saved facts only, not legacy coercions or
+            # the current courier label on an independently editable order.
+            recorded_collection = recorded_collection if type(settlement.get("amountCollectedMinor")) is int else None
+            recorded_fee = recorded_fee if type(settlement.get("courierChargeMinor")) is int else None
+        historical = reclassified or balance == 0
         if historical and recorded_collection is None and recorded_receipt is None:
             continue
-        basis = _collection_basis(settlement) or balance or None
+        applicable_basis = None if reclassified else basis
         # A legacy receipt can prove received cash and fees without proving
         # what the courier was originally supposed to collect.
         collection_for_expected = recorded_collection if recorded_collection is not None else basis
         fee = recorded_fee or 0
-        expected = max(collection_for_expected - fee, 0) if basis is not None else None
+        expected = max(collection_for_expected - fee, 0) if applicable_basis is not None else None
         received = recorded_receipt or 0
         delivered_at = _delivered_at(order)
         is_disputed = bool(settlement.get("isDisputed"))
-        if is_disputed:
+        if reclassified:
+            status = "historical"
+        elif is_disputed:
             status = "disputed"
         elif basis is None:
             status = "historical"
@@ -143,10 +164,11 @@ def build_cod_reconciliation(orders, settlements=None, now=None, overdue_days=7)
             "orderId": order_id,
             "orderNumber": order.get("orderNumber") or order_id,
             "customerName": customer.get("name") or order.get("customerName") or "Customer",
-            "courierId": order.get("courierId") or courier.get("id") or "",
-            "courierName": courier.get("name") or order.get("courierName") or "Unassigned",
+            "courierId": "" if reclassified else (order.get("courierId") or courier.get("id") or ""),
+            "courierName": ("Courier not recorded" if reclassified
+                            else (courier.get("name") or order.get("courierName") or "Unassigned")),
             "deliveredAt": delivered_at.isoformat() if delivered_at else None,
-            "expectedCollectionMinor": basis,
+            "expectedCollectionMinor": applicable_basis,
             "amountCollectedMinor": recorded_collection if historical else collection_for_expected,
             "courierChargeMinor": recorded_fee if historical else fee,
             "expectedSettlementMinor": expected,
@@ -187,7 +209,8 @@ def get_cod_reconciliation(database, business_id):
     # Only delivered orders can contribute; exclude other statuses before paying to read their documents.
     query = reference.collection("orders").where(filter=FieldFilter("fulfilmentStatus", "==", "delivered"))
     orders = [serialize_snapshot(item) for item in stream_report_snapshots(query, read_time)]
-    settlements = [serialize_snapshot(item) for item in stream_report_snapshots(reference.collection("codSettlements"), read_time)]
+    settlements = [{**serialize_snapshot(item), "id": item.id}
+                   for item in stream_report_snapshots(reference.collection("codSettlements"), read_time)]
     return build_cod_reconciliation(orders, settlements)
 
 

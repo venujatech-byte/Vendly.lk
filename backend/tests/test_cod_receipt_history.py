@@ -198,3 +198,110 @@ def test_competing_receipt_keeps_first_basis_when_balance_changes(seller):
     )
     assert saved["note"] == "Collected figure checked"
     assert store.documents[f"{ORDERS}/partial"]["balanceAmountMinor"] == DUE - 1000
+
+
+@pytest.mark.parametrize("close_before_edit", [False, True])
+def test_editing_payment_label_keeps_only_recorded_courier_cash_without_live_expectations(seller, close_before_edit):
+    client, store, notify = seller
+    receipt_path = f"{SETTLEMENTS}/partial"
+    order_path = f"{ORDERS}/partial"
+    store.put(order_path, {**store.documents[order_path], "courierId": "initial-courier",
+                           "courierSnapshot": {"name": "Fictional initial courier"}})
+    store.put(f"{TENANT}/couriers/editable-courier", {"name": "Fictional replacement courier", "status": "active"})
+    posted = _save(client, {"receivedSettlementMinor": RECEIPT - 100, "courierChargeMinor": FEE,
+                            "settlementDate": "2026-12-01", "settlementReference": "FIX-PARTIAL"})
+    assert posted.status_code == 200
+    if close_before_edit:
+        assert _pay(client).status_code == 200
+    before = _read(client)
+    old, = before["entries"]
+    saved_receipt = deepcopy(store.documents[receipt_path])
+    assert old["expectedSettlementMinor"] == RECEIPT and old["varianceMinor"] == -100
+    assert old["courierName"] == "Fictional initial courier"
+    assert saved_receipt["openingCollectionMinor"] == DUE
+    order = deepcopy(store.documents[order_path])
+    assert client.patch(f"/api/v1/{order_path}", headers=AUTH,
+                        json={"paymentMethod": "paid", "courierId": "editable-courier"}).status_code == 200
+    assert store.documents[receipt_path] == saved_receipt
+    assert all(store.documents[order_path][name] == order[name] for name in (
+        "totalAmountMinor", "paidAmountMinor", "balanceAmountMinor", "paymentStatus",
+    ))
+
+    unchanged = deepcopy(store.documents)
+    report = _read(client)
+    new, = report["entries"]
+    assert new["status"] == "historical" and new["isHistorical"] and not new["isOverdue"]
+    assert not new["historicalBasisUnknown"]
+    assert new["receivedSettlementMinor"] == old["receivedSettlementMinor"] == RECEIPT - 100
+    assert new["courierChargeMinor"] == FEE and new["amountCollectedMinor"] is None
+    assert (new["courierId"], new["courierName"]) == ("", "Courier not recorded")
+    assert (new["expectedCollectionMinor"], new["expectedSettlementMinor"], new["varianceMinor"]) == (None, None, None)
+    assert (new["deliveredAt"], new["settlementDate"], new["settlementReference"]) == (
+        old["deliveredAt"], "2026-12-01", "FIX-PARTIAL",
+    )
+    assert report["summary"] == {
+        "orderCount": 1, "expectedCollectionMinor": 0, "courierChargesMinor": FEE,
+        "expectedSettlementMinor": 0, "receivedSettlementMinor": RECEIPT - 100, "varianceMinor": 0,
+        "historicalUnknownBasisCount": 0, "unreconciledCount": 0, "overdueCount": 0,
+    }
+    assert _read(client) == report and store.documents == unchanged
+    assert _save(client, {"receivedSettlementMinor": 1}).status_code == 422
+    assert _bulk(client, [{"orderId": "partial", "autoFullSettlement": True,
+                           "receivedSettlementMinor": 1}]).status_code == 200
+    assert _read(client) == report and store.documents == unchanged
+    assert notify.call_count == int(close_before_edit)
+
+
+def test_reclassified_non_cod_order_needs_real_persisted_remit_and_matching_provenance(seller):
+    client, store, _ = seller
+    paid = _order(paymentMethod="paid", paymentStatus="paid", paidAmountMinor=TOTAL, balanceAmountMinor=0)
+    proof = {"receivedSettlementMinor": RECEIPT, "openingCollectionMinor": DUE}
+    for key, fields in {
+        "notes-only": {"note": "Not evidence", "openingCollectionMinor": DUE},
+        "fee-only": {"courierChargeMinor": FEE, "openingCollectionMinor": DUE},
+        "collection-only": {"amountCollectedMinor": DUE, "openingCollectionMinor": DUE},
+        "zero-receipt": {**proof, "receivedSettlementMinor": 0},
+        "zero-opening": {**proof, "openingCollectionMinor": 0},
+        "missing-provenance": {"receivedSettlementMinor": RECEIPT},
+        "floating-provenance": {**proof, "openingCollectionMinor": float(DUE)},
+        "text-provenance": {**proof, "openingCollectionMinor": str(DUE)},
+        "floating-receipt": {**proof, "receivedSettlementMinor": float(RECEIPT)},
+        "boolean-receipt": {**proof, "receivedSettlementMinor": True},
+        "negative-receipt": {**proof, "receivedSettlementMinor": -1},
+        "wrong-order-link": {**proof, "orderId": "a-different-order"},
+        "mismatched-document": {**proof, "id": "mismatched-document", "orderId": "mismatched-document"},
+        "not-delivered": proof,
+        "returned": proof,
+        "unrecognized-method": proof,
+        "other-tenant-only": {},
+        "generic-bank-receipt": {},
+    }.items():
+        status = {"not-delivered": "shipped", "returned": "returned"}.get(key, "delivered")
+        method = "unexpected-method" if key == "unrecognized-method" else "paid"
+        store.put(f"{ORDERS}/{key}", {**paid, "fulfilmentStatus": status, "paymentMethod": method,
+                                      "paymentReceipts": [{"amountMinor": RECEIPT, "url": "https://example.test"}]})
+        if key == "mismatched-document":
+            store.put(f"{SETTLEMENTS}/different-id", {"orderId": key, **fields})
+        elif fields:
+            store.put(f"{SETTLEMENTS}/{key}", {"orderId": key, **fields})
+    store.put("businesses/unrelated-fixture/codSettlements/other-tenant-only",
+              {"orderId": "other-tenant-only", **proof})
+    unchanged = deepcopy(store.documents)
+    report = _read(client)
+    assert [row["orderId"] for row in report["entries"]] == ["partial"]
+    assert report["summary"]["receivedSettlementMinor"] == 0 and store.documents == unchanged
+
+
+def test_restored_remittance_never_derives_a_courier_fee_or_replaces_other_rows(seller):
+    client, store, _ = seller
+    assert _save(client, {"receivedSettlementMinor": RECEIPT}).status_code == 200
+    assert _save(client, {"note": "existing receipt"}, order_id="partial").status_code == 200
+    assert client.patch(f"/api/v1/{ORDERS}/partial", headers=AUTH, json={"paymentMethod": "paid"}).status_code == 200
+    store.put(f"{ORDERS}/still-live", _order(paymentMethod="cod"))
+    report = _read(client)
+    by_order = {row["orderId"]: row for row in report["entries"]}
+    assert by_order["partial"]["courierChargeMinor"] is None
+    assert by_order["partial"]["expectedSettlementMinor"] is None
+    assert by_order["still-live"]["expectedSettlementMinor"] == DUE
+    assert report["summary"]["expectedSettlementMinor"] == DUE
+    assert report["summary"]["receivedSettlementMinor"] == RECEIPT

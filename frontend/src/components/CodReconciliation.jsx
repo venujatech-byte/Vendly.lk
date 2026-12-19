@@ -91,6 +91,9 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
 
   const pagination = useTablePagination(entries);
   const summary = reconciliation?.summary ?? {};
+  const hasUnpairedHistoricalReceipts = (reconciliation?.entries ?? []).some(
+    (entry) => entry.isHistorical && entry.expectedSettlementMinor == null && entry.receivedSettlementMinor != null,
+  );
 
   // Escape key listener for modals and body scroll lock
   useEffect(() => {
@@ -319,8 +322,8 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
         />
       </div>
 
-      {summary.historicalUnknownBasisCount > 0 && (
-        <p>Received includes saved historical receipts. Expected amounts and variance omit receipts with an unknown COD basis.</p>
+      {(summary.historicalUnknownBasisCount > 0 || hasUnpairedHistoricalReceipts) && (
+        <p>Received includes saved historical receipts. Receipts without an applicable COD expectation are excluded from expected amounts and variance.</p>
       )}
 
       <ScrollReveal as="section" position={4} className="orders-table-section cod-reconciliation__table-card">
