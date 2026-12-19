@@ -3034,7 +3034,7 @@ function ProductCard({
             <span className="storefront-product-card__rating">
               <Star size={13} fill="currentColor" /> {product.approvedReviewCount}
             </span>
-          ) : (
+          ) : !isOutOfStock && (
             <span className="storefront-product-card__stock-tag">
               <CheckCircle2 size={12} /> In stock
             </span>
