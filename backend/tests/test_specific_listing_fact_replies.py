@@ -89,6 +89,15 @@ def test_connector_question_preserves_product_requirement_without_claiming_fit(l
 def test_positive_cart_command_is_not_reclassified_as_technical_help():
     from app.services.shopping_specific_facts import is_pre_purchase_technical_question
     assert not is_pre_purchase_technical_question("Please add the USB-C charger to my cart. Is it compatible?")
+    assert not is_pre_purchase_technical_question("I want to order AA Batteries?")
+    assert not is_pre_purchase_technical_question("Please order an Ice Pack for me?")
+
+
+def test_included_accessory_question_never_overrides_explicit_cart_or_warranty():
+    from app.services.shopping_specific_facts import requested_specific_fact
+    assert not requested_specific_fact("Please add the device to my cart. Is the lock included in the price?")
+    assert not requested_specific_fact("Warranty question: Is the battery included in the price?")
+    assert requested_specific_fact("Does the cooler come with an ice pack included in the price?") == ("box", "ice pack")
 
 
 @pytest.mark.parametrize("question,description,grounded", [
@@ -106,3 +115,21 @@ def test_accessory_or_condition_questions_do_not_start_purchase(listing, questio
     assert reply["state"] == "browsing" and not chat.cart and not chat.session.get("pendingVariantId")
     if grounded:
         assert grounded in reply["message"]
+
+
+
+def test_published_tip_sizes_do_not_prove_the_box_contents(listing):
+    ask, product, chat = listing
+    product["description"] = "Silicone ear tips come in small, medium and large."
+    reply = ask("Which ear tips come in the box?")
+    assert "Silicone ear tips come in small, medium and large." in reply["message"]
+    assert "can’t confirm" in reply["message"]
+    assert reply["state"] == "browsing" and not chat.cart
+
+
+def test_explicitly_supplied_laces_are_evidence_not_assumptions(listing):
+    ask, product, chat = listing
+    product["description"] = "A spare pair of laces is supplied."
+    reply = ask("Do extra laces come with it?")
+    assert reply["message"] == "A spare pair of laces is supplied."
+    assert reply["state"] == "browsing" and not chat.cart

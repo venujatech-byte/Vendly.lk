@@ -295,7 +295,9 @@ def published_option_prices(product):
 
 
 _VARIANT_CORRECTION = re.compile(
-    r"^\s+(?:(?:eka|eke|one|gana|gaana|colou?r|එක|ගැන)\s+){0,2}"
+    # Match a colour inside a corrected compound label ("Grey strap gana
+    # neme"), as well as a fully matched option name or a standalone colour.
+    r"^\s+(?:(?:strap|band|case)\s+)?(?:(?:eka|eke|one|gana|gaana|colou?r|එක|ගැන)\s+){0,2}"
     r"(?:neme|nemei|nemeyi|නෙවෙයි|නෙමෙයි|வேண்டாம்)(?=[\s.!?,]|$)",
     re.I,
 )
@@ -370,21 +372,27 @@ def variant_question(message, product):
                 return re.sub(r"[-\s]+", "", value)
             if not any(unit_key(label) == unit_key(option) for option in documented_labels):
                 found.setdefault(unlisted_key(label), (match.start(), label, None))
-    if stock and (wanted := _SPOKEN_OPTION.search(original)):
-        # The shopper can name a compound size/colour that no longer exists
-        # in the orderable projection. Keep the whole label and answer the
-        # availability enquiry; do not let a partial match pick a nearby SKU.
+    wanted = _SPOKEN_OPTION.search(original) if stock else None
+    if wanted:
+        # Resolve the whole requested size/colour, not an isolated token.
+        # In "mata ona [product] [option] eken", strip the exact product prefix.
         label = wanted["label"]
+        prefix = r"^" + re.escape(name).replace(r"\ ", r"\s+") + r"\s+"
+        if name:
+            label = re.sub(prefix, "", label, count=1, flags=re.I)
         key = plain_text(label)
-        exact = {
-            item["id"] for item in variants if any(
-                plain_text(value) == key for value in (item.get("size") or "", item.get("sku") or "")
-            )
+
+        def size_key(value):
+            return re.sub(r"(?<=\d)[-\s]+(?=(?:inches?|in|mm|cm|ml|l|kg|gb|tb|pack)\b)", "", plain_text(value))
+
+        found = {
+            item["id"]: (wanted.start("label"), item.get("size") or label, item)
+            for item in variants if (plain_text(item.get("sku") or "") == key
+                                     or size_key(item.get("size") or "") == size_key(label))
         }
-        found = {ident: info for ident, info in found.items() if ident in exact}
-        if not exact:
+        if not found:
             found = {unlisted_key(label): (wanted.start("label"), label, None)}
-    for label in published_option_prices(product) if not (stock and _SPOKEN_OPTION.search(original)) else ():
+    for label in published_option_prices(product) if not wanted else ():
         if label not in documented_labels and (match := locate(label)):
             found.setdefault(unlisted_key(label), (match.start(), text[match.start():match.end()], None))
     if not found or len(found) > MAX_CHOICES:

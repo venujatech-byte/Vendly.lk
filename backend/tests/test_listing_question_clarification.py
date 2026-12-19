@@ -317,3 +317,37 @@ def test_unavailable_option_parsed_by_two_evidence_paths_is_not_two_skus(shortli
     assert answer["action"] == "product-answer" and "6-inch" in answer["message"]
     assert "stock na" in answer["message"] and "SKU" not in answer["message"]
     assert answer["state"] == "browsing" and not chat.cart
+
+
+
+def test_unrequested_colour_inside_a_corrected_compound_label_is_not_discussed(shortlist):
+    ask, chat, products = shortlist
+    products[0].update(
+        name="Fern Sports Watch",
+        description="Variant prices: Black strap LKR 11,990; Grey strap LKR 12,690.",
+        variants=[{"id": "black-v", "size": "Black strap", "availableStock": 3,
+                   "sellingPriceMinor": 1199000}],
+    )
+    reply = ask("Fern Sports Watch Black strap eka ada stock thiyenawada? Grey strap gana neme")
+    assert reply["action"] == "product-answer" and reply["state"] == "browsing"
+    assert "Black strap" in reply["message"] and "stock thiyenawa" in reply["message"]
+    assert "grey" not in reply["message"].casefold()
+    assert not chat.cart and not chat.session.get("pendingVariantId")
+
+
+
+@pytest.mark.parametrize("question", [
+    "Mata ona Slate Bottle 500 mL Blue eken stock thiyenawada?",
+    "Slate Bottle mata ona 500 mL Blue eken stock thiyenawada?",
+])
+def test_compound_size_allows_unit_spacing_and_exact_product_prefix(shortlist, question):
+    ask, chat, products = shortlist
+    products[0].update(
+        name="Slate Bottle",
+        variants=[{"id": "blue-v", "size": "500mL Blue", "availableStock": 2,
+                   "sellingPriceMinor": 119900}],
+    )
+    reply = ask(question)
+    assert reply["action"] == "product-answer" and reply["state"] == "browsing"
+    assert "500mL Blue" in reply["message"] and "stock thiyenawa" in reply["message"]
+    assert "stock na" not in reply["message"] and not chat.cart

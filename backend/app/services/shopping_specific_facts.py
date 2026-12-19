@@ -29,6 +29,7 @@ _PARTS = (
     (r"\b(?:cable|lead|cord)\b|කේබල්|கேபிள்", "cable"),
     (r"\b(?:carry case|charging case|case)\b|කේස්|கேஸ்", "case"),
     (r"\b(?:ear tips|eartips|tips)\b|இயர் டிப்ஸ்", "ear tips"),
+    (r"\b(?:shoe[- ]?)?laces?\b|සපත්තු ලේස්|காலணி லேஸ்", "laces"),
     (r"\bbatter(?:y|ies)\b|බැටරි|பேட்டரி", "battery"),
     (r"\bremote(?: control)?\b|රිමෝට්|ரிமோட்", "remote"),
     (r"\b(?:manual|instructions)\b|උපදෙස්|கையேடு", "manual"),
@@ -58,6 +59,11 @@ _TECH_QUESTION = re.compile(
     r"ona da|kohomada|mokakda)\b|අවශ්‍යද|අනිවාර්යද|ඕනද|දැක්වෙනවද|හඳුනාගන්න|எந்த|தேவையா|வேண்டுமா|எப்படி",
     re.I,
 )
+_LEADING_PURCHASE = re.compile(
+    r"(?:^|[.!?]\s+)(?:please\s+)?(?:add\b[^.?!]{0,75}\bto (?:the |my )?(?:cart|basket)"
+    r"|i (?:want|would like) to\s+(?:order|buy)\b|(?:order|buy)\s+(?:an?|one|two|this|that|\d+)\b)",
+    re.I,
+)
 _PLACE_ORDER = re.compile(
     r"\b(?:add\b[^.?!]{0,75}\bto (?:the |my )?(?:cart|basket)|buy now|(?:confirm|place) (?:the |this |my )?order|"
     r"cart ekata danna)\b|ඇණවුම තහවුරු|කූඩයට දාන්න|கூடையில் சேர்க்க|ஆர்டரை உறுதி",
@@ -77,16 +83,17 @@ _CONNECTION_EVIDENCE = re.compile(
 
 def is_pre_purchase_technical_question(question):
     """A request for a specification isn't approval to start ordering."""
-    return bool(_TECH_TERMS.search(question) and _TECH_QUESTION.search(question) and not _PLACE_ORDER.search(question))
+    return bool(_TECH_TERMS.search(question) and _TECH_QUESTION.search(question)
+                and not (_PLACE_ORDER.search(question) or _LEADING_PURCHASE.search(question)))
 
 
 def requested_specific_fact(question):
     question = unicodedata.normalize("NFC", question).replace("’", "'")
-    included_in_price = bool(re.search(
+    topic_text = re.sub(
         r"\b(?:included in the price|part of the price)\b|මිලට ඇතුළත්ද|விலையில் சேருமா",
-        question, re.I,
-    ))
-    if (_OTHER.search(question) and not included_in_price) or _BUYING.search(question):
+        " ", question, flags=re.I,
+    )
+    if _OTHER.search(topic_text) or _BUYING.search(question) or _LEADING_PURCHASE.search(question):
         return None
     if _COTTON.search(question) and _COMPOSITION.search(question):
         return ("cotton", None)
@@ -94,7 +101,7 @@ def requested_specific_fact(question):
         if _BRAND_REQUIREMENT.search(question):
             return ("charger-brand", None)
         if _CONNECTION_EVIDENCE.search(question) and _COTTON.search(question) is None and re.search(
-            r"compatible|compatibility|which port|what port|connector|port|ගැළපෙනවද|ගැලපෙනවද|பொருந்துமா",
+            r"compatible|compatibility|which port|what port|connector|ගැළපෙනවද|ගැලපෙනවද|பொருந்துமா",
             question, re.I,
         ):
             return ("connection", None)
@@ -134,7 +141,7 @@ def answer_specific_fact(product, request, locale):
         lead = f"{conversation_text('seller-specs', locale)} {evidence[0]} " if evidence else ""
         return f"{lead}{limit}"
     product_contents = []
-    product_contents = []
+    related_evidence = []
     if part is None:
         for sections in sources:
             if listing := [line for line in sections if _CONTENTS_LABEL.search(line)]:
@@ -142,7 +149,7 @@ def answer_specific_fact(product, request, locale):
         return conversation_text("listing-box-unknown", locale)
     matcher = next(re.compile(pattern, re.I) for pattern, label in _PARTS if label == part)
     relation = re.compile(
-        r"\b(?:built[- ]in|integrated|included|sold separately|not supplied|not included|comes with)\b"
+        r"\b(?:built[- ]in|integrated|included|sold separately|not supplied|not included|comes? with)\b"
         r"|වෙනම ගන්න|சேர்க்கப்படவில்லை|தனியாக", re.I,
     )
     for sections in sources:
@@ -153,11 +160,24 @@ def answer_specific_fact(product, request, locale):
         if not match:
             # Built-in items and an explicit seller exclusion are evidence,
             # even when the seller did not use a "Box contents" heading.
-            match = [line for line in sections if matcher.search(line) and relation.search(line)]
+            match = [
+                line for line in sections if matcher.search(line) and (
+                    relation.search(line) or (part == "laces" and re.search(
+                        r"\b(?:shoe[- ]?)?laces?\s+(?:is|are)\s+supplied\b", line, re.I,
+                    ))
+                )
+            ]
         if match:
             return " ".join(match[:2])
+        if part == "ear tips" and not related_evidence:
+            # Stated tip sizes help with a named parts question, but size
+            # availability does not establish what the package includes.
+            related_evidence = [line for line in sections if matcher.search(line) and re.search(
+                r"\bcome(?:s)? in (?:sizes? )?(?:small|medium|large|\d+\s*mm)\b", line, re.I,
+            )]
         if any(re.search(r"\bonly\b|විතරයි|மட்டும்", line, re.I) for line in evidence):
             break
     return " ".join(filter(None, [
-        " ".join(product_contents[:2]), conversation_text("unlisted-box-part", locale, part=part),
+        " ".join(product_contents[:2] or related_evidence[:1]),
+        conversation_text("unlisted-box-part", locale, part=part),
     ]))
