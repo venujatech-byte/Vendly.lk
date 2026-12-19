@@ -137,6 +137,9 @@ from app.services.shopping_clarification import (
     buyer_qualified_base_price, scoped_listing_price, shortlist_question, shortlist_romanized,
     single_default_price, unmatched_listing_price, variant_detail_text, variant_question,
 )
+from app.services.shopping_delivered_estimate import (
+    checkout_free_estimate_draft, delivered_estimate_reply, delivered_estimate_request,
+)
 from app.services.shopping_item_money import catalogue_price_currency, item_money_question, item_money_reply
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
 from app.services.shopping_local_budget import local_budget_locale, local_budget_question, local_budget_text
@@ -4090,6 +4093,46 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
                                   remember_for_ai=False)
                 return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") == "active"
+            and checkout_free_estimate_draft(session.get("customerDraft"))
+            and session.get("checkoutQuote") is None and "checkoutQuoteRevision" not in payload
+            and payload.get("cart") in (None, []) and not (
+                session.get("cart") or session.get("orderId") or session.get("orderIds")
+                or session.get("aiPaused") or private_input or private_reply or receipt_draft or parcel_estimate
+                or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                or payload.get("productCode") or existing_order_number or payment_purchase
+                or explicit_payment_purchase(message) or is_cancel_order_request(message)
+            )):
+        if delivered_request := delivered_estimate_request(message):
+            # A district or product written in another script does not
+            # decide reply language. Use the matched sentence or preference.
+            locale = delivery_policy_locale(
+                "", preferred=turn_reply_locale() or delivered_request.locale,
+                stored=session.get("replyLocale") or session.get("language", "en"),
+            )
+            business_id = session["businessId"]
+
+            def load_priced_variant(variant_id):
+                snapshot = (database.collection("businesses").document(business_id)
+                            .collection("productVariants").document(variant_id).get(field_paths=(
+                                "productId", "status", "sku", "size", "stockAvailable",
+                                "currency", "sellingPriceMinor", "weightGrams",
+                            )))
+                return snapshot.to_dict() if snapshot.exists else None
+
+            reply = delivered_estimate_reply(
+                delivered_request, money_catalog or session_catalog(database, session), load_priced_variant,
+                lambda district, weight: cheapest_courier_quote(database, business_id, district, weight),
+                quantity_limit=CHAT_LINE_QUANTITY_LIMIT, locale=locale,
+            )
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            # Keep the transcript, not a shipping draft, order/menu or model memory.
+            save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                              remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
+            return {**metadata, "message": reply, "readOnlyMenu": True}
 
     conversation_history = model_conversation_history(session)
     save_chat_message(
