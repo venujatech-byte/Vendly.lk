@@ -56,6 +56,23 @@ _THREE_MODEL_FORM = (
     re.compile(r"^(?P<names>.+) ஆகியவற்றின் வெளிப்புற அகல(?:ம்|த்தை) ஒப்பிடு(?:ங்கள்)?$"),
 )
 _OPERAND_SEPARATOR = re.compile(r"\s*,?\s+(?:and|saha|සහ|மற்றும்)\s+|\s*,\s*", re.I)
+_SHORT_JOIN = re.compile(
+    r"\s*(?:,|and|saha|සහ|மற்றும்|ekai|එකෙයි)"
+    r"(?:\s+(?:the )?(?:outside|outer|external|exterior) (?P<kind>width|diameter) of)?\s*", re.I,
+)
+_SHORT_FIRST_KIND = re.compile(r"\b(?:outside|outer|external|exterior) (?P<kind>width|diameter) of\s*$", re.I)
+_SHORT_OTHER = re.compile(
+    r"\b(?:fit|fits|fitting|clearance|opening|old|earlier|prior|past|previous|former|"
+    r"kalin|issella|other store|under|budget|warranty|shipping|price|cost)\b"
+    r"|කලින්|පෙර|ගැළපේ|ගැලපෙ|මිල|முன்னால்|முந்தைய|பொருந்துமா|விலை", re.I,
+)
+_VALUE_GUESS = r"\d{1,4}(?:\.\d{1,3})?\s*(?:mm|cm|in(?:ch(?:es)?)?)?"
+_SHORT_VALUE_CHECK = re.compile(
+    rf"(?:(?:oven|pan|tin) )?widths? compare (?:karaddi|karana kota) (?P<first>[^\W\d_]+)"
+    rf" {_VALUE_GUESS}\s+(?:saha|and|ekai) (?P<second>[^\W\d_]+) {_VALUE_GUESS}\s*(?:da|neda)\?"
+    r"\s*(?:inside|internal|inner) (?:widths?|sizes?|diameter) mix karanna epa[.!]?", re.I,
+)
+_FIELD_END = {"width": ("width", "පළල", "அகலம்"), "diameter": ("diameter", "විෂ්කම්භය", "விட்டம்")}
 _NON_MODEL_WORDS = frozenset("""
 after as at before budget courier day delivery difference excluding fit fits for how i in include including
 into is less mine model more my not now one ones only other please price rank same second shelf shipping
@@ -159,6 +176,72 @@ def exterior_unresolved_third(names, products, latest):
     return unresolved == 1 and len(bound) == 2 and all(ident in latest for ident in bound)
 
 
+def exterior_short_value_labels(message):
+    """Two per-label number guesses plus an explicit request to ignore inside size."""
+    if isinstance(message, str) and len(message) <= 220:
+        match = _SHORT_VALUE_CHECK.fullmatch(_clean(message))
+        if match:
+            return match["first"].casefold(), match["second"].casefold()
+    return None
+
+
+def _known_label_words(product):
+    return set(word_characters(" ".join([
+        str(product.get("name") or ""), str(product.get("shortCode") or ""),
+        *(str(variant.get("sku") or "") for variant in product.get("variants") or []),
+    ])).split())
+
+
+def exterior_short_targets(message, products, latest, prior=(), value_labels=None):
+    """Ground short buyer labels only in two currently shown, distinct family cards."""
+    if not isinstance(latest, list) or len(latest) != 2 or latest[0] == latest[1]:
+        return None
+    if len(message) > 220 or _OTHER.search(message) or _SHORT_OTHER.search(message):
+        return None
+    by_id = {p["id"]: p for p in products}
+    if any(not isinstance(key, str) or key not in by_id for key in (*latest, *prior) if key is not None):
+        return None
+    if not all(latest):
+        return None
+    items = [by_id[key] for key in latest]
+    titles = [word_characters(item["name"]).split() for item in items]
+    if any(len(title) < 2 for title in titles) or titles[0][:-1] != titles[1][:-1]:
+        return None
+    aliases = [title[-1] for title in titles]
+    if aliases[0] == aliases[1] or any(len(alias) < 3 or not alias.isalpha() for alias in aliases):
+        return None
+    owners = [(item["id"], _known_label_words(item)) for item in products]
+    if any(alias in words and ident != item["id"]
+           for alias, item in zip(aliases, items) for ident, words in owners):
+        return None
+
+    if value_labels is not None:
+        return (items, {}) if set(value_labels) == set(aliases) else None
+    if not exterior_span_question(message):
+        return None
+    text = _clean(message)
+    matches = []
+    for alias, item in zip(aliases, items):
+        hits = list(re.finditer(rf"(?<![\w+‐‑-]){re.escape(alias)}(?![\w+‐‑-])", text, re.I))
+        if len(hits) != 1:
+            return None
+        matches.append((hits[0], item["id"]))
+    (first, first_id), (second, second_id) = sorted(matches, key=lambda match: match[0].start())
+    join = _SHORT_JOIN.fullmatch(text[first.end():second.start()])
+    if not join or any(not (first.end() <= cue.start() < second.start()) for cue in _JOIN.finditer(text)):
+        return None
+    prefix = text[:first.start()]
+    residual = " ".join((prefix, text[first.end():second.start()], text[second.end():]))
+    if not set(word_characters(residual.replace("'", "")).split()) <= _RESIDUAL:
+        return None
+    kinds = {}
+    if join["kind"]:
+        if not (first_field := _SHORT_FIRST_KIND.search(prefix)):
+            return None
+        kinds = {first_id: first_field["kind"].casefold(), second_id: join["kind"].casefold()}
+    return items, kinds
+
+
 def exterior_span_locale(message, fallback):
     if re.search(r"[\u0d80-\u0dff]", message):
         return "si"
@@ -227,7 +310,7 @@ def _required_parts(message, items):
     return required
 
 
-def _span_claims(source, product, contains_other_model):
+def _span_claims(source, product, contains_other_model, expected_kind=None):
     if not isinstance(source, str):
         return set()
     statements = [part.strip() for part in _SOURCE_SECTIONS.split(source) if part.strip()]
@@ -246,6 +329,8 @@ def _span_claims(source, product, contains_other_model):
         marker = _SOURCE_FIELD.match(text)
         if blocked or not marker:
             continue
+        if expected_kind and not marker.group().casefold().endswith(_FIELD_END[expected_kind]):
+            return None
         trailing = text[marker.end():]
         values = list(_MEASURE.finditer(trailing))
         if (len(values) != 1 or not re.search(r"[1-9]", values[0]["value"])
@@ -260,7 +345,7 @@ def _span_claims(source, product, contains_other_model):
     return claims
 
 
-def exterior_span_reply(message, items, locale, has_other_model):
+def exterior_span_reply(message, items, locale, has_other_model, short_fields=None):
     if items is None:
         return None
     required = _required_parts(message, items)
@@ -268,11 +353,14 @@ def exterior_span_reply(message, items, locale, has_other_model):
     for item in items:
         def other_model(text):
             return has_other_model(text, item["id"])
-        primary = _span_claims(item.get("description"), item, other_model)
-        extra = _span_claims(item.get("aiDescription"), item, other_model)
+        expected_kind = short_fields.get(item["id"]) if short_fields is not None else None
+        primary = _span_claims(item.get("description"), item, other_model, expected_kind)
+        extra = _span_claims(item.get("aiDescription"), item, other_model, expected_kind)
         if not primary or len(primary) != 1 or extra is None or (extra and primary != extra):
             return None
         quote = next(iter(primary))
+        if short_fields is not None and _SHORT_OTHER.search(quote):
+            return None
         if any(not _POSITIVE_PART[key].search(quote) for key in required[item["id"]]):
             return None
         lines.append(f"• {item['name']}: {quote}")

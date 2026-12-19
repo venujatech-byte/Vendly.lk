@@ -150,6 +150,7 @@ from app.services.shopping_delivered_estimate import (
     checkout_free_estimate_draft, delivered_estimate_reply, delivered_estimate_request,
 )
 from app.services.shopping_exterior_span import (
+    exterior_short_targets, exterior_short_value_labels,
     exterior_span_locale, exterior_span_question, exterior_span_reply, exterior_span_targets,
     exterior_three_model_names, exterior_unresolved_third,
 )
@@ -4240,24 +4241,33 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         comparison_names = exterior_three_model_names(message)
         span_question = exterior_span_question(message)
-        if comparison_names or span_question:
+        span_value_labels = exterior_short_value_labels(message)
+        if comparison_names or span_question or span_value_labels:
             span_catalogue = (money_catalog or session_catalog(database, session))["products"]
             latest_span_ids = session.get("lastShownProductIds")
-            span_locale = turn_reply_locale() or exterior_span_locale(
+            span_locale = turn_reply_locale() or ("si-Latn" if span_value_labels else exterior_span_locale(
                 message, variant_choice_locale(
                     message, session.get("replyLocale") or session.get("language", "en"),
                 ),
-            )
+            ))
             span_reply = None
             if comparison_names and exterior_unresolved_third(comparison_names, span_catalogue, latest_span_ids):
                 span_reply = conversation_text("comparison-unresolved-listing", span_locale)
-            elif span_question:
-                span_items = exterior_span_targets(
-                    message, exact_product_mentions(message, span_catalogue), latest_span_ids,
-                )
+            elif span_question or span_value_labels:
+                named_span = exact_product_mentions(message, span_catalogue)
+                span_items = exterior_span_targets(message, named_span, latest_span_ids) if span_question else None
+                short_fields = None
+                if not named_span:
+                    prior_span_ids = session.get("previousShownProductIds") or []
+                    if isinstance(prior_span_ids, list) and (short_pair := exterior_short_targets(
+                        message, span_catalogue, latest_span_ids,
+                        (*prior_span_ids, session.get("selectedProductId"), session.get("detailProductId")),
+                        span_value_labels,
+                    )):
+                        span_items, short_fields = short_pair
                 span_reply = exterior_span_reply(message, span_items, span_locale, lambda line, item_id: any(
                     item["id"] != item_id for item in exact_product_mentions(line, span_catalogue)
-                ))
+                ), short_fields)
             if span_reply:
                 metadata = {"action": "conversation", "state": current_state, "language": coarse_language(span_locale)}
                 save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
