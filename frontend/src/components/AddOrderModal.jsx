@@ -1,5 +1,5 @@
 import { Reveal } from "./Motion";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Clock,
   Upload,
@@ -21,6 +21,7 @@ import { createCustomer, getCustomers } from "../services/customerService";
 import { getCouriers, recommendCouriers } from "../services/courierService";
 import { createOrder } from "../services/orderService";
 import { getProducts } from "../services/productService";
+import { sellerOrderWeightGrams, usableSellerCourierQuotes } from "../services/sellerOrderQuote";
 import ModalShell from "./ModalShell";
 import OrderReceipt from "./OrderReceipt";
 import "./AddOrderModal.css";
@@ -56,8 +57,8 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   const [privateNote, setPrivateNote] = useState("");
   const [courierId, setCourierId] = useState("");
   const [isCourierPickerOpen, setIsCourierPickerOpen] = useState(false);
-  const [courierQuotes, setCourierQuotes] = useState([]);
-  const [isLoadingQuotes, setIsLoadingQuotes] = useState(false);
+  const [quoteResult, setQuoteResult] = useState(null);
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
   const [discountAmount, setDiscountAmount] = useState("0");
   const [paymentMethod, setPaymentMethod] = useState("cod");
   const [depositAmount, setDepositAmount] = useState("0");
@@ -68,6 +69,8 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   const [errorMessage, setErrorMessage] = useState("");
   const [receiptOrder, setReceiptOrder] = useState(null);
   const courierPickerRef = useRef(null);
+  const currentSubmission = useRef(null);
+  const submitting = useRef(false);
 
   useEffect(() => {
     if (!isOpen || !businessId) return undefined;
@@ -75,7 +78,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
     setIsLoading(true);
     setCustomerId(""); setCustomer(emptyCustomer); setItems([]); setSearch("");
     setCategoryId(""); setSelectedProductId(""); setVariantQuantities({});
-    setSource("dashboard"); setPrivateNote(""); setCourierId(""); setCourierQuotes([]);
+    setSource("dashboard"); setPrivateNote(""); setCourierId(""); setQuoteResult(null);
     setDiscountAmount("0"); setPaymentMethod("cod"); setDepositAmount("0");
     setIsCheckoutOpen(false); setReceiptOrder(null); setErrorMessage("");
 
@@ -115,7 +118,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   const selectedProduct = products.find((product) => product.id === selectedProductId);
   const subtotal = items.reduce((sum, item) => sum + item.sellingPrice * item.quantity, 0);
   const discount = Math.min(Math.max(0, Number(discountAmount) || 0), subtotal);
-  const totalWeightGrams = items.reduce((sum, item) => sum + (item.weightKg || 0) * 1000 * item.quantity, 0);
+  const totalWeightGrams = sellerOrderWeightGrams(items);
   const matrixTotal = Object.entries(variantQuantities).reduce((sum, [variantId, quantity]) => {
     const variant = selectedProduct?.sizes?.find((row) => String(row.id || row.sku) === String(variantId));
     const price = variant ? (variant.sellingPrice ?? selectedProduct.sellingPrice ?? 0) : 0;
@@ -123,35 +126,59 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   }, 0);
   const matrixUnitCount = Object.values(variantQuantities).reduce((sum, quantity) => sum + quantity, 0);
 
-  // Re-quote couriers whenever the weight or district that drives the fee
-  // changes, so the chip always shows a live, backend-calculated price.
-  useEffect(() => {
-    const district = customer.address.district.trim();
-    if (!businessId || !district || totalWeightGrams <= 0) {
-      setCourierQuotes([]);
-      return undefined;
-    }
+  const district = customer.address.district.trim();
+  // Identity belongs to this rendered basket, district and payment choice,
+  // not just the total weight. A→B→A still needs a new response for A.
+  const quoteScope = useMemo(() => (
+    isOpen && !isLoading && businessId && district && totalWeightGrams > 0
+      ? { businessId, district, totalWeightGrams, items, paymentMethod, quoteAttempt }
+      : null
+  ), [isOpen, isLoading, businessId, district, totalWeightGrams, items, paymentMethod, quoteAttempt]);
 
+  // Revoke the old result handler as soon as the changed form commits.
+  useLayoutEffect(() => {
+    if (!quoteScope) return undefined;
     let current = true;
-    setIsLoadingQuotes(true);
     const timeout = setTimeout(() => {
-      recommendCouriers(businessId, totalWeightGrams, district)
+      recommendCouriers(quoteScope.businessId, quoteScope.totalWeightGrams, quoteScope.district)
         .then((recommendations) => {
           if (!current) return;
-          setCourierQuotes(recommendations);
-          if (!recommendations.some((row) => row.courier.id === courierId)) {
-            setCourierId(recommendations[0]?.courier.id || "");
-          }
+          const quotes = usableSellerCourierQuotes(recommendations);
+          setQuoteResult({ scope: quoteScope, quotes });
+          setCourierId((previous) => quotes.some((row) => row.courier.id === previous)
+            ? previous : quotes[0]?.courier.id || "");
         })
-        .catch(() => current && setCourierQuotes([]))
-        .finally(() => current && setIsLoadingQuotes(false));
+        .catch(() => {
+          if (!current) return;
+          setQuoteResult({ scope: quoteScope, quotes: [] });
+          setCourierId("");
+        });
     }, 300);
-
     return () => { current = false; clearTimeout(timeout); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId, totalWeightGrams, customer.address.district]);
+  }, [quoteScope]);
 
+  const matchingQuoteResult = quoteScope && quoteResult?.scope === quoteScope ? quoteResult : null;
+  const courierQuotes = matchingQuoteResult?.quotes ?? [];
   const selectedQuote = courierQuotes.find((row) => row.courier.id === courierId);
+  const isLoadingQuotes = Boolean(quoteScope && !matchingQuoteResult);
+  const canRetryQuote = Boolean(matchingQuoteResult && !courierQuotes.length);
+  const retryQuote = () => setQuoteAttempt((attempt) => attempt + 1);
+  const quoteLabel = isLoadingQuotes ? "Fetching rates…"
+    : canRetryQuote ? "Delivery quote unavailable"
+      : items.length > 0 && !(totalWeightGrams > 0) ? "Item weight unavailable"
+        : couriers.length === 0 ? "No couriers configured" : "Needs items & district";
+
+  // Keep the exact submitted controls current while file/customer requests
+  // are pending. A closed/reopened form is a different submission.
+  const submission = useMemo(() => (
+    isOpen && isCheckoutOpen && selectedQuote
+      ? { selectedQuote, customer, customerId, discountAmount, depositAmount, receiptFile, privateNote, source }
+      : null
+  ), [isOpen, isCheckoutOpen, selectedQuote, customer, customerId, discountAmount, depositAmount, receiptFile, privateNote, source]);
+  useLayoutEffect(() => {
+    currentSubmission.current = submission;
+    return () => { currentSubmission.current = null; };
+  }, [submission]);
 
   function chooseCustomer(event) {
     const id = event.target.value;
@@ -218,7 +245,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
           productName: selectedProduct.name,
           sellingPrice: variant.sellingPrice ?? selectedProduct.sellingPrice ?? 0,
           image: variant.imageUrl || selectedProduct.images?.[0] || "",
-          weightKg: selectedProduct.weightKg,
+          weightGrams: selectedProduct.weightGrams,
         };
         next = existing
           ? next.map((item) => item.variantId === vId ? { ...item, quantity: item.quantity + quantity } : item)
@@ -241,23 +268,27 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
     event.preventDefault();
     if (!customer.name || !customer.phoneNumber || !customer.address.line1 || !customer.address.city || !customer.address.district) return setErrorMessage("Complete the required customer and delivery fields.");
     if (!items.length) return setErrorMessage("Add at least one item to the order.");
-    if (!courierId) return setErrorMessage("Choose a courier before checking out.");
+    if (!selectedQuote) return setErrorMessage("Get a current delivery quote before checking out.");
     setErrorMessage("");
     setIsCheckoutOpen(true);
   }
 
   async function createConfirmedOrder() {
+    const isCurrent = () => submission && submission === currentSubmission.current;
+    if (!isCurrent() || submitting.current) return;
+    submitting.current = true;
     setIsSaving(true);
     setErrorMessage("");
     try {
+      // Read before any mutation and check the active review again afterward.
+      const receiptDataUrl = receiptFile ? await readAsDataUrl(receiptFile) : "";
+      if (!isCurrent()) return;
       let finalCustomerId = customerId;
       if (!finalCustomerId) {
         const created = await createCustomer(businessId, customer);
+        if (!isCurrent()) return;
         finalCustomerId = created.id;
       }
-      // Read here rather than uploaded separately, so a failed receipt fails
-      // the whole order instead of leaving a payment recorded with no proof.
-      const receiptDataUrl = receiptFile ? await readAsDataUrl(receiptFile) : "";
       const order = await createOrder(businessId, {
         customerId: finalCustomerId,
         customerEmail: customer.email,
@@ -265,7 +296,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
         secondaryPhoneNumber: customer.secondaryPhoneNumber,
         items: items.map((item) => ({ variantId: item.variantId, quantity: item.quantity })),
         deliveryAddress: customer.address,
-        courierId,
+        courierId: submission.selectedQuote.courier.id,
         // Mapped onto the order's own vocabulary, the same one the storefront
         // fills in: "paid" with a partial amount is a deposit, and "pending"
         // is a promise with nothing received.
@@ -281,6 +312,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
         discountAmount,
         privateNote,
       });
+      if (!isCurrent()) return;
       const finalOrder = {
         ...order,
         customerEmail: customer.email || order.customerEmail || order.customerSnapshot?.email,
@@ -293,13 +325,18 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
       setReceiptOrder(finalOrder);
       setIsCheckoutOpen(false);
     } catch (error) {
-      setErrorMessage(error.message);
-      setIsCheckoutOpen(false);
-    } finally { setIsSaving(false); }
+      if (isCurrent()) {
+        setErrorMessage(error.message);
+        setIsCheckoutOpen(false);
+      }
+    } finally {
+      submitting.current = false;
+      setIsSaving(false);
+    }
   }
 
-  const deliveryFee = (selectedQuote?.deliveryFeeMinor ?? 0) / 100;
-  const total = Math.max(0, subtotal - discount + deliveryFee);
+  const deliveryFee = selectedQuote ? selectedQuote.deliveryFeeMinor / 100 : null;
+  const total = deliveryFee === null ? null : Math.max(0, subtotal - discount + deliveryFee);
   // "Paid" means an amount the seller types, not the whole total: a customer
   // who transferred half is paid, and the difference is what the courier
   // collects. Nothing is assumed on their behalf.
@@ -307,10 +344,10 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
   // already divided by 100, and `money()` formats rupees. Reading the typed
   // amount as minor units made every part payment clamp to the total, so a
   // half payment was recorded as paid in full with nothing left to collect.
-  const paidAmount = paymentMethod === "paid"
+  const paidAmount = total !== null && paymentMethod === "paid"
     ? Math.min(Math.max(0, Number(depositAmount || 0)), total)
     : 0;
-  const balanceDue = Math.max(0, total - paidAmount);
+  const balanceDue = total === null ? null : Math.max(0, total - paidAmount);
 
   return <>
     <ModalShell
@@ -586,18 +623,13 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
               >
                 <span className="order-dialog__courier-dot" />
                 <span className="order-dialog__courier-name">
-                  {selectedQuote
-                    ? selectedQuote.courier.name
-                    : couriers.length === 0
-                      ? "No couriers configured"
-                      : isLoadingQuotes
-                        ? "Fetching rates…"
-                        : "Needs items & district"}
+                  {selectedQuote ? selectedQuote.courier.name : quoteLabel}
                 </span>
                 {selectedQuote && <span className="order-dialog__courier-fee">{money(deliveryFee)}</span>}
                 <ChevronDown size={14} />
               </button>
 
+              {canRetryQuote && <button type="button" className="order-dialog__change-btn" onClick={retryQuote}>Retry rates</button>}
               {isCourierPickerOpen && courierQuotes.length > 0 && (
                 <Reveal effect="menu" className="order-dialog__courier-popover">
                   <div className="order-dialog__courier-popover-title">Select Courier Service</div>
@@ -625,7 +657,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
 
             <div className="order-dialog__footer-actions">
               <button type="button" className="order-dialog__btn-cancel" onClick={onClose}>Cancel</button>
-              <button className="order-dialog__checkout" type="submit" disabled={items.length === 0}>
+              <button className="order-dialog__checkout" type="submit" disabled={!selectedQuote}>
                 Review & Checkout →
               </button>
             </div>
@@ -654,7 +686,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
             <div className="order-summary__recap-card">
               <span className="order-summary__card-label"><Truck size={12} /> Delivery</span>
               <strong>{selectedQuote?.courier.name || "No courier"}</strong>
-              <small>{(totalWeightGrams / 1000).toFixed(2)} kg to {customer.address.district}</small>
+              <small>{totalWeightGrams !== null ? `${(totalWeightGrams / 1000).toFixed(3)} kg` : "Weight unavailable"} · {district}</small>
               <small>{selectedQuote?.courier.averageDeliveryDays ? `${selectedQuote.courier.averageDeliveryDays} day(s)` : ""}</small>
             </div>
           </div>
@@ -672,8 +704,8 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
           <div className="order-summary__totals">
             <div><span>Items subtotal</span><strong>{money(subtotal)}</strong></div>
             <label><span>Discount</span><span className="order-summary__discount">− <input aria-label="Discount amount" type="number" min="0" max={subtotal} value={discountAmount} onChange={(event) => setDiscountAmount(event.target.value)} /></span></label>
-            <div><span>Delivery fee <small className="order-summary__confirmed"><CheckCircle2 size={10} /> Confirmed</small></span><strong>{money(deliveryFee)}</strong></div>
-            <div className="order-summary__total"><strong>Order total</strong><strong>{money(total)}</strong></div>
+            <div><span>Delivery fee {selectedQuote && <small className="order-summary__confirmed"><CheckCircle2 size={10} /> Quoted</small>}</span><strong>{selectedQuote ? money(deliveryFee) : "Unavailable"}</strong></div>
+            <div className="order-summary__total"><strong>Order total</strong><strong>{selectedQuote ? money(total) : "Unavailable"}</strong></div>
           </div>
 
           {/* The same three states the storefront uses, so an order typed in
@@ -708,13 +740,14 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
                 <input
                   type="number"
                   min="0"
-                  max={total}
+                  max={total ?? undefined}
+                  disabled={!selectedQuote}
                   step="0.01"
                   value={depositAmount}
                   onChange={(event) => setDepositAmount(event.target.value)}
                 />
               </label>
-              <button type="button" onClick={() => setDepositAmount(total.toFixed(2))}>
+              <button type="button" disabled={!selectedQuote} onClick={() => total !== null && setDepositAmount(total.toFixed(2))}>
                 Paid in full
               </button>
               <label className="order-summary__receipt">
@@ -743,8 +776,10 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated }) {
         <footer>
           <button type="button" onClick={() => setIsCheckoutOpen(false)}>Back to items</button>
           <div className="order-summary__submit">
-            <span>{paidAmount > 0 ? `Collect ${money(balanceDue)}` : money(total)}</span>
-            <button type="button" onClick={createConfirmedOrder} disabled={isSaving}>{isSaving ? "Creating..." : "Create order"}</button>
+            <span role={selectedQuote ? undefined : "status"}>{selectedQuote
+              ? (paidAmount > 0 ? `Collect ${money(balanceDue)}` : money(total)) : quoteLabel}</span>
+            {canRetryQuote && <button type="button" onClick={retryQuote}>Retry rates</button>}
+            <button type="button" onClick={createConfirmedOrder} disabled={isSaving || !selectedQuote}>{isSaving ? "Creating..." : "Create order"}</button>
           </div>
         </footer>
       </Reveal>

@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { transformWithOxc } from "vite";
+import { sellerOrderWeightGrams, usableSellerCourierQuotes } from "./sellerOrderQuote.js";
+
+const row = (weightGrams, quantity = 1) => ({ weightGrams, quantity });
+test("parcel grams are exact integers; unknown is not zero", () => {
+  assert.equal(sellerOrderWeightGrams([row(500, 2)]), 1000);
+  assert.equal(sellerOrderWeightGrams([row(1001)]), 1001);
+  assert.equal(sellerOrderWeightGrams([row(1001, 2), row(0)]), 2002);
+  assert.equal(sellerOrderWeightGrams([row(0)]), 0);
+  for (const value of [undefined, null, "1001", NaN, -1, 1.5, true, Infinity]) {
+    assert.equal(sellerOrderWeightGrams([row(value), row(500)]), null);
+  }
+  for (const count of [0, -1, 2.5, "2", null]) assert.equal(sellerOrderWeightGrams([row(1001, count)]), null);
+  assert.equal(sellerOrderWeightGrams([row(Number.MAX_SAFE_INTEGER), row(1)]), null);
+});
+
+const rate = (id, deliveryFeeMinor) => ({ courier: {id, name: id, averageDeliveryDays: 3}, deliveryFeeMinor });
+test("genuine zero from the rate endpoint is usable; unknown or invalid fees are not", () => {
+  const zero = rate("fixture-zero", 0);
+  assert.deepEqual(usableSellerCourierQuotes([rate("bad", null), rate("bad", "0"), rate("bad", -1), rate("bad", 1.5), rate("", 17), zero]), [zero]);
+  assert.deepEqual(usableSellerCourierQuotes({courier: "object-not-array"}), []);
+});
+
+// Exercise actual compiled AddOrderModal renderer, effects, and UI callbacks
+// with fake hooks/services/clock. Do not send real requests or create records.
+const component = new URL("../components/AddOrderModal.jsx", import.meta.url);
+const { code } = await transformWithOxc(readFileSync(component,"utf8"), component.pathname, {jsx:{runtime:"automatic"}});
+const names = {
+  react: ["useState","useMemo","useEffect","useLayoutEffect","useRef"],
+  "lucide-react": ["Clock","Upload","ChevronDown","CheckCircle2","CreditCard","Minus","Package","Plus","Search","ShoppingBag","Trash2","Truck","UserRound","X"],
+  "../services/customerService": ["createCustomer","getCustomers"],
+  "../services/productService": ["getProducts"],
+  "../services/courierService": ["getCouriers","recommendCouriers"],
+  "../services/orderService": ["createOrder"],
+  "./Motion": ["Reveal"],
+};
+const loader = registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL !== component.href) return next(specifier,context);
+    if (Object.hasOwn(names,specifier) || ["./ModalShell","./OrderReceipt","./AddOrderModal.css"].includes(specifier)) {
+      return {url:`vendly-add-order-test:${specifier}`,shortCircuit:true};
+    }
+    if (specifier === "../services/sellerOrderQuote") return next(specifier+".js",context);
+    return next(specifier,context);
+  },
+  load(url,context,next) {
+    if (url===component.href) return {format:"module",source:code,shortCircuit:true};
+    if (!url.startsWith("vendly-add-order-test:")) return next(url,context);
+    const spec = url.slice("vendly-add-order-test:".length);
+    const exports = names[spec];
+    const source = exports
+      ? exports.map((n) => `export const ${n} = (...args) => globalThis.__vendlyAddOrderTest.${n}?.(...args);`).join("\n")
+      : "export default function Placeholder() {}";
+    return {format:"module",source,shortCircuit:true};
+  },
+});
+const { default: AddOrderModal } = await import(component.href);
+loader.deregister();
+
+function defer() {
+  let resolve, reject;
+  const p = new Promise((yes,no)=>{resolve=yes;reject=no;});
+  return {p,resolve,reject};
+}
+const flush = () => new Promise(setImmediate);
+const address = { line1:"Synthetic line", city:"Colombo", district:"Colombo" };
+const product = (id, weightGrams) => ({id,name:id,stock:9,weightGrams,
+  weightKg: weightGrams ? weightGrams / 1000 : 0.600, images:[],
+  sizes:[{id:`${id}-option`, sku:`${id}-option`, stock:9, sellingPrice:75.51}],
+});
+const fixtureProducts = [product("1kg Fixture",1000), product("1001g Fixture",1001), product("Unknown Fixture",undefined), product("Zero Fixture",0)];
+const ownKeys = (a,b) => a?.length===b.length && b.every((value,i)=>Object.is(value,a[i]));
+const allNodes = (value) => Array.isArray(value) ? value.flatMap(allNodes) : !value?.props ? []
+  : [value,...allNodes(value.props.children)];
+const words = (value) => Array.isArray(value) ? value.map(words).join("") : value?.props
+  ? words(value.props.children) : String(typeof value === "string" || typeof value === "number" ? value : "");
+
+function host(t, products = fixtureProducts) {
+  const saved = [], customerWrites = [], requested = [], created = [], file = [];
+  const props = { isOpen:true, businessId:"fixture-shop", business:{}, onClose(){}, onCreated:(order)=>created.push(order) };
+  let cursor = 0, pending = [], tree;
+  const slots = [], timers = new Map();
+  let timer = 0;
+  const originalSetTimer = globalThis.setTimeout, originalClearTimer = globalThis.clearTimeout;
+  const originalDocument = globalThis.document, originalReader = globalThis.FileReader;
+  globalThis.document = {addEventListener(){},removeEventListener(){}};
+  globalThis.FileReader = class {
+    readAsDataURL(input) { file.push({input, finish:(result)=>{this.result=result;this.onload();}}); }
+  };
+  const effect = (fn,deps) => {
+    const index = cursor++;
+    if (ownKeys(slots[index]?.deps,deps)) return;
+    pending.push(()=>{
+      slots[index]?.cleanup?.();
+      slots[index]={deps,cleanup:fn()};
+    });
+  };
+  const mocks = {
+    useState(initial) {
+      const index=cursor++;
+      if (!(index in slots)) slots[index]=typeof initial==="function" ? initial() : initial;
+      return [slots[index],(update)=>{ slots[index]=typeof update==="function" ? update(slots[index]) : update; }];
+    },
+    useMemo(run,deps) {
+      const index=cursor++;
+      if (!ownKeys(slots[index]?.deps,deps)) slots[index]={deps,value:run()};
+      return slots[index].value;
+    },
+    useRef(current) { const index=cursor++; return slots[index] ??= {current}; },
+    useLayoutEffect:effect, useEffect:effect,
+    getCustomers:async()=>[{id:"fixture-customer",name:"Synthetic buyer",phoneNumber:"0700000000",defaultAddress:address}],
+    getProducts:async()=>products,
+    getCouriers:async()=>[{id:"courier-a",status:"active"},{id:"courier-b",status:"active"}],
+    recommendCouriers:(...args)=>{ const wait=defer(); requested.push({args,...wait}); return wait.p; },
+    createCustomer:async(...args)=>{customerWrites.push(args);return {id:"fixture-new-customer"};},
+    createOrder:async(...args)=>{saved.push(args);return {id:"fixture-local-order"};},
+  };
+  globalThis.__vendlyAddOrderTest = mocks;
+  const render = () => {
+    cursor=0; pending=[];
+    tree=AddOrderModal(props);
+    globalThis.setTimeout=(fn,ms)=>{
+      assert.equal(ms,300);
+      timers.set(++timer,fn);
+      return timer;
+    };
+    globalThis.clearTimeout=(id)=>timers.delete(id);
+    try { for (const run of pending) run(); }
+    finally { globalThis.setTimeout=originalSetTimer;globalThis.clearTimeout=originalClearTimer; }
+    return tree;
+  };
+  t.after(()=>{
+    for (const s of slots) if (s?.cleanup) {
+      globalThis.clearTimeout=(id)=>timers.delete(id);
+      try{s.cleanup();} finally{globalThis.clearTimeout=originalClearTimer;}
+    }
+    globalThis.document=originalDocument;globalThis.FileReader=originalReader;
+    delete globalThis.__vendlyAddOrderTest;
+  });
+  const find = (fn) => {
+    const node = allNodes(tree).find(fn);
+    assert.ok(node,"expected real component element");
+    return node.props;
+  };
+  const button = (text) => find((n)=>n.type==="button" && words(n).includes(text));
+  const clazz = (text) => find((n)=>n.props.className?.split(" ").includes(text));
+  const start = async() => {
+    render();await flush();render();
+    const select = find((n)=>n.type==="select" && words(n).includes("Search existing customer"));
+    select.onChange({target:{value:"fixture-customer"}});render();
+  };
+  const add = (name) => {
+    find((n)=>n.props.placeholder==="Search product name, SKU, or barcode...").onChange({target:{value:name}});
+    render();button(name).onClick();render();button("Add to order").onClick();render();
+  };
+  const district = (value) => {
+    find((n)=>n.props.name==="address.district").onChange({target:{name:"address.district",value}});render();
+  };
+  const tick = () => { const callbacks=[...timers.values()];timers.clear();callbacks.forEach((run)=>run()); };
+  const submitForm = () => {
+    clazz("order-dialog").onSubmit({preventDefault(){}});render();
+  };
+  const choosePayment = (label) => {
+    const control = allNodes(tree).find((n)=>n.type==="label" && words(n).includes(label));
+    allNodes(control).find((n)=>n.type==="input" && n.props.name==="payment").props.onChange();
+    render();
+  };
+  return {props,saved,customerWrites,requested,created,file,render,start,add,district,tick,tree:()=>tree,
+    find,button,clazz,submitForm,choosePayment};
+}
+
+test("exact 1,001 g and multiplied quantity reach quote transport; a rate refusal cannot open or fake review", async (t)=>{
+  const h=host(t);await h.start();h.add("1kg Fixture");h.tick();
+  assert.deepEqual(h.requested[0].args,["fixture-shop",1000,"Colombo"]);
+  h.requested[0].resolve([rate("courier-a",7127)]);await flush();h.render();
+  assert.equal(h.button("Review & Checkout").disabled,false);
+  h.clazz("order-dialog__btn-delete").onClick();h.render();h.add("1001g Fixture");
+  assert.equal(h.button("Review & Checkout").disabled,true);
+  h.tick();assert.deepEqual(h.requested[1].args,["fixture-shop",1001,"Colombo"]);
+  h.requested[1].reject(new Error("Fictional quote unavailable"));await flush();h.render();
+  assert.match(words(h.tree()),/Delivery quote unavailable/);
+  assert.equal(h.button("Review & Checkout").disabled,true);
+  h.submitForm();assert.doesNotMatch(words(h.tree()),/Quoted|LKR 0\.00/);
+  assert.deepEqual(h.saved,[]);assert.deepEqual(h.customerWrites,[]);
+  const quantity=allNodes(h.tree()).find((n)=>n.props.className==="order-dialog__quantity");
+  allNodes(quantity).filter((n)=>n.type==="button")[1].props.onClick();h.render();h.tick();
+  assert.deepEqual(h.requested[2].args,["fixture-shop",2002,"Colombo"]);
+  h.requested[2].resolve([rate("courier-b",14045)]);await flush();h.render();h.submitForm();
+  assert.match(words(h.tree()),/QuotedLKR 140\.45/);
+  assert.equal(h.button("Create order").disabled,false);
+});
+
+test("late first A and late B cannot authorize a new same-weight A review", async (t)=>{
+  const h=host(t);await h.start();h.add("1001g Fixture");h.tick();
+  h.district("Kandy");h.tick();h.district("Colombo");h.tick();
+  assert.deepEqual(h.requested.map((q)=>q.args.slice(1)),[[1001,"Colombo"],[1001,"Kandy"],[1001,"Colombo"]]);
+  h.requested[0].resolve([rate("stale-a",7400)]);await flush();h.render();
+  assert.equal(h.button("Review & Checkout").disabled,true);
+  h.requested[2].resolve([rate("fresh-a",10586)]);await flush();h.render();
+  h.requested[1].resolve([rate("stale-kandy",13915)]);await flush();h.render();h.submitForm();
+  assert.match(words(h.tree()),/QuotedLKR 105\.86/);
+  assert.doesNotMatch(words(h.tree()),/stale-kandy|LKR 139\.15/);
+  assert.deepEqual(h.saved,[]);
+});
+
+test("payment context requires current quote; a true zero permits exactly the chosen courier", async (t)=>{
+  const h=host(t);await h.start();h.add("1kg Fixture");h.tick();
+  h.requested[0].resolve([rate("courier-a",7127)]);await flush();h.render();h.submitForm();
+  const oldSubmit=h.button("Create order").onClick;
+  h.choosePayment("To be paid");
+  assert.equal(h.button("Create order").disabled,true);
+  assert.doesNotMatch(words(h.tree()),/Quoted|LKR 0\.00/);
+  await oldSubmit();assert.deepEqual(h.saved,[]);
+  h.tick();h.requested[1].resolve([rate("courier-b",0)]);await flush();h.render();
+  assert.match(words(h.tree()),/QuotedLKR 0\.00/);
+  assert.equal(h.button("Create order").disabled,false);
+  const submit=h.button("Create order").onClick;
+  await Promise.all([submit(),submit()]);
+  assert.equal(h.saved.length,1);
+  assert.equal(h.saved[0][1].courierId,"courier-b");
+  assert.equal(h.saved[0][1].paymentMethod,"paid");assert.equal(h.saved[0][1].paymentPending,true);
+  assert.equal(h.created.length,1);
+});
+
+test("missing weight never quotes from display kg or another line; explicit zero is not missing", async (t)=>{
+  const h=host(t);await h.start();h.add("Zero Fixture");h.tick();
+  assert.deepEqual(h.requested,[]);
+  h.add("1kg Fixture");h.tick();assert.deepEqual(h.requested[0].args,["fixture-shop",1000,"Colombo"]);
+  h.requested[0].resolve([rate("courier-a",7127)]);await flush();h.render();
+  assert.equal(h.button("Review & Checkout").disabled,false);
+  h.add("Unknown Fixture");h.tick();assert.equal(h.requested.length,1);
+  assert.equal(h.button("Review & Checkout").disabled,true);
+  assert.match(words(h.tree()),/Item weight unavailable/);
+});
+
+test("a changed payment scope while reading a file never posts the old order", async(t)=>{
+  const h=host(t);await h.start();h.add("1001g Fixture");h.tick();
+  h.requested[0].resolve([rate("courier-a",10586)]);await flush();h.render();h.submitForm();
+  h.choosePayment("Money already received");h.tick();
+  h.requested[1].resolve([rate("courier-a",10586)]);await flush();h.render();
+  h.find((n)=>n.props.type==="file").onChange({target:{files:[{name:"synthetic-slip.png"}]}});h.render();
+  const old=h.button("Create order").onClick();assert.equal(h.file.length,1);
+  h.choosePayment("Cash on delivery");
+  h.file[0].finish("data:image/png;base64,AA==");await old;
+  assert.deepEqual(h.saved,[]);assert.deepEqual(h.customerWrites,[]);assert.deepEqual(h.created,[]);
+});
+
+
+test("a visible rate failure can be retried, and manual courier selection is bound to the refreshed basket", async (t)=>{
+  const h=host(t);await h.start();h.add("1001g Fixture");h.tick();
+  h.requested[0].reject(new Error("Fictional carrier timeout"));await flush();h.render();
+  h.button("Retry rates").onClick();h.render();h.tick();
+  h.requested[1].resolve([rate("courier-a",10586),rate("courier-b",11742)]);await flush();h.render();
+  h.clazz("order-dialog__courier-chip").onClick();h.render();
+  h.button("courier-b").onClick();h.render();h.submitForm();
+  assert.match(words(h.tree()),/QuotedLKR 117\.42/);
+  const oldSubmit=h.button("Create order").onClick;
+  h.button("Back to items").onClick();h.render();
+  const quantity=allNodes(h.tree()).find((n)=>n.props.className==="order-dialog__quantity");
+  allNodes(quantity).filter((n)=>n.type==="button")[1].props.onClick();h.render();h.tick();
+  await oldSubmit();assert.deepEqual(h.saved,[]);
+  assert.equal(h.button("Review & Checkout").disabled,true);
+  h.requested[2].resolve([rate("courier-a",14045),rate("courier-b",16214)]);await flush();h.render();h.submitForm();
+  assert.match(words(h.tree()),/QuotedLKR 162\.14/);
+  await h.button("Create order").onClick();
+  assert.equal(h.saved.length,1);
+  assert.equal(h.saved[0][1].courierId,"courier-b");
+  assert.equal(h.saved[0][1].items[0].quantity,2);
+});
