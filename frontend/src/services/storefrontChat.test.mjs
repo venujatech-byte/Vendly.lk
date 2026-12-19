@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
-import { chatSessionStorageKey, chatCartFromSummary } from "./storefrontChat.js";
+import {
+  activeCheckoutQuote, chatSessionStorageKey, chatCartFromSummary,
+  checkoutButtonOptions, checkoutMessageFields, sameChatReply,
+} from "./storefrontChat.js";
 
 // Product links share registered-customer storage only within the same verified store/account.
 test("registered customers reuse one store key across product links", () => {
@@ -53,7 +56,7 @@ const hook = registerHooks({
     return nextLoad(url, context);
   },
 });
-const { getPublicChatMessages, sendPublicChatImage } = await import(moduleUrl.href);
+const { getPublicChatMessages, sendPublicChatImage, sendPublicChatMessage } = await import(moduleUrl.href);
 hook.deregister();
 
 test("history and uploads send available Firebase proof without requiring guest sign-in", async () => {
@@ -68,4 +71,72 @@ test("history and uploads send available Firebase proof without requiring guest 
   assert.match(calls[0].path, /before=older/);
   assert.deepEqual(calls[1].options.body, { image: "synthetic-image", caption: "Synthetic caption" });
   assert.deepEqual(calls[2].options.body, { image: "synthetic-slip", caption: "", payment });
+});
+
+const olderQuoteCard = {
+  role: "assistant", action: "confirm-order", text: "Confirm LKR 276.62.",
+  state: "awaiting-confirmation", checkoutQuoteRevision: "fixture-older",
+};
+const newerQuoteCard = { ...olderQuoteCard, checkoutQuoteRevision: "fixture-current" };
+
+test("only the last authoritative quote remains actionable through a neutral checkout turn", () => {
+  const messages = [
+    olderQuoteCard, newerQuoteCard,
+    { role: "assistant", action: "show-cart", state: "awaiting-confirmation", text: "Your cart…" },
+  ];
+  assert.strictEqual(activeCheckoutQuote(messages, "awaiting-confirmation"), newerQuoteCard);
+  assert.notStrictEqual(activeCheckoutQuote(messages, "awaiting-confirmation"), olderQuoteCard);
+  assert.strictEqual(activeCheckoutQuote(messages, "completed"), null);
+  assert.strictEqual(activeCheckoutQuote(messages, "browsing"), null);
+  assert.notEqual(sameChatReply(olderQuoteCard, newerQuoteCard), true, "do not deduplicate same-price carrier cards");
+  assert.equal(sameChatReply(newerQuoteCard, { ...newerQuoteCard, text: "Same card with rich display" }), true);
+});
+
+test("unavailable, invalidated, rejected and completed replies do not resurrect an older card", () => {
+  for (const invalidating of [
+    { role: "assistant", action: "checkout-delivery-unavailable", state: "awaiting-confirmation" },
+    { role: "assistant", action: "conversation", checkoutQuoteInvalidated: true },
+    { role: "assistant", action: "order-confirmed" },
+    { role: "assistant", action: "collect-name", state: "collecting-name" },
+    { ...newerQuoteCard, checkoutQuoteRejected: true },
+  ]) {
+    assert.strictEqual(activeCheckoutQuote([olderQuoteCard, invalidating], "awaiting-confirmation"), null);
+  }
+  const { checkoutQuoteRevision, ...historical } = olderQuoteCard;
+  assert.strictEqual(activeCheckoutQuote([historical], "awaiting-confirmation"), null);
+  assert.deepEqual(checkoutMessageFields(null), {});
+  assert.deepEqual(checkoutMessageFields(newerQuoteCard), {
+    state: "awaiting-confirmation", checkoutQuoteRevision: "fixture-current",
+  });
+});
+
+test("real storefront request sends only the clicked card revision; typing still omits it", async () => {
+  const start = calls.length;
+  const command = "confirm order";
+  await sendPublicChatMessage("fixture-session", "fixture-token", command, checkoutButtonOptions(command, newerQuoteCard));
+  await sendPublicChatMessage("fixture-session", "fixture-token", "change order", checkoutButtonOptions("change order", newerQuoteCard));
+  await sendPublicChatMessage("fixture-session", "fixture-token", command);
+  assert.deepEqual(calls.slice(start).map(({ options }) => options.body), [
+    { message: command, checkoutQuoteRevision: "fixture-current" },
+    { message: "change order", checkoutQuoteRevision: "fixture-current" },
+    { message: command },
+  ]);
+  assert.deepEqual(checkoutButtonOptions("show my cart", newerQuoteCard), {});
+});
+
+test("repeated unavailable text does not overwrite another quote's invalidation", () => {
+  const oldInvalidation = {
+    role: "assistant", state: "awaiting-confirmation", action: "checkout-delivery-unavailable",
+    text: "No order was placed.", checkoutQuoteInvalidated: true,
+    invalidatedCheckoutQuoteRevision: olderQuoteCard.checkoutQuoteRevision,
+  };
+  const newInvalidation = {
+    ...oldInvalidation, invalidatedCheckoutQuoteRevision: newerQuoteCard.checkoutQuoteRevision,
+  };
+  assert.equal(sameChatReply(oldInvalidation, newInvalidation), false);
+  assert.equal(activeCheckoutQuote([olderQuoteCard, newerQuoteCard, newInvalidation], "awaiting-confirmation"), null);
+  assert.strictEqual(
+    activeCheckoutQuote([olderQuoteCard, newerQuoteCard, oldInvalidation], "awaiting-confirmation"),
+    newerQuoteCard,
+  );
 });

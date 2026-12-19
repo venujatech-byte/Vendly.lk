@@ -48,6 +48,10 @@ from app.services.ai_service import (
 )
 from app.services.chat_event_service import notify_seller_attention
 from app.services.chat_receipt_text import receipt_chat_text
+from app.services.checkout_quote_revision import (
+    checkout_cart_key, new_checkout_quote, require_checkout_quote, stale_checkout_quote,
+    stored_checkout_quote, update_checkout_at_revision,
+)
 from app.services.media_service import upload_chat_data_url
 from app.services.chat_payment_service import (
     chat_payment_report_reference,
@@ -3291,7 +3295,8 @@ def save_chat_message(
             pass
 
 
-def claim_public_chat_session(database, session_id, provided_token, customer_uid, customer_email=""):
+def claim_public_chat_session(database, session_id, provided_token, customer_uid, customer_email="",
+                              *, checkout_quote_revision=None):
     """Bind an authorized conversation and its current order to one customer."""
     if not customer_uid:
         raise ApiError("unauthorized", "You must be signed in to claim chats.", 401)
@@ -3310,6 +3315,8 @@ def claim_public_chat_session(database, session_id, provided_token, customer_uid
             database, session_id, provided_token, allow_closed=True,
         )
         check_owner(session.get("customerUid"))
+        if checkout_quote_revision is not None:
+            require_checkout_quote(session, checkout_quote_revision)
         try:
             user_record = firebase_auth.get_user(customer_uid)
             customer_email = (user_record.email or "").strip()
@@ -3330,6 +3337,8 @@ def claim_public_chat_session(database, session_id, provided_token, customer_uid
             database, session_id, provided_token, allow_closed=True, transaction=transaction,
         )
         check_owner(session.get("customerUid"))
+        if checkout_quote_revision is not None:
+            require_checkout_quote(session, checkout_quote_revision)
         business_id = session.get("businessId")
         order_id = session.get("orderId")
         order = None
@@ -3496,6 +3505,20 @@ def model_conversation_history(session):
     return safe[-6:]
 
 
+def validate_checkout_button(session, payload):
+    if "checkoutQuoteRevision" not in payload:
+        return None
+    revision = payload["checkoutQuoteRevision"]
+    message = payload.get("message")
+    if (session.get("channel") in META_CHAT_CHANNELS or not isinstance(message, str)
+            or message.strip().casefold() not in {"confirm order", "change order"}):
+        raise stale_checkout_quote()
+    quote = require_checkout_quote(session, revision)
+    if "cart" in payload and checkout_cart_key(normalize_chat_cart(payload["cart"])) != quote["cart"]:
+        raise stale_checkout_quote()
+    return revision
+
+
 @isolated_reply_locale
 def answer_public_message(database, session_id, provided_token, payload, *,
                           whatsapp_product_id=None, whatsapp_button=False):
@@ -3505,6 +3528,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         provided_token,
     )
 
+    checkout_revision = validate_checkout_button(session, payload)
     try:
         message = required_text(payload.get("message"), "Message", 2000)
     except ValueError as error:
@@ -4265,8 +4289,22 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         comparison_markdown=None,
         preserve_checkout=False,
         remember_reply_for_ai=True,
+        publish_checkout_quote=False,
     ):
         state = next_state or current_state
+        quote = new_checkout_quote(cart) if publish_checkout_quote and cart and not is_meta_chat else None
+        previous_quote = stored_checkout_quote(session)
+        invalidates_quote = not quote and session.get("checkoutQuote") is not None and (
+            not previous_quote or state != "awaiting-confirmation" or action == "checkout-delivery-unavailable"
+            or not preserve_checkout and previous_quote["cart"] != checkout_cart_key(cart)
+        )
+        quote_metadata = {}
+        if quote:
+            quote_metadata["checkoutQuoteRevision"] = quote["revision"]
+        elif invalidates_quote:
+            quote_metadata["checkoutQuoteInvalidated"] = True
+            if previous_quote:
+                quote_metadata["invalidatedCheckoutQuoteRevision"] = previous_quote["revision"]
         # Every deterministic reply is written in English in this file, so this
         # is the one place that turns it into the customer's language. Answers
         # the model already wrote in that language skip it.
@@ -4323,6 +4361,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "productId": product.get("id") if product else None,
             "state": state,
             "language": language,
+            **quote_metadata,
         }
         if product:
             msg_metadata["product"] = product
@@ -4339,14 +4378,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if suggestions_list:
             msg_metadata["suggestions"] = suggestions_list
 
-        save_chat_message(
-            session_snapshot.reference,
-            "assistant",
-            localized_message,
-            msg_metadata,
-            session=session,
-            remember_for_ai=remember_reply_for_ai and not (private_reply or private_values or private_input),
-        )
+        def save_response():
+            save_chat_message(
+                session_snapshot.reference,
+                "assistant",
+                localized_message,
+                msg_metadata,
+                session=session,
+                remember_for_ai=remember_reply_for_ai and not (private_reply or private_values or private_input),
+            )
+
+        if checkout_revision is None:
+            save_response()
         changes = {
             "updatedAt": firestore.SERVER_TIMESTAMP,
             "state": state,
@@ -4356,6 +4399,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         }
 
         changes.update(turn_metrics(action))
+        if quote or invalidates_quote:
+            changes["checkoutQuote"] = quote
         if preserve_checkout:
             # An advisory quote neither adopts a supplied basket nor
             # reconciles stock on the shopper's behalf.
@@ -4448,12 +4493,19 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             elif session.get("whatsappPendingHandoff"):
                 changes["whatsappPendingHandoff"] = None
 
-        session_snapshot.reference.update(changes)
+        if checkout_revision is not None:
+            # A newer quote can win between initial validation and a re-quote
+            # or change. Don't publish this reply/card until its CAS succeeds.
+            update_checkout_at_revision(database, session_snapshot.reference, checkout_revision, changes)
+            save_response()
+        else:
+            session_snapshot.reference.update(changes)
         return {
             "message": localized_message,
             "language": language,
             "action": action,
             "state": state,
+            **quote_metadata,
             "suggestions": suggestions_list,
             "product": product,
             "products": response_products or [],
@@ -5631,6 +5683,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "confirm-order",
             next_state="awaiting-confirmation",
             private_values=private_values,
+            publish_checkout_quote=True,
         )
 
 
@@ -6593,6 +6646,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     # Legacy drafts omitted the shown courier. Re-quote once
                     # rather than silently committing to an unknown carrier.
                     confirmed_amounts={"courierId": "", **(customer_draft.get("confirmedAmounts") or {})},
+                    **({"checkout_quote_revision": checkout_revision} if checkout_revision is not None else {}),
                 )
             except ApiError as error:
                 if error.code == "checkout_quote_changed":
@@ -6623,7 +6677,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                                               courier_name=amounts.get("courierName") or "",
                                               amounts_changed=amounts_changed),
                         "confirm-order", next_state="awaiting-confirmation", is_translated=True,
-                        remember_reply_for_ai=False,
+                        remember_reply_for_ai=False, publish_checkout_quote=True,
                     )
                 if error.code in {"courier_required", "courier_not_found", "invalid_courier",
                                   "waybill_range_exhausted"}:
@@ -6664,6 +6718,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     "action": "order-confirmed",
                     "orderId": order["id"],
                     "language": language,
+                    "state": "completed",
                 },
                 remember_for_ai=False,
             )
@@ -8269,12 +8324,18 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
     }
 
 
-def create_public_chat_order(database, session_id, provided_token, payload, *, confirmed_amounts=None):
+def create_public_chat_order(database, session_id, provided_token, payload, *, confirmed_amounts=None,
+                             checkout_quote_revision=None):
     session_snapshot, session = authorize_public_chat_session(
         database,
         session_id,
         provided_token,
     )
+    if checkout_quote_revision is not None:
+        quote = require_checkout_quote(session, checkout_quote_revision)
+        if quote["cart"] != checkout_cart_key(normalize_chat_cart(payload.get("items"))):
+            raise stale_checkout_quote()
+
     customer_payload = payload.get("customer")
 
     if not isinstance(customer_payload, dict):
@@ -8404,6 +8465,8 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
             # This validated server argument cannot be selected through the order request body.
             customer_contact=customer_contact,
             confirmed_amounts=confirmed_amounts,
+            **({"checkout_quote_binding": (session_snapshot.reference, checkout_quote_revision)}
+               if checkout_quote_revision is not None else {}),
         )
     except ApiError as error:
         if error.code == "insufficient_stock":
@@ -8429,6 +8492,7 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
         "orderIds": firestore.ArrayUnion([order["id"]]),
         "customerDraft": customer_summary,
         "customerSummary": customer_summary,
+        "checkoutQuote": None,
         "updatedAt": firestore.SERVER_TIMESTAMP,
     }
     if email_val:

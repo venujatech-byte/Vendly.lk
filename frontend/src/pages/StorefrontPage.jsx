@@ -67,7 +67,10 @@ import PrivateChatAttachment from "../components/PrivateChatAttachment";
 import CustomerAccountModal from "../components/CustomerAccountModal";
 import StorefrontInstructionsModal from "../components/StorefrontInstructionsModal";
 import { useAuth } from "../context/authContextValue";
-import { chatSessionStorageKey, chatCartFromSummary } from "../services/storefrontChat";
+import {
+  activeCheckoutQuote, chatSessionStorageKey, chatCartFromSummary, checkoutButtonOptions,
+  checkoutMessageFields, sameChatReply,
+} from "../services/storefrontChat";
 import { useChatSessionRecovery } from "../hooks/useChatSessionRecovery";
 import { claimPublicChatSession } from "../services/publicService";
 import { ref as dbRef, onValue, query, limitToLast } from "firebase/database";
@@ -474,6 +477,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         role: message.role,
         text: message.message,
         action: message.metadata?.action,
+        ...checkoutMessageFields(message.metadata),
         imageUrl: message.metadata?.imageUrl,
         privateAttachment: message.metadata?.privateAttachment,
         paymentRequest: message.metadata?.paymentRequest,
@@ -628,6 +632,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
               role: item.role,
               text: item.message || item.text || "",
               action: meta.action || item.action,
+              ...checkoutMessageFields(meta),
               imageUrl: meta.imageUrl || item.imageUrl,
               privateAttachment: meta.privateAttachment,
               paymentRequest: meta.paymentRequest,
@@ -675,7 +680,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             const enrichedRtdbMessages = rtdbMessages.map((rtdbMsg) => {
               const matchedPrev = prev.find(
                 (p) => p.id === rtdbMsg.id || (!p.id && p.role === rtdbMsg.role && (
-                  rtdbMsg.privateAttachment ? sameChatImage(p, rtdbMsg) : p.text === rtdbMsg.text
+                  rtdbMsg.privateAttachment ? sameChatImage(p, rtdbMsg) : sameChatReply(p, rtdbMsg)
                 ))
               );
               if (matchedPrev) {
@@ -710,7 +715,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             // Keep only un-synced local messages (e.g. initial greeting or pending optimistic customer msg) that have no text match in RTDB
             const unsyncedLocal = prev.filter(
               (m) => !m.id && !enrichedRtdbMessages.some((r) => r.role === m.role && (
-                m.privateAttachment ? sameChatImage(r, m) : r.text === m.text
+                m.privateAttachment ? sameChatImage(r, m) : sameChatReply(r, m)
               ))
             );
 
@@ -722,7 +727,14 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             // Avoid re-rendering if identical
             if (
               prev.length === combined.length &&
-              prev.every((p, i) => (p.id || "") === (combined[i]?.id || "") && p.text === combined[i]?.text && p.role === combined[i]?.role)
+              prev.every((p, i) => {
+                const next = combined[i];
+                return (p.id || "") === (next?.id || "") && p.text === next?.text && p.role === next?.role
+                  && p.checkoutQuoteRevision === next?.checkoutQuoteRevision
+                  && p.checkoutQuoteInvalidated === next?.checkoutQuoteInvalidated
+                  && p.invalidatedCheckoutQuoteRevision === next?.invalidatedCheckoutQuoteRevision
+                  && p.checkoutQuoteRejected === next?.checkoutQuoteRejected && p.state === next?.state;
+              })
             ) {
               return current;
             }
@@ -1050,7 +1062,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
     }
   }
 
-  async function requestChatMessage(cleanMessage, overviewProductId) {
+  async function requestChatMessage(cleanMessage, overviewProductId, options = {}) {
     if (!cleanMessage || isSending) return;
 
     setMessages((current) => {
@@ -1078,6 +1090,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         cleanMessage,
         {
           overviewProductId,
+          ...(options.checkoutQuoteRevision ? { checkoutQuoteRevision: options.checkoutQuoteRevision } : {}),
           ...(!activeSession.sharedConversation || cartEditedRef.current ? {
             cart: cart.map((item) => ({ variantId: item.variantId, quantity: item.quantity })),
           } : {}),
@@ -1129,6 +1142,8 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             role: "assistant",
             text: response.message,
             action: response.action,
+            ...checkoutMessageFields(response),
+            createdAt: new Date().toISOString(),
             suggestions: response.suggestions,
             product: response.product,
             products: response.products,
@@ -1143,7 +1158,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
           // If RTDB listener already pushed this assistant reply, enrich it rather than duplicating
           let foundIndex = -1;
           for (let i = list.length - 1; i >= 0; i--) {
-            if (list[i].role === "assistant" && list[i].text === response.message) {
+            if (list[i].role === "assistant" && sameChatReply(list[i], assistantMsg)) {
               foundIndex = i;
               break;
             }
@@ -1151,7 +1166,8 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
 
           let updated;
           if (foundIndex >= 0) {
-            updated = list.map((m, idx) => (idx === foundIndex ? { ...m, ...assistantMsg } : m));
+            updated = list.map((m, idx) => (idx === foundIndex
+              ? { ...m, ...assistantMsg, createdAt: m.createdAt || assistantMsg.createdAt } : m));
           } else {
             updated = [...list, assistantMsg];
           }
@@ -1165,6 +1181,12 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         speakAssistantReply(response.message);
       }
     } catch (error) {
+      if (error.code === "checkout_quote_stale" && options.checkoutQuoteRevision) {
+        setMessages((previous) => previous.map((message) => (
+          message.checkoutQuoteRevision === options.checkoutQuoteRevision
+            ? { ...message, checkoutQuoteRejected: true } : message
+        )));
+      }
       setErrorMessage(error.message);
     } finally {
       setIsSending(false);
@@ -1470,6 +1492,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         role: message.role,
         text: message.message,
         action: message.metadata?.action,
+        ...checkoutMessageFields(message.metadata),
         imageUrl: message.metadata?.imageUrl,
         privateAttachment: message.metadata?.privateAttachment,
         paymentRequest: message.metadata?.paymentRequest,
@@ -3332,6 +3355,11 @@ function ChatbotView({
   const text = storefrontText(chatLanguage);
   const listRef = useRef(null);
   const [isAwayFromLatest, setIsAwayFromLatest] = useState(false);
+  const currentQuote = activeCheckoutQuote(messages, chatState);
+  function sendQuoteAction(command, message) {
+    if (!currentQuote || message !== currentQuote) return;
+    return onQuickMessage(command, undefined, checkoutButtonOptions(command, message));
+  }
   const paymentMessage = chatState === "completed" && chatOrderId &&
     !messages.some((message) => message.closedPaymentOrderId === chatOrderId) &&
     messages.findLast((message) => message.paymentRequest?.orderId === chatOrderId);
@@ -3430,13 +3458,16 @@ function ChatbotView({
                   && (message.suggestions || []).length > 0 && (
                   <div className="storefront-chat-suggestions">
                     {message.suggestions
-                      .filter((id) => CHAT_SUGGESTIONS[id])
+                      .filter((id) => CHAT_SUGGESTIONS[id]
+                        && (!["confirm-order", "change-order"].includes(id) || message === currentQuote))
                       .map((id) => (
                         <button
                           key={id}
                           type="button"
                           disabled={isSending}
-                          onClick={() => onQuickMessage(CHAT_SUGGESTIONS[id].message)}
+                          onClick={() => (["confirm-order", "change-order"].includes(id)
+                            ? sendQuoteAction(CHAT_SUGGESTIONS[id].message, message)
+                            : onQuickMessage(CHAT_SUGGESTIONS[id].message))}
                         >
                           {text[CHAT_SUGGESTIONS[id].labelKey]}
                         </button>
@@ -3660,7 +3691,7 @@ function ChatbotView({
                 {message.role === "assistant" &&
                   message.action === "confirm-order" && (
                     <div className="storefront-chat-confirmation">
-                      <strong>Confirm order before submission</strong>
+                      <strong>{message === currentQuote ? "Confirm order before submission" : "Previous checkout summary"}</strong>
                       <ChatCartLines
                         lines={message.cartSummary || []}
                         chatLanguage={chatLanguage}
@@ -3678,22 +3709,24 @@ function ChatbotView({
                             .join(", ")}
                         </span>
                       </div>
-                      <div className="storefront-chat-confirmation__actions">
-                        <button
-                          type="button"
-                          onClick={() => onQuickMessage("change order")}
-                          disabled={isSending}
-                        >
-                          Change details
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onQuickMessage("confirm order")}
-                          disabled={isSending}
-                        >
-                          <Check size={15} /> Confirm order
-                        </button>
-                      </div>
+                      {message === currentQuote && (
+                        <div className="storefront-chat-confirmation__actions">
+                          <button
+                            type="button"
+                            onClick={() => sendQuoteAction("change order", message)}
+                            disabled={isSending}
+                          >
+                            Change details
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => sendQuoteAction("confirm order", message)}
+                            disabled={isSending}
+                          >
+                            <Check size={15} /> Confirm order
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
               </div>

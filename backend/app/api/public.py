@@ -17,6 +17,7 @@ from app.services.public_chat_service import (
     claim_public_chat_session,
     get_public_chat_messages,
     resume_public_chat_session,
+    validate_checkout_button,
 )
 from app.services.customer_portal_service import (
     get_customer_order,
@@ -68,22 +69,24 @@ def start_public_chat():
 @limiter.limit("120 per minute", key_func=guest_chat_ip_key, exempt_when=guest_chat_ip_limit_exempt)
 def public_chat_message(session_id):
     session_token = request.headers.get("X-Chat-Session-Token", "")
+    database = get_firestore_client()
+    payload = get_json_object()
     if g.current_user:
+        # Validate a versioned button before claiming can update a linked order.
+        revision = None
+        if "checkoutQuoteRevision" in payload:
+            _, session = authorize_public_chat_session(database, session_id, session_token, allow_closed=True)
+            revision = validate_checkout_button(session, payload)
         claim_public_chat_session(
-            get_firestore_client(),
+            database,
             session_id,
             session_token,
             g.current_user["uid"],
             customer_email=g.current_user.get("email", ""),
+            **({"checkout_quote_revision": revision} if revision is not None else {}),
         )
-    response = answer_public_message(
-        get_firestore_client(),
-        session_id,
-        session_token,
-        get_json_object(),
-    )
+    response = answer_public_message(database, session_id, session_token, payload)
     return _private_json(customer_catalogue(response))
-
 
 @public_blueprint.post("/chat/sessions/<session_id>/images")
 # Uploading costs storage and an outbound request, so it is limited far more

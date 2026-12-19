@@ -15,6 +15,7 @@ from app.services.courier_service import (
     get_courier,
     recommend_couriers,
 )
+from app.services.checkout_quote_revision import require_checkout_quote, stale_checkout_quote
 from app.services.customer_service import get_customer, validate_address
 from app.services.fraud_service import (
     global_fraud_reference,
@@ -342,7 +343,8 @@ def choose_courier(database, business_id, courier_id, weight_grams, district):
     return recommendations[0]["courier"]
 
 
-def create_order(database, business_id, uid, payload, *, customer_contact=None, confirmed_amounts=None):
+def create_order(database, business_id, uid, payload, *, customer_contact=None, confirmed_amounts=None,
+                 checkout_quote_binding=None):
     request_data = validate_order_request(payload)
     business_reference = database.collection("businesses").document(business_id)
     customer_reference = business_reference.collection("customers").document(
@@ -395,6 +397,13 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
 
     @google_firestore.transactional
     def create_in_transaction(current_transaction):
+        if checkout_quote_binding is not None:
+            chat_reference, revision = checkout_quote_binding
+            bound_session = chat_reference.get(transaction=current_transaction).to_dict() or {}
+            if bound_session.get("businessId") != business_id:
+                raise stale_checkout_quote()
+            require_checkout_quote(bound_session, revision)
+
         business_snapshot = business_reference.get(transaction=current_transaction)
         customer_snapshot = customer_reference.get(transaction=current_transaction)
         courier_snapshot = courier_reference.get(transaction=current_transaction)
@@ -859,6 +868,9 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
                 },
             )
 
+        if checkout_quote_binding is not None:
+            # Stock, the order and the one-use authorization commit together.
+            current_transaction.update(chat_reference, {"checkoutQuote": None})
         mark_cache_changed(database, business_id, "orders", current_transaction)
 
     create_in_transaction(transaction)
