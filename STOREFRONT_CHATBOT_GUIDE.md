@@ -1085,15 +1085,11 @@ Found by the seller testing a full catalogue (power banks, smart watches, earbud
 
 Related: the newest-message gate added for 23.6 was removed. Once 23.8 stopped follow-ups carrying a card, nothing could duplicate, and the gate was making the product card vanish from history as soon as the customer asked anything else.
 
-### 23.14 An unanswerable question was a dead end — FIXED
+### 23.14 An unanswerable question or a request for seller contact
 
-**Seen:** "is it waterproof" → *"We don't have information about waterproof capability for the Monster MQT52."* and nothing else. The seller was notified silently; the customer was left with no next step.
+If a product fact is missing, say what the listing does not confirm. Ordinary questions do not automatically notify the seller or promise a callback. On channels that support an explicit handoff, confirm delivery only once the seller-inbox write is verified.
 
-**Fixed as:** `seller_contact_message` appends a handoff — *"One of our agents will contact you shortly about this. If you are in a hurry you can call 0771234567 or message us on WhatsApp: https://wa.me/94771234567."* It runs wherever `notify_seller_attention` fires: the `[NO_DATA]` product answer and the generic fallthrough.
-
-The WhatsApp link is **derived** from the published phone via `normalize_sri_lankan_phone`, so any format the seller typed resolves to the same `wa.me` link and there is no second field to keep in step. A seller with no published number still gets the "we will contact you" half, without a broken link.
-
-When the model answered in the customer's language the handoff is translated separately, because that reply bypasses `respond()`'s translation with `is_translated=True`.
+For direct contact guidance, use only explicitly published shop phone or email fields. The legacy `seller_contact_message` helper delegates to the same public renderer. It does not use private account details, infer a WhatsApp link from a phone, or suggest a handoff when the shop has no published details.
 
 ### 23.15 "More info" gave the wrong product and no card — FIXED
 

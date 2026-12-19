@@ -1078,34 +1078,40 @@ def test_brand_matching_is_whole_word():
     assert find_brand_request("do you have asp cables", products) is None
 
 
-def test_an_unanswerable_question_offers_a_way_to_reach_a_person():
+def test_contact_guidance_offers_only_published_channels_without_promising_a_reply():
     from app.services.public_chat_service import seller_contact_message
 
-    message = seller_contact_message({"phone": "0771234567"})
+    message = seller_contact_message({
+        "publicPhone": "0771234567",
+        "publicEmail": "sales@example.test",
+        "phone": "0700000654",
+        "ownerEmail": "private@example.test",
+    })
 
-    # "We don't have that information" alone is a dead end, and a dead end is
-    # what sends the customer to a competitor.
-    assert "contact you shortly" in message
-    assert "0771234567" in message
-    assert "https://wa.me/94771234567" in message
+    assert message == "Published phone: 0771234567\nPublished email: sales@example.test"
+    assert not any(token in message for token in (
+        "contact you shortly", "inbox", "wa.me", "0700000654", "private@example.test",
+    ))
 
 
-def test_the_whatsapp_link_is_derived_from_the_published_number():
+def test_published_phone_formats_do_not_imply_a_whatsapp_link():
     from app.services.public_chat_service import seller_contact_message
 
-    # Any format the seller typed resolves to the same wa.me link, so it is
-    # not a second field to keep in step.
     for typed in ("0771234567", "+94 77 123 4567", "94771234567"):
-        assert "https://wa.me/94771234567" in seller_contact_message({"phone": typed})
+        message = seller_contact_message({"publicPhone": typed})
+        assert message == f"Published phone: {typed}"
+        assert "wa.me" not in message
 
 
-def test_a_seller_with_no_published_phone_still_gets_a_handoff():
+def test_unpublished_or_invalid_details_do_not_become_contact_or_handoff():
     from app.services.public_chat_service import seller_contact_message
 
-    for business in ({}, {"phone": ""}, {"phone": "not a phone"}):
+    for business in ({}, {"publicPhone": ""}, {"publicPhone": "not a phone"},
+                     {"phone": "0700000654", "email": "private@example.test"},
+                     {"status": "inactive", "publicPhone": "0771234567"}):
         message = seller_contact_message(business)
-        assert "contact you shortly" in message
-        assert "wa.me" not in message
+        assert message == "The shop hasn’t published a contact phone number or email."
+        assert not any(token in message for token in ("contact you shortly", "inbox", "wa.me", "0700000654"))
 
 
 def charging_catalogue():

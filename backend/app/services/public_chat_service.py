@@ -1714,6 +1714,16 @@ def message_is_only_a_product_name(message, product):
     return words <= message_tokens(name)
 
 
+def seller_contact_message(business):
+    """Compatibility entry point for published contact guidance, not a handoff.
+
+    The legacy "phone" key is ambiguous on raw business records. Only explicit
+    public fields can be shown, and a phone does not establish WhatsApp access.
+    """
+    fields = business if isinstance(business, dict) and business.get("status", "active") == "active" else {}
+    return seller_contact_information_reply("en", "any", fields)
+
+
 PRICE_CONSTRAINT_PATTERN = re.compile(
     r"(?:below|under|less than|cheaper than|up to|within|max|maximum|"
     r"above|over|more than|between|"
