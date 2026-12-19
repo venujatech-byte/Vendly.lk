@@ -96,6 +96,9 @@ from app.services.shopping_clarification import (
     variant_detail_text, variant_question,
 )
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
+from app.services.shopping_specific_facts import (
+    answer_specific_fact, is_pre_purchase_technical_question, requested_specific_fact,
+)
 from app.services.storefront_policies import (
     STORE_POLICY_QUESTIONS, is_payment_methods_question, match_store_policy_question,
 )
@@ -3798,6 +3801,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             listing_pick, listing_id = listing_choice(message, listing_slots, listing_tap)
     direct_listing = None
     variant_ask = None
+    specific_ask = None
     if listing_eligible and not (overview_id or whatsapp_button or private_input or listing_pick):
         current_listing_id = ((linked_product_id if new_product_link else None)
                               or session.get("selectedProductId") or session.get("productId"))
@@ -3813,7 +3817,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 product_scope = selected_listing
             if product_scope:
                 variant_ask = variant_question(message, product_scope) if not detail_topic else None
-                if detail_topic or variant_ask:
+                if not (detail_topic or variant_ask):
+                    specific_ask = requested_specific_fact(message)
+                if detail_topic or variant_ask or specific_ask:
                     direct_listing = product_scope
     listing_question = bool(listing_eligible and detail_topic and len(listing_shortlist) > 1
                             and not (direct_listing or session.get("selectedProductId") or session.get("productId")
@@ -4255,10 +4261,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if direct_listing is not None:
         reply_locale = detail_locale or shopping_reply_language(language, message)
         language = "si" if reply_locale == "si-Latn" else reply_locale
+        if variant_ask:
+            answer = variant_detail_text(direct_listing, variant_ask, reply_locale)
+        elif specific_ask:
+            answer = answer_specific_fact(direct_listing, specific_ask, reply_locale)
+        else:
+            answer = listing_detail_text(direct_listing, detail_topic, reply_locale)
         return respond(
-            variant_detail_text(direct_listing, variant_ask, reply_locale) if variant_ask
-            else listing_detail_text(direct_listing, detail_topic, reply_locale), "product-answer",
-            product=direct_listing, selected_product_id=direct_listing["id"], is_translated=True,
+            answer, "product-answer", product=direct_listing,
+            selected_product_id=direct_listing["id"], is_translated=True,
         )
 
     if listing_question or listing_pick:
@@ -6363,7 +6374,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     wants_details = re.search(r"\b(?:dana|dena)\s*ganna\b|දැන\s*ගන්න", lowered_message)
     price_objection = bool(cheaper_request or TOO_EXPENSIVE.search(message))
     dissatisfied = bool(DISLIKES_ITEM.search(message))
-    wants_to_order = not (wants_details or (not new_target and (price_objection or dissatisfied))) and (
+    technical_enquiry = current_state == "browsing" and not whatsapp_button and is_pre_purchase_technical_question(message)
+    wants_to_order = not (wants_details or technical_enquiry or (not new_target and (price_objection or dissatisfied))) and (
         any(phrase in lowered_message for phrase in ORDER_INTENT_PHRASES)
         or intent_is("start_order")
     ) and not intent_is("product_question")

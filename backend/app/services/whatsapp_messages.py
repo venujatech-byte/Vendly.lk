@@ -160,6 +160,31 @@ CONVERSATION_TEXT = {
         "These models have {feature}.", "මේ models වල {feature} තියෙනවා.",
         "இந்தப் பொருட்களில் {feature} இருப்பதாக விற்பனையாளர் குறிப்பிட்டுள்ளார்.",
     ),
+    "listing-charger-brand-unknown": (
+        "The listing doesn’t name a required charger brand.",
+        "අනිවාර්ය charger brand එකක් listing එකේ සඳහන් කරලා නැහැ.",
+        "கட்டாயமாகப் பயன்படுத்த வேண்டிய சார்ஜர் பிராண்டை பட்டியலில் குறிப்பிடவில்லை.",
+    ),
+    "listing-device-connection-unconfirmed": (
+        "I can’t confirm it’ll work with your device until we know which ports are at both ends.",
+        "දෙකෙළවරේ ports මොනවද කියලා දැනගන්නකම් මේක ගැළපෙනවද කියලා තහවුරු කරන්න බැහැ.",
+        "இரு முனைகளிலும் எந்த இணைப்புகள் இருக்கின்றன என்று தெரியாமல், உங்கள் சாதனத்துடன் வேலை செய்யுமா என்று உறுதி செய்ய முடியாது.",
+    ),
+    "listing-cotton-unknown": (
+        "The listing doesn’t say what percentage is cotton.",
+        "Cotton ප්‍රතිශතය listing එකේ සඳහන් කරලා නැහැ.",
+        "பருத்தி எத்தனை சதவீதம் என்று பட்டியலில் குறிப்பிடவில்லை.",
+    ),
+    "listing-box-unknown": (
+        "The listing doesn’t say what comes in the box.",
+        "Box එකේ මොනවද එන්නේ කියලා listing එකේ දාලා නැහැ.",
+        "பெட்டியில் என்ன வரும் என்று பட்டியலில் குறிப்பிடவில்லை.",
+    ),
+    "unlisted-box-part": (
+        "I can’t confirm whether the {part} comes in the box.",
+        "{part} එක box එකේ එනවද කියලා තහවුරු කරන්න බැහැ.",
+        "{part} பெட்டியில் இருக்கிறதா என்று உறுதியாகச் சொல்ல முடியவில்லை.",
+    ),
     "listing-price-choice": (
         "Which one would you like the price for?",
         "මිල දැනගන්න ඕනේ මොන එකේද?",
@@ -391,6 +416,11 @@ ROMANIZED_SHOP_TEXT = {
     "item-quote-stock": "{product} oya ahapu quantity ekata stock confirm karanna ba. E nisa subtotal eka kiyanna ba.",
     "item-quote-subtotal": "{product} × {count}: items tikata {amount}. Delivery eka ekathu karala na.",
     "item-quote-price": "{product} eka {amount}. Delivery eka ekathu karala na.",
+    "listing-charger-brand-unknown": "Aniwarya charger brand ekak listing eke sadahan karala na.",
+    "listing-device-connection-unconfirmed": "Depaththema ports monawada kiyala danaganna kalin galapenawada kiyala confirm karanna ba.",
+    "listing-cotton-unknown": "Cotton percentage eka listing eke sadahan karala na.",
+    "listing-box-unknown": "Box eke monawada enne kiyala listing eke dala na.",
+    "unlisted-box-part": "{part} eka box eke enawada kiyala confirm karanna ba.",
     "listing-price-choice": "Price eka danaganna one mona ekeda?",
     "listing-stock-choice": "Stock balanna one mona ekeda?",
     "listing-option-ambiguous": "{product} eke {option} options kihipayak thiyenawa. Mona SKU ekada one?",
