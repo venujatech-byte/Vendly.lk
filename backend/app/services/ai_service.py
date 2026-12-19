@@ -12,6 +12,7 @@ from flask import current_app, g, has_request_context
 from app.services.listing_specs import (
     FEATURE_PATTERNS, confirmed_concepts, listing_specs, product_spec_support, shopping_concepts,
 )
+from app.services.shopper_language import turn_reply_locale
 from app.services.storefront_policies import CHAT_LENGTHS, CHAT_STYLES, STORE_POLICY_QUESTIONS
 from app.services.text import numeric_values, word_characters
 
@@ -123,6 +124,9 @@ LANGUAGE_NAMES = {"en": "English", "si": "Sinhala", "ta": "Tamil"}
 
 
 def shopping_reply_language(language, question):
+    explicit_locale = turn_reply_locale()
+    if explicit_locale:
+        return explicit_locale
     if (
         language == "si"
         and re.search(r"[A-Za-z]", question)
@@ -1285,7 +1289,7 @@ def translate_chat_message(text, language, *, shopping=False):
     """
     clean_text = str(text or "").strip()
 
-    if not clean_text or language not in CHAT_LANGUAGES or language == "en":
+    if not clean_text or language not in {"si", "si-Latn", "ta"}:
         return text
 
     cache_key = (language, clean_text)
@@ -1293,9 +1297,10 @@ def translate_chat_message(text, language, *, shopping=False):
     if cache_key in _TRANSLATION_CACHE:
         return _TRANSLATION_CACHE[cache_key]
 
+    target = "Romanized Sinhala (Latin script, no Sinhala or Tamil script)" if language == "si-Latn" else LANGUAGE_NAMES[language]
     prompt = (
         f"Translate the shop assistant message below into "
-        f"{LANGUAGE_NAMES[language]}. Return only the translation, with no "
+        f"{target}. Return only the translation, with no "
         "explanation, no quotes around the whole reply and no English version.\n"
         "Leave every proper noun in Latin script exactly as written: product "
         "names, brand names, courier names, district and city names, order "
@@ -1319,6 +1324,10 @@ def translate_chat_message(text, language, *, shopping=False):
         return text
 
     translation = translation.strip()
+    if language == "si-Latn" and re.search(r"[\u0b80-\u0bff\u0d80-\u0dff]", translation):
+        # Avoid caching a wrong-script answer. A failed translation falls
+        # back to the authorized original wording, not a fabricated fact.
+        return text
 
     if len(_TRANSLATION_CACHE) >= _TRANSLATION_CACHE_LIMIT:
         _TRANSLATION_CACHE.clear()

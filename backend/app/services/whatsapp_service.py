@@ -19,9 +19,10 @@ from app.services.speech_service import ALLOWED_AUDIO_TYPES, transcribe_business
 from app.services.order_service import can_report_chat_transfer
 from app.services.public_catalog_service import resolve_short_link
 from app.services.public_chat_service import (
-    answer_public_message, attach_public_chat_image, create_public_chat_session, language_selection,
+    answer_public_message, attach_public_chat_image, create_public_chat_session,
     save_chat_message, submit_chat_payment,
 )
+from app.services.shopper_language import coarse_language, parse_reply_request
 from app.services.whatsapp_connection_service import seller_whatsapp_config
 from app.services.whatsapp_messages import (
     GREETINGS, LANGUAGES, _buttons, conversation_text, format_reply, language_prompt,
@@ -286,15 +287,18 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
     # A language choice is a preference, never a name, address or checkout instruction.
     # An inline "answer in Tamil" must reach the storefront with the
     # customer's actual product question. Only the entire choice is an action.
-    language = action.get("language") or language_selection(body)
+    reply_request = parse_reply_request(body)
+    choice_locale = action.get("language") or (reply_request.locale if not reply_request.question else None)
+    language = coarse_language(choice_locale)
     if language in LANGUAGES:
         database.collection("publicChatSessions").document(session_id).update({"language": language})
         return {
             "fallback": {
                 "en": "I’ll reply in English. Ask me about a product or type 'Show products'.",
                 "si": "මම සිංහලෙන් පිළිතුරු දෙන්නම්. ඔබට අවශ්‍ය නිෂ්පාදනය ගැන අහන්න.",
+                "si-Latn": "Me parata Singlish walin kiyannam. Oyata ona product eka gana ahanna.",
                 "ta": "நான் தமிழில் பதிலளிப்பேன். உங்களுக்குத் தேவையான பொருளைப் பற்றி கேளுங்கள்.",
-            }[language],
+            }[choice_locale],
             "preserveMenu": not action.get("language"),
         }
     if session.get("newWhatsAppChat") and body.casefold().strip(" !.?") in GREETINGS:
@@ -346,7 +350,13 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
         # controls to a message that was only asking how checkout works.
         reply = {"fallback": text, "preserveMenu": True}
     else:
-        reply = format_reply(response, text, body, storefront, action)
+        # Only card presentation uses the one-turn script; stored/API language stays "si".
+        card_response = (
+            {**response, "language": "si-Latn"}
+            if not action and reply_request.locale == "si-Latn" and response.get("language") == "si"
+            else response
+        )
+        reply = format_reply(card_response, text, body, storefront, action)
     if response.get("action") == "order-confirmed" and order.get("items"):
         if isinstance(reply, str):
             reply = {"fallback": reply}

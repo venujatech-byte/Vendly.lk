@@ -267,3 +267,51 @@ def test_worker_with_superseded_sender_lease_cannot_checkpoint_or_send(pilot, mo
     send.assert_not_called()
     event, = (data for path, data in store.documents.items() if "/whatsappEvents/" in path)
     assert event["state"] == "processing"
+
+
+@pytest.mark.parametrize("channel", ["whatsapp", "messenger"])
+def test_channel_reply_language_does_not_consume_inline_shopping_question(pilot, monkeypatch, channel):
+    from app.services import public_chat_service
+    from test_chat_conversation import catalogue
+
+    app, _, send = pilot
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Synthetic seller"}, "products": catalogue(),
+    })
+    question = "GM2 Pro Earbuds eka stock thiyenawada? Singlish walin reply karanna."
+    client = app.test_client()
+    if channel == "messenger":
+        result = messenger_event(client, monkeypatch, "reply-language-inline", {"text": question})
+        text = send.call_args.kwargs["json"]["message"]["text"]
+    else:
+        result = _signed_post(client, WEBHOOK, {"object": "whatsapp_business_account", "entry": [
+            {"changes": [_wa_change([_wa_message("reply-language-inline", text={"body": question})])]},
+        ]})
+        text = send.call_args.kwargs["json"]["interactive"]["body"]["text"]
+    assert result.status_code == 200
+    assert "GM2 Pro Earbuds" in text and "stock thiyenawa" in text
+    assert not public_chat_service.SINHALA_SCRIPT.search(text)
+
+
+def test_singlish_directive_cannot_change_the_next_message_in_the_same_meta_batch(pilot, monkeypatch):
+    from app.services import public_chat_service
+    from test_chat_conversation import catalogue
+
+    app, store, send = pilot
+    monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {
+        "business": {"name": "Synthetic seller"}, "products": catalogue(),
+    })
+    messages = [
+        _wa_message("style-1", text={"body": "GM2 Pro Earbuds eka stock thiyenawada? Reply in Singlish."}),
+        _wa_message("style-2", text={"body": "GM2 Pro Earbuds එක තියෙනවද?"}),
+    ]
+    result = _signed_post(app.test_client(), WEBHOOK, {"object": "whatsapp_business_account", "entry": [
+        {"changes": [_wa_change(messages)]},
+    ]})
+    assert result.status_code == 200
+    first, second = [call.kwargs["json"]["interactive"]["body"]["text"] for call in send.call_args_list]
+    assert "stock thiyenawa" in first
+    assert "තියෙනවා" in second
+    session, = [data for path, data in store.documents.items()
+                if path.startswith("publicChatSessions/") and path.count("/") == 1]
+    assert session["language"] == "si"

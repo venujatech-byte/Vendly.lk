@@ -1,7 +1,6 @@
 import hashlib
 import hmac
 import re
-import unicodedata
 import secrets
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -99,6 +98,10 @@ from app.services.shopping_clarification import (
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
 from app.services.shopping_specific_facts import (
     answer_specific_fact, is_pre_purchase_technical_question, requested_specific_fact,
+)
+from app.services.shopper_language import (
+    coarse_language, isolated_reply_locale, language_selection as language_selection, parse_reply_request,
+    requested_language, set_turn_reply_locale, turn_reply_locale,
 )
 from app.services.storefront_policies import (
     STORE_POLICY_QUESTIONS, is_payment_methods_question, match_store_policy_question,
@@ -645,64 +648,6 @@ GREETING_LANGUAGES = {"en", "si", "ta"}
 
 SINHALA_SCRIPT = re.compile(r"[඀-෿]")
 TAMIL_SCRIPT = re.compile(r"[஀-௿]")
-
-# Listing language is a product detail, not a reply preference. Only a
-# standalone choice or a directive addressed to the assistant overrides
-# ordinary script/intent detection.
-LANGUAGE_LABELS = {
-    "en": ("english", "ඉංග්‍රීසි", "ஆங்கிலம்", "ஆங்கில"),
-    "si": (
-        "sinhala", "sinhalese", "සිංහල", "සිංහලෙන්", "சிங்களம்", "சிங்கள",
-        "singlish", "romanized sinhala", "romanised sinhala", "sinhala in english letters",
-    ),
-    "ta": ("tamil", "தமிழ்", "தமிழில்", "දෙමළ"),
-}
-
-LANGUAGE_SELECTIONS = {
-    " ".join(word_characters(phrase).split()): language
-    for language, labels in LANGUAGE_LABELS.items()
-    for label in labels
-    for phrase in (label, f"in {label}", f"{label} please",
-                   f"in {label} please", f"please {label}", f"please in {label}")
-}
-LANGUAGE_SELECTIONS.update({
-    "සිංහලෙන් කියන්න": "si",
-    "sinhalen kiyanna": "si",
-    "singlish walin kiyanna": "si",
-    "தமிழில் பதில் சொல்லுங்கள்": "ta",
-})
-_LANGUAGE_BY_LABEL = {
-    label: language for language, labels in LANGUAGE_LABELS.items() for label in labels
-}
-_LANGUAGE_LABEL_PATTERN = "|".join(
-    re.escape(label) for label in sorted(_LANGUAGE_BY_LABEL, key=len, reverse=True)
-)
-_LANGUAGE_DIRECTIVE = re.compile(
-    r"(?:^|[\r\n]|[,.?!;:]\s+)"
-    r"(?:(?:please|(?:can|could|would)\s+you)\s+)?"
-    r"(?:reply|answer|respond|speak|write|switch)\s+(?:in|to)\s+"
-    rf"(?P<label>{_LANGUAGE_LABEL_PATTERN})(?:\s+please)?"
-    r"(?=\s*(?:$|[,.?!;:]))",
-)
-
-
-def language_selection(message):
-    """Return the language only when the entire message is a preference."""
-    text = " ".join(word_characters(message).split())
-    if text in LANGUAGE_SELECTIONS:
-        return LANGUAGE_SELECTIONS[text]
-    directive = _LANGUAGE_DIRECTIVE.fullmatch(text)
-    return _LANGUAGE_BY_LABEL[directive["label"]] if directive else None
-
-
-def requested_language(message):
-    selected = language_selection(message)
-    if selected:
-        return selected
-    text = unicodedata.normalize("NFC", str(message)).casefold().strip()
-    directive = _LANGUAGE_DIRECTIVE.search(text)
-    return _LANGUAGE_BY_LABEL[directive["label"]] if directive else None
-
 
 def conversation_language(message, current_language, detected_language=None, *, allow_ai=True):
     """Decide which language to answer one customer message in.
@@ -3508,6 +3453,7 @@ def _answer_chat_receipt_amount(database, session_reference, session, draft, mes
 _PRIVATE_CHAT_TEXT = re.compile(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", re.I)
 
 
+@isolated_reply_locale
 def answer_public_message(database, session_id, provided_token, payload, *,
                           whatsapp_product_id=None, whatsapp_button=False):
     session_snapshot, session = authorize_public_chat_session(
@@ -3549,6 +3495,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     current_state = session.get("state", "browsing")
     private_reply = current_state in PRIVATE_REPLY_STATES or current_state.startswith("editing-draft-")
     private_input = bool(_PRIVATE_CHAT_TEXT.search(message))
+    original_message = message
+    if not whatsapp_button and current_state in {"browsing", "clarifying-scope", "completed", "quoting-district"}:
+        reply_request = parse_reply_request(message)
+        if reply_request.locale:
+            set_turn_reply_locale(reply_request.locale)
+            if reply_request.question:
+                message = reply_request.question
     parcel_estimate = None
     if (current_state in {"browsing", "quoting-district"} and session.get("status") != "completed"
             and not (private_reply or private_input or session.get("orderId") or
@@ -3584,7 +3537,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     save_chat_message(
         session_snapshot.reference,
         "customer",
-        message,
+        original_message,
         session=session,
         remember_for_ai=not (private_reply or private_input or parcel_estimate),
     )
@@ -3596,7 +3549,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             database,
             session_snapshot.reference,
             session["businessId"],
-            message,
+            original_message,
             reason="ai-paused",
         )
         return {
@@ -3937,15 +3890,21 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             detected_language = "en"
     # Two-word feature questions such as "ENC thiyenawada" have a clear language signal.
     short_romanized = len(shopping_words) >= 2 and bool(shopping_words & {"thiyenawada", "tiyenawada", "tiyenwda", "thiyenwda", "puluwanda"})
-    language = session.get("language", "en") if whatsapp_button else conversation_language(
-        message,
-        "si" if short_romanized else session.get("language", "en"),
-        detected_language,
-        allow_ai=comparison_index is None and not item_quote and not (
-            private_reply or checkout_reply or explicit_payment_policy or private_input
-            or listing_question or listing_pick or listing_repair or direct_listing
-        ),
-    )
+    preferred_locale = turn_reply_locale()
+    if whatsapp_button:
+        language = session.get("language", "en")
+    elif preferred_locale:
+        language = coarse_language(preferred_locale)
+    else:
+        language = conversation_language(
+            message,
+            "si" if short_romanized else session.get("language", "en"),
+            detected_language,
+            allow_ai=comparison_index is None and not item_quote and not (
+                private_reply or checkout_reply or explicit_payment_policy or private_input
+                or listing_question or listing_pick or listing_repair or direct_listing
+            ),
+        )
 
     def intent_is(*names):
         return ai_intent.get("intent") in names
@@ -3987,6 +3946,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "show-reviews", "show-store-location", "prompt-product",
         }
         localized_message = response_message
+        translation_locale = preferred_locale or language
         if not is_translated:
             # Only send known checkout prompts, with real fields still replaced by placeholders.
             safe_checkout_prompt = shopping_ai_enabled and (
@@ -3998,13 +3958,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             if safe_checkout_prompt:
                 g.whatsapp_shopping = True
                 try:
-                    localized_message = translate_chat_message(response_message, language, shopping=True)
+                    localized_message = translate_chat_message(response_message, translation_locale, shopping=True)
                 finally:
                     g.whatsapp_shopping = whatsapp_shopping
             elif shopping_translation:
-                localized_message = translate_chat_message(response_message, language, shopping=True)
+                localized_message = translate_chat_message(response_message, translation_locale, shopping=True)
             else:
-                localized_message = translate_chat_message(response_message, language)
+                localized_message = translate_chat_message(response_message, translation_locale)
         if private_values:
             # Restore checkout details locally after translating the surrounding text.
             markers = re.compile("|".join(re.escape(marker) for marker in private_values))
@@ -4144,7 +4104,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if is_meta_chat and not preserve_checkout:
             if offer_seller:
                 changes["whatsappPendingHandoff"] = {
-                    "question": message, "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20),
+                    "question": original_message, "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20),
                 }
             elif session.get("whatsappPendingHandoff"):
                 changes["whatsappPendingHandoff"] = None
@@ -4309,7 +4269,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
 
     if direct_listing is not None:
-        reply_locale = detail_locale or shopping_reply_language(language, message)
+        reply_locale = preferred_locale or detail_locale or shopping_reply_language(language, message)
         language = "si" if reply_locale == "si-Latn" else reply_locale
         if variant_ask:
             answer = variant_detail_text(direct_listing, variant_ask, reply_locale)
@@ -4340,8 +4300,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if listing_question or listing_pick:
         topic = detail_topic if listing_question else listing_pending["topic"]
         reply_locale = (
-            detail_locale or shopping_reply_language(language, message)
-            if listing_question else listing_pending["locale"]
+            preferred_locale or (detail_locale or shopping_reply_language(language, message)
+                                 if listing_question else listing_pending["locale"])
         )
         locale_code = "si" if reply_locale == "si-Latn" else reply_locale
         language = locale_code
