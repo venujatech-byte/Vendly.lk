@@ -133,6 +133,7 @@ from app.services.public_order_payment_read import (
 )
 from app.services.text import optional_text, required_text, word_characters
 from app.services.public_seller_contact import seller_contact_information_reply, seller_contact_information_request
+from app.services.public_shop_hours import ordinary_shop_hours_locale, public_shop_hours_reply
 from app.services.review_service import (
     list_public_product_reviews,
     list_public_seller_reviews,
@@ -3982,6 +3983,25 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
                           session=session, remember_for_ai=False)
         return {"message": reply, **metadata, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") == "active"
+            and not (session.get("aiPaused") or session.get("orderId") or session.get("orderIds")
+                     or receipt_draft or private_input or private_reply or existing_order_number
+                     or transfer_question or policy_question or parcel_estimate or whatsapp_button
+                     or whatsapp_product_id or payload.get("overviewProductId") or payload.get("productCode"))
+            and session.get("checkoutQuote") is None and "checkoutQuoteRevision" not in payload
+            and (hours_locale := ordinary_shop_hours_locale(message))):
+        stored = session.get("replyLocale")
+        locale = turn_reply_locale() or (
+            stored if hours_locale == "en" and stored in {"en", "si", "si-Latn", "ta"} else hours_locale
+        )
+        reply = public_shop_hours_reply(database, session["businessId"], locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message,
+                          session=session, remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                          session=session, remember_for_ai=False)
+        return {**metadata, "message": reply, "readOnlyMenu": True}
 
     payment_purchase = (transfer_question or policy_question) and explicit_payment_purchase(message)
     if (current_state == "browsing" and session.get("status") != "completed"
