@@ -26,9 +26,24 @@ _OTHER_REQUEST = re.compile(
 )
 
 
+# A bare “pay” is not a payment-status cue: keep this common phrasing
+# whole-turn and optionally allow only an explicit order reference. The
+# storefront's already-linked, completed-order checks still authorize reads.
+_LEFT_TO_PAY = re.compile(
+    r"how much is left to pay"
+    r"(?: (?:on|for) (?:(?:my|this) )?order(?: (?:vd|vwb)[- ]?[0-9]+)?)?"
+    r" ?[.?？]?",
+    re.I,
+)
+
+
 def asks_order_payment_status(message):
-    return bool(_PAYMENT.search(message) and _READ.search(message) and _QUESTION.search(message)
-                and not _OTHER_REQUEST.search(message))
+    if _OTHER_REQUEST.search(message):
+        return False
+    return bool(
+        _LEFT_TO_PAY.fullmatch(" ".join(message.split()))
+        or (_PAYMENT.search(message) and _READ.search(message) and _QUESTION.search(message))
+    )
 
 
 _TEXT = {
