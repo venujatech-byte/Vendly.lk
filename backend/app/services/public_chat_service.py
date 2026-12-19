@@ -56,6 +56,9 @@ from app.services.chat_payment_service import (
     parse_chat_transfer_amount,
     stage_chat_receipt,
 )
+from app.services.conditional_delivery_policy import (
+    delivery_policy_locale, delivery_policy_reply, delivery_policy_request,
+)
 from app.services.courier_service import (
     district_display_name,
     district_first_kg_price,
@@ -3599,6 +3602,28 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                           session=session, remember_for_ai=False,
                           session_updates={"replyLocale": locale})
         return {"message": reply, **metadata}
+
+    if (current_state in {"browsing", "clarifying-scope", "quoting-district"}
+            and session.get("status") != "completed"
+            and not (session.get("aiPaused") or session.get("orderId") or existing_order_number
+                     or private_reply or private_input or whatsapp_button or whatsapp_product_id
+                     or payload.get("overviewProductId") or explicit_payment_purchase(message)
+                     or is_cancel_order_request(message))
+            and (delivery_policy := delivery_policy_request(message))):
+        # A published policy is not a quote or an authorization to change the
+        # delivery draft. Use only this seller's typed public timing field.
+        published = (session_catalog(database, session)["business"].get("storefrontPolicyAnswers") or {}).get(
+            "deliveryTime"
+        )
+        locale = delivery_policy_locale(message, preferred=turn_reply_locale(),
+                                       stored=session.get("replyLocale") or session.get("language", "en"))
+        if (reply := delivery_policy_reply(delivery_policy, published, locale)) is not None:
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message,
+                              session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
 
     whatsapp_webhook = is_meta_chat and has_request_context() and getattr(g, "whatsapp_pilot", False)
     shopping_ai_enabled = whatsapp_webhook and (
