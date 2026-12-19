@@ -189,7 +189,7 @@ function host(t, products = fixtureProducts, options = {}) {
     render();
   };
   const setAmount = (value) => {
-    find((n)=>n.type==="input" && n.props.step==="0.01").onChange({target:{value}});render();
+    find((n)=>n.type==="input" && n.props.min==="0.01").onChange({target:{value}});render();
   };
   const attach = (name="seller-fixture-slip.jpg") => {
     find((n)=>n.props.type==="file").onChange({target:{files:[{name}]}});render();
@@ -326,7 +326,8 @@ test("Paid waits for explicitly valid positive cents; malformed, blank, zero, an
   h.file[0].finish(imageData);await save;
   assert.equal(h.saved.length,1);
   assert.equal(h.saved[0][1].paymentMethod,"deposit");
-  assert.equal(h.saved[0][1].depositAmount,0.01);
+  assert.equal(h.saved[0][1].staffPaymentReview.receivedMinor,1);
+  assert.equal("depositAmount" in h.saved[0][1],false);
   assert.equal(h.saved[0][1].receiptImage,imageData);
 });
 
@@ -338,7 +339,8 @@ test("Paid in full sends only the current optional proof, without classifying an
   assert.equal(h.file[0].input.name,"valid-paid-slip.jpg");
   h.file[0].finish(imageData);await save;
   assert.equal(h.saved[0][1].paymentMethod,"paid");
-  assert.equal(h.saved[0][1].depositAmount,0);
+  assert.equal(h.saved[0][1].staffPaymentReview.receivedMinor,h.saved[0][1].staffPaymentReview.totalMinor);
+  assert.equal("depositAmount" in h.saved[0][1],false);
   assert.equal(h.saved[0][1].receiptImage,imageData);
 });
 
@@ -409,7 +411,7 @@ test("same buyer's intentional proof survives a fresh district quote but never s
   assert.equal(h.saved[0][1].deliveryAddress.district,"Kandy");
   assert.equal(h.saved[0][1].courierId,"courier-b");
   assert.equal(h.saved[0][1].receiptImage,imageData);
-  assert.equal(h.saved[0][1].depositAmount,33.57);
+  assert.equal(h.saved[0][1].staffPaymentReview.receivedMinor,3357);
 });
 
 test("a delayed file read from a closed review cannot create an order or change a reopened draft",async(t)=>{
@@ -434,12 +436,12 @@ test("Paid in full uses the displayed cents even when the quoted total is 0.1 + 
   const h=host(t,[low]);await h.start();h.add(low.name);await settleSellerRate(h,"courier-a",20);h.submitForm();
   h.choosePayment("Money already received");await settleSellerRate(h,"courier-a",20);
   h.button("Paid in full").onClick();h.render();
-  const amount=h.find(n=>n.type==="input"&&n.props.step==="0.01");
+  const amount=h.find(n=>n.type==="input"&&n.props.min==="0.01");
   assert.equal(amount.value,"0.30");
   assert.equal(h.button("Create order").disabled,false);
   await h.button("Create order").onClick();
   assert.equal(h.saved[0][1].paymentMethod,"paid");
-  assert.equal(h.saved[0][1].depositAmount,0);
+  assert.equal(h.saved[0][1].staffPaymentReview.receivedMinor,30);
   assert.deepEqual(h.file,[]);
 });
 
@@ -605,4 +607,96 @@ test("a retained customer-stage Close uses the actual order phase even before re
   await running;h.render();
   assert.equal(h.saved.length,1);assert.equal(h.created.length,0);
   assert.deepEqual(h.checked,[true]);
+});
+
+test("the reviewed route input uses exact displayed line, discount, courier, district, and received cents", async t=>{
+  const priced = product("Authoritative display option", 675);
+  priced.sizes[0].sellingPriceMinor = 7551;
+  const h = host(t,[priced]);
+  await h.start(); h.add(priced.name); await settleSellerRate(h,"courier-a",1922); h.submitForm();
+  h.choosePayment("Money already received"); await settleSellerRate(h,"courier-a",1922);
+  h.find(n=>n.props["aria-label"]==="Discount amount").onChange({target:{value:"1.13"}}); h.render();
+  h.setAmount("73.09");
+  assert.match(words(h.tree()),/LKR 93\.60 total less LKR 73\.09 already paid/);
+  await h.button("Create order").onClick();
+  assert.equal(h.saved.length,1);
+  const [,body] = h.saved[0];
+  assert.equal(body.paymentMethod,"deposit");
+  assert.equal("discountAmount" in body,false); assert.equal("depositAmount" in body,false);
+  assert.deepEqual(body.staffPaymentReview,{
+    currency:"LKR",courierId:"courier-a",district:"Colombo",
+    lines:[{productId:priced.id,variantId:priced.sizes[0].id,quantity:1,unitPriceMinor:7551,unitWeightGrams:675}],
+    subtotalMinor:7551,discountMinor:113,deliveryFeeMinor:1922,taxMinor:0,totalMinor:9360,receivedMinor:7309,
+  });
+});
+
+test("changed staff rate refreshes the amount, revokes old click and file, requires explicit fresh review, and keeps the known buyer", async t=>{
+  let called = 0;
+  const h=host(t,fixtureProducts,{
+    createCustomer:()=>({id:"fixture-known-new-customer",name:"Synthetic buyer"}),
+    createStaffOrder:(_id,body)=>{
+      if (++called !== 1) return {order:{id:"new-reviewed-order"},receiptStatus:"not-requested"};
+      const {receivedMinor, ...seen} = body.staffPaymentReview;
+      throw Object.assign(new Error("The order was not saved."),{
+        code:"staff_payment_review_changed",status:409,
+        details:{staffOrderRejected:true,currentReview:{
+          ...seen, totalMinor:seen.totalMinor+1003, deliveryFeeMinor:seen.deliveryFeeMinor+1001,
+          subtotalMinor:seen.subtotalMinor+2,
+          lines:seen.lines.map(line=>({...line,unitPriceMinor:line.unitPriceMinor+2,unitWeightGrams:1002})),
+        }},
+      });
+    },
+  });
+  await h.start(); h.chooseBuyer(""); await readyPositiveSlip(h);
+  h.button("Paid in full").onClick();h.render();
+  const original=h.button("Create order").onClick;
+  const pending=original();h.file[0].finish(imageData);await pending;
+  await original(); // no render: the previously captured click cannot repeat the POST.
+  assert.equal(h.saved.length,1);assert.equal(h.customerWrites.length,1);assert.deepEqual(h.created,[]);
+  h.render();
+  assert.match(words(h.tree()),/The order was not saved.*enter what you actually received/);
+  assert.doesNotMatch(words(h.tree()),/current-fictional-slipped-image\.png/);
+  assert.equal(h.button("Create order").disabled,true);
+  h.tick();assert.deepEqual(h.requested.at(-1).args,["fixture-shop",1002,"Colombo"]);
+  h.requested.at(-1).resolve([rate("receipt-courier",3388)]);await flush();h.render();
+  assert.equal(h.button("Create order").disabled,true);
+  assert.equal(h.find(n=>n.type==="input"&&n.props.min==="0.01").value,"0");
+  assert.equal(h.saved.length,1);assert.equal(h.file.length,1);
+  const oldReceived=h.saved[0][1].staffPaymentReview.receivedMinor;
+  h.setAmount((oldReceived/100).toFixed(2));await h.button("Create order").onClick();h.render();
+  assert.equal(h.customerWrites.length,1);
+  const [first, second]=h.saved.map(([,body])=>body);
+  assert.equal(first.customerId,"fixture-known-new-customer");
+  assert.equal(second.customerId,first.customerId);
+  assert.equal(second.staffPaymentReview.totalMinor,first.staffPaymentReview.totalMinor+1003);
+  assert.equal(second.staffPaymentReview.receivedMinor,oldReceived);
+  assert.equal(second.paymentMethod,"deposit");
+  assert.equal("receiptImage" in second,false);
+  assert.equal(h.file.length,1);assert.equal(h.created.length,1);
+});
+
+test("a stale response with a different variant or destination cannot update the current seller review", async t=>{
+  const h=host(t,fixtureProducts,{createStaffOrder:(_id,body)=>{
+    const {receivedMinor,...seen}=body.staffPaymentReview;
+    throw Object.assign(new Error("The order was not saved. Select the correct exact item again."),{
+      code:"staff_payment_review_changed",status:409,
+      details:{staffOrderRejected:true,currentReview:{...seen, district:"Kandy"}},
+    });
+  }});
+  await prepareReview(h); await choosePaid(h);
+  h.setAmount("12.34"); await h.button("Create order").onClick();h.render();
+  assert.match(words(h.tree()),/Select the correct exact item again/);
+  assert.equal(h.saved.length,1);assert.equal(h.created.length,0);
+  h.tick();
+  assert.equal(h.requested.at(-1).args[2],"Colombo");
+});
+
+test("a positive stage cannot confirm an unsupported fractional discount as a rounded reviewed amount", async t=>{
+  const h=host(t);
+  await prepareReview(h);await choosePaid(h);
+  h.find(n=>n.props["aria-label"]==="Discount amount").onChange({target:{value:"0.013"}});h.render();
+  assert.equal(h.button("Paid in full").disabled,true);
+  assert.equal(h.button("Create order").disabled,true);
+  await h.button("Create order").onClick();
+  assert.equal(h.saved.length,0);assert.equal(h.customerWrites.length,0);
 });

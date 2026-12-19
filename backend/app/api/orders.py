@@ -17,6 +17,7 @@ from app.services.order_service import (
 )
 from app.services.cache_revision_service import get_cache_revision
 from app.services.analytics_service import bump_analytics_version
+from app.services.staff_order_payment_review import ORDER_MANAGEMENT_ROLES, invalid_staff_payment_review
 
 
 orders_blueprint = Blueprint("orders", __name__, url_prefix="/api/v1")
@@ -72,11 +73,25 @@ def _unknown_staff_order_outcome():
 
 @orders_blueprint.post("/businesses/<business_id>/orders")
 @require_firebase_user
-@require_business_member("owner", "admin", "order_manager", permission="orders:manage")
+@require_business_member(*ORDER_MANAGEMENT_ROLES, permission="orders:manage")
 def add_order(business_id):
+    return _add_order(business_id)
+
+
+@orders_blueprint.post("/businesses/<business_id>/orders/reviewed-payment")
+@require_firebase_user
+@require_business_member(*ORDER_MANAGEMENT_ROLES, permission="orders:manage")
+def add_reviewed_payment_order(business_id):
+    # A separate endpoint cannot fall through to an old deployment's
+    # unguarded create route if the frontend is upgraded first.
+    return _add_order(business_id, require_payment_review=True)
+
+
+def _add_order(business_id, *, require_payment_review=False):
     payload = dict(get_json_object())
     receipt = payload.pop("receiptImage", "")
-    staff_outcome = payload.pop("staffOrderOutcome", None) == "receipt-v1"
+    staff_outcome = payload.pop("staffOrderOutcome", None) == "receipt-v1" or require_payment_review
+    payment_review = payload.pop("staffPaymentReview", None) if require_payment_review else None
     committed = False
 
     def mark_committed():
@@ -84,19 +99,25 @@ def add_order(business_id):
         committed = True
 
     try:
+        if require_payment_review and not isinstance(payment_review, dict):
+            raise invalid_staff_payment_review()
         order = create_order(
             get_firestore_client(),
             business_id,
             g.current_user["uid"],
             payload,
             **({"on_committed": mark_committed} if staff_outcome else {}),
+            **({"staff_payment_review": payment_review} if require_payment_review else {}),
         )
     except Exception as error:
         if not staff_outcome:
             raise
         # Domain rejections before commit are safe to correct. The service's
         # post-commit read is not: the route doesn't know the saved order ID.
-        if not committed and isinstance(error, ApiError) and error.status_code in {400, 404, 409, 422}:
+        if not committed and isinstance(error, ApiError) and (
+            error.status_code in {400, 404, 409, 422}
+            or (require_payment_review and error.status_code == 403 and error.code == "permission_denied")
+        ):
             body = api_error_payload(error)
             body["error"]["details"] = {
                 **(error.details if isinstance(error.details, dict) else {}),

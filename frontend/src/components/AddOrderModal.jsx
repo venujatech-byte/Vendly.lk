@@ -23,7 +23,10 @@ import { createStaffOrder } from "../services/orderService";
 import { auth } from "../firebase/firebase";
 import { getReadCacheSession } from "../services/readCache";
 import { getProducts } from "../services/productService";
-import { sellerOrderWeightGrams, usableSellerCourierQuotes } from "../services/sellerOrderQuote";
+import {
+  minorToSellerDecimal, readChangedStaffReview, sellerMinorLabel, sellerOrderMoneyMinor,
+  sellerOrderPaymentReview, sellerOrderWeightGrams, usableSellerCourierQuotes,
+} from "../services/sellerOrderQuote";
 import ModalShell from "./ModalShell";
 import OrderReceipt from "./OrderReceipt";
 import "./AddOrderModal.css";
@@ -45,11 +48,8 @@ function money(amount) {
 }
 
 function paidAmountInMinorUnits(value, totalMinor) {
-  const text = value.trim();
-  if (!Number.isSafeInteger(totalMinor) || !/^(?:[0-9]+(?:\.[0-9]{1,2})?|\.[0-9]{1,2})$/.test(text)) return null;
-  const [whole, fraction = ""] = text.split(".");
-  const amount = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-  return Number.isSafeInteger(amount) && amount > 0 && amount <= totalMinor ? amount : null;
+  const amount = sellerOrderMoneyMinor(value);
+  return Number.isSafeInteger(totalMinor) && amount !== null && amount > 0 && amount <= totalMinor ? amount : null;
 }
 
 function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onCheckOrders = onClose }) {
@@ -207,23 +207,23 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onChe
 
   const deliveryFee = selectedQuote ? selectedQuote.deliveryFeeMinor / 100 : null;
   const total = deliveryFee === null ? null : Math.max(0, subtotal - discount + deliveryFee);
-  const totalMinor = total === null ? null : Math.round(total * 100);
-  // Paid must describe money the seller explicitly says they received. Use
-  // whole cents to distinguish a real partial deposit from total payment.
-  const recordedAmountMinor = paymentMethod === "paid" ? paidAmountInMinorUnits(depositAmount, totalMinor) : null;
-  const paidAmount = (recordedAmountMinor ?? 0) / 100;
+  const paidReview = useMemo(() => (paymentMethod === "paid"
+    ? sellerOrderPaymentReview(items, selectedQuote, district, discountAmount)
+    : null), [paymentMethod, items, selectedQuote, district, discountAmount]);
+  const totalMinor = paymentMethod === "paid" ? paidReview?.totalMinor ?? null : null;
+  const recordedAmountMinor = paidAmountInMinorUnits(depositAmount, totalMinor);
   const partialPayment = recordedAmountMinor !== null && recordedAmountMinor < totalMinor;
   const invalidPaidAmount = paymentMethod === "paid" && recordedAmountMinor === null;
   const canConfirm = Boolean(selectedQuote) && !invalidPaidAmount;
-  const balanceDue = totalMinor === null ? null : (totalMinor - (recordedAmountMinor ?? 0)) / 100;
+  const balanceDueMinor = totalMinor === null ? null : totalMinor - (recordedAmountMinor ?? 0);
 
   // Keep the exact submitted controls current while file/customer requests
   // are pending. A closed/reopened form is a different submission.
   const submission = useMemo(() => (
     draftReady && isCheckoutOpen && selectedQuote
-      ? { selectedQuote, customer, customerId, discountAmount, depositAmount, receiptFile, privateNote, source }
+      ? { selectedQuote, paidReview, customer, customerId, discountAmount, depositAmount, receiptFile, privateNote, source }
       : null
-  ), [modalScope, draftReady, isCheckoutOpen, selectedQuote, customer, customerId, discountAmount, depositAmount, receiptFile, privateNote, source]);
+  ), [modalScope, draftReady, isCheckoutOpen, selectedQuote, paidReview, customer, customerId, discountAmount, depositAmount, receiptFile, privateNote, source]);
   useLayoutEffect(() => {
     currentSubmission.current = submission;
     return () => { currentSubmission.current = null; };
@@ -306,6 +306,7 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onChe
         const row = {
           ...variant,
           variantId: vId,
+          productId: selectedProduct.id,
           productName: selectedProduct.name,
           sellingPrice: variant.sellingPrice ?? selectedProduct.sellingPrice ?? 0,
           image: variant.imageUrl || selectedProduct.images?.[0] || "",
@@ -411,10 +412,11 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onChe
           ? "paid"
           : partialPayment ? "deposit" : paymentMethod,
         paymentPending: paymentMethod === "pending",
-        depositAmount: partialPayment ? paidAmount : 0,
+        ...(recordedAmountMinor !== null
+          ? { staffPaymentReview: { ...submission.paidReview, receivedMinor: recordedAmountMinor } }
+          : { depositAmount: 0, discountAmount }),
         ...(receiptDataUrl ? { receiptImage: receiptDataUrl } : {}),
         source,
-        discountAmount,
         privateNote,
       }, isCurrent);
     } catch (error) {
@@ -435,9 +437,32 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onChe
           setCustomers((current) => [createdCustomer, ...current.filter((row) => row.id !== createdCustomer.id)]);
           setCustomerId(createdCustomer.id);
         }
-        setErrorMessage(error?.message || "Check the details and try again.");
+        const reviewChanged = error?.status === 409 && error?.code === "staff_payment_review_changed";
+        const changedReview = reviewChanged
+          ? readChangedStaffReview(error.details.currentReview, submission.paidReview) : null;
         setPosting(null);
-        setIsCheckoutOpen(false);
+        if (reviewChanged) {
+          setReceiptFile(null);
+          setDepositAmount("0");
+          retryQuote();
+        }
+        if (changedReview) {
+          // A drifted review is not authority to re-use a received amount,
+          // a slip, or a prior Create button. Get rates for the current units
+          // and require a fresh, explicit review of the amount received.
+          const changedLines = new Map(changedReview.lines.map((line) => [line.variantId, line]));
+          setItems((current) => current !== items ? current : current.map((item) => {
+            const line = changedLines.get(item.variantId);
+            return {
+              ...item, sellingPriceMinor: line.unitPriceMinor, sellingPrice: line.unitPriceMinor / 100,
+              weightGrams: line.unitWeightGrams,
+            };
+          }));
+          setErrorMessage("The order was not saved. Review the updated amounts and enter what you actually received.");
+        } else {
+          setErrorMessage(error?.message || "Check the details and try again.");
+          setIsCheckoutOpen(false);
+        }
       } else {
         stopForUnconfirmedResult();
       }
@@ -813,19 +838,24 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onChe
 
           <div className="order-summary__items">
             <strong className="order-summary__section-title"><Package size={13} /> Order items <em>{items.length}</em></strong>
-            {items.map((item) => (
-              <div key={item.variantId} className="order-summary__item-row">
-                <span><strong>{item.productName}{item.size ? ` · ${item.size}` : ""}</strong><small className="mono">{item.sku} · {item.quantity} × {money(item.sellingPrice)}</small></span>
-                <strong>{money(item.sellingPrice * item.quantity)}</strong>
-              </div>
-            ))}
+            {items.map((item, index) => {
+              const reviewedLine = paidReview?.lines[index];
+              return (
+                <div key={item.variantId} className="order-summary__item-row">
+                  <span><strong>{item.productName}{item.size ? ` · ${item.size}` : ""}</strong><small className="mono">{item.sku} · {item.quantity} × {reviewedLine ? sellerMinorLabel(reviewedLine.unitPriceMinor) : money(item.sellingPrice)}</small></span>
+                  <strong>{reviewedLine ? sellerMinorLabel(reviewedLine.unitPriceMinor * item.quantity) : money(item.sellingPrice * item.quantity)}</strong>
+                </div>
+              );
+            })}
           </div>
 
           <div className="order-summary__totals">
-            <div><span>Items subtotal</span><strong>{money(subtotal)}</strong></div>
-            <label><span>Discount</span><span className="order-summary__discount">− <input aria-label="Discount amount" type="number" min="0" max={subtotal} value={discountAmount} onChange={(event) => setDiscountAmount(event.target.value)} /></span></label>
-            <div><span>Delivery fee {selectedQuote && <small className="order-summary__confirmed"><CheckCircle2 size={10} /> Quoted</small>}</span><strong>{selectedQuote ? money(deliveryFee) : "Unavailable"}</strong></div>
-            <div className="order-summary__total"><strong>Order total</strong><strong>{selectedQuote ? money(total) : "Unavailable"}</strong></div>
+            <div><span>Items subtotal</span><strong>{paidReview ? sellerMinorLabel(paidReview.subtotalMinor) : money(subtotal)}</strong></div>
+            <label><span>Discount</span><span className="order-summary__discount">− <input aria-label="Discount amount" type="number" min="0" max={subtotal} step={paymentMethod === "paid" ? "0.01" : undefined} value={discountAmount} onChange={(event) => setDiscountAmount(event.target.value)} /></span></label>
+            <div><span>Delivery fee {selectedQuote && <small className="order-summary__confirmed"><CheckCircle2 size={10} /> Quoted</small>}</span><strong>{selectedQuote ? sellerMinorLabel(selectedQuote.deliveryFeeMinor) : "Unavailable"}</strong></div>
+            <div className="order-summary__total"><strong>Order total</strong><strong>{paymentMethod === "paid"
+              ? (paidReview ? sellerMinorLabel(totalMinor) : "Unavailable")
+              : (selectedQuote ? money(total) : "Unavailable")}</strong></div>
           </div>
 
           {/* The same three states the storefront uses, so an order typed in
@@ -860,8 +890,8 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onChe
                 <input
                   type="number"
                   min="0.01"
-                  max={totalMinor === null ? undefined : totalMinor / 100}
-                  disabled={!selectedQuote}
+                  max={totalMinor === null ? undefined : minorToSellerDecimal(totalMinor)}
+                  disabled={!paidReview}
                   aria-describedby={selectedQuote && invalidPaidAmount ? "seller-paid-amount-help" : undefined}
                   step="0.01"
                   value={depositAmount}
@@ -869,13 +899,14 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onChe
                 />
               </label>
               <button type="button" disabled={!selectedQuote || !(totalMinor > 0)}
-                onClick={() => totalMinor > 0 && setDepositAmount((totalMinor / 100).toFixed(2))}>
+                onClick={() => totalMinor > 0 && setDepositAmount(minorToSellerDecimal(totalMinor))}>
                 Paid in full
               </button>
               {selectedQuote && invalidPaidAmount && (
                 <small id="seller-paid-amount-help">{totalMinor > 0
                   ? "Enter the amount received, up to the order total, with no more than two decimal places."
-                  : "There is no amount to record as paid for this order."}</small>
+                  : paidReview ? "There is no amount to record as paid for this order."
+                    : "Check the item prices, delivery fee and discount before recording payment."}</small>
               )}
               <label className="order-summary__receipt">
                 <span>Payment receipt</span>
@@ -892,19 +923,22 @@ function AddOrderModal({ isOpen, businessId, business, onClose, onCreated, onChe
             </div>
           )}
 
-          {paidAmount > 0 && (
+          {recordedAmountMinor !== null && (
             <div className="order-summary__balance">
               <span>Balance to collect</span>
-              <strong>{money(balanceDue)}</strong>
-              <small>{money(total)} total less {money(paidAmount)} already paid</small>
+              <strong>{sellerMinorLabel(balanceDueMinor)}</strong>
+              <small>{sellerMinorLabel(totalMinor)} total less {sellerMinorLabel(recordedAmountMinor)} already paid</small>
             </div>
           )}
+          {errorMessage && <p role="alert" className="order-dialog__error">{errorMessage}</p>}
         </div>
         <footer>
           <button type="button" onClick={() => setIsCheckoutOpen(false)}>Back to items</button>
           <div className="order-summary__submit">
             <span role={selectedQuote ? undefined : "status"}>{selectedQuote
-              ? (paidAmount > 0 ? `Collect ${money(balanceDue)}` : money(total)) : quoteLabel}</span>
+              ? (recordedAmountMinor !== null ? `Collect ${sellerMinorLabel(balanceDueMinor)}`
+                : paymentMethod === "paid" ? (paidReview ? sellerMinorLabel(totalMinor) : "Review unavailable")
+                  : money(total)) : quoteLabel}</span>
             {canRetryQuote && <button type="button" onClick={retryQuote}>Retry rates</button>}
             <button type="button" onClick={createConfirmedOrder} disabled={isSaving || !canConfirm}>{isSaving ? "Creating..." : "Create order"}</button>
           </div>

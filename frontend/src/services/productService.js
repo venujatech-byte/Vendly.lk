@@ -38,6 +38,7 @@ export function mapProductForInventory(product) {
           stockAvailable: variant.stockAvailable ?? 0,
           costPrice: minorUnitsToAmount(variant.costPriceMinor ?? product.costPriceMinor),
           sellingPrice: minorUnitsToAmount(variant.sellingPriceMinor ?? product.sellingPriceMinor),
+          sellingPriceMinor: variant.sellingPriceMinor ?? product.sellingPriceMinor,
           imageUrl: variant.imageUrl ?? "",
         }))
       : [
@@ -52,6 +53,7 @@ export function mapProductForInventory(product) {
             stockAvailable: product.availableStock ?? 0,
             costPrice: minorUnitsToAmount(product.costPriceMinor),
             sellingPrice: minorUnitsToAmount(product.sellingPriceMinor),
+            sellingPriceMinor: product.sellingPriceMinor,
             imageUrl: (product.media ?? [])[0]?.url || "",
           },
         ],

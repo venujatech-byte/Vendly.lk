@@ -33,6 +33,14 @@ from app.services.analytics_service import stream_report_snapshots
 from app.services.cache_revision_service import mark_cache_changed
 from app.services.numbers import money_to_minor_units, non_negative_integer
 from app.services.product_service import stock_status
+from app.services.staff_order_payment_review import (
+    AMOUNT_KEYS,
+    compare_staff_payment_review,
+    require_current_staff_order_member,
+    require_staff_courier_price,
+    require_staff_variant_amounts,
+    validate_staff_payment_review,
+)
 from app.services.text import optional_text, required_text
 from app.services.warranty import warranty_snapshot
 
@@ -350,8 +358,21 @@ def choose_courier(database, business_id, courier_id, weight_grams, district):
 
 
 def create_order(database, business_id, uid, payload, *, customer_contact=None, confirmed_amounts=None,
-                 checkout_quote_binding=None, register_checkout_customer=False, on_committed=None):
+                 checkout_quote_binding=None, register_checkout_customer=False, on_committed=None,
+                 staff_payment_review=None):
     request_data = validate_order_request(payload)
+    expected_staff_review = None
+    reviewed_received_minor = None
+    if staff_payment_review is not None:
+        if confirmed_amounts is not None or checkout_quote_binding is not None or customer_contact is not None:
+            raise ValueError("Staff payment review cannot be combined with a public checkout")
+        expected_staff_review, reviewed_received_minor = validate_staff_payment_review(
+            staff_payment_review, request_data, payload,
+        )
+        confirmed_amounts = {key: expected_staff_review[key] for key in AMOUNT_KEYS}
+        request_data["discountMinor"] = expected_staff_review["discountMinor"]
+        if request_data["paymentMethod"] == "deposit":
+            request_data["depositMinor"] = reviewed_received_minor
     business_reference = database.collection("businesses").document(business_id)
     customer_reference = business_reference.collection("customers").document(
         request_data["customerId"],
@@ -385,6 +406,8 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
             raise ApiError("variant_not_found", "A selected product is unavailable.", 404)
 
         variant = snapshot.to_dict()
+        if expected_staff_review is not None:
+            require_staff_variant_amounts(variant)
         preliminary_variants.append(variant)
         preliminary_weight += variant.get("weightGrams", 0) * item["quantity"]
 
@@ -418,6 +441,10 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
                 raise stale_checkout_quote()
             require_checkout_quote(bound_session, revision)
 
+        if expected_staff_review is not None:
+            require_current_staff_order_member(
+                business_reference.collection("members").document(uid).get(transaction=current_transaction),
+            )
         business_snapshot = business_reference.get(transaction=current_transaction)
         customer_snapshot = customer_reference.get(transaction=current_transaction)
         courier_snapshot = courier_reference.get(transaction=current_transaction)
@@ -512,6 +539,8 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
             variant = variant_snapshot.to_dict()
             product = product_snapshots[variant["productId"]].to_dict()
             quantity = requested_item["quantity"]
+            if expected_staff_review is not None:
+                require_staff_variant_amounts(variant)
             unit_price_minor = variant.get("sellingPriceMinor", 0)
             line_total_minor = unit_price_minor * quantity
             line_weight_grams = variant.get("weightGrams", 0) * quantity
@@ -558,6 +587,8 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
                 422,
             )
 
+        if expected_staff_review is not None:
+            require_staff_courier_price(courier_data, delivery_address["district"], total_weight_grams)
         delivery_fee_minor = calculate_delivery_fee(
             courier_data,
             total_weight_grams,
@@ -579,7 +610,12 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
             }
             if "courierId" in confirmed_amounts:
                 current_amounts["courierId"] = courier_snapshot.id
-            if current_amounts != confirmed_amounts:
+            if expected_staff_review is not None:
+                compare_staff_payment_review(
+                    expected_staff_review, current_amounts, items, request_data, business, delivery_address,
+                    tax_minor=tax_minor, total_minor=total_minor, amounts_changed=current_amounts != confirmed_amounts,
+                )
+            elif current_amounts != confirmed_amounts:
                 raise ApiError(
                     "checkout_quote_changed",
                     "The order price needs your confirmation.",
@@ -695,7 +731,9 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
             raise ApiError("invalid_deposit", "Deposit cannot exceed the order total.", 422)
 
         paid_amount_minor = (
-            0
+            reviewed_received_minor
+            if reviewed_received_minor is not None
+            else 0
             if request_data["paymentPending"]
             else total_minor
             if request_data["paymentMethod"] == "paid"

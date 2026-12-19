@@ -92,3 +92,31 @@ test("guarded create needs the same current private scope and a valid typed resu
   assert.deepEqual([saved.order.id,saved.receiptStatus],["fixture-confirmed-order","unconfirmed"]);
   assert.equal(h.sends.length,2);
 });
+
+test("reviewed positive order has its own path and cannot fall back if an older server lacks it",async t=>{
+  const h=harness(t,()=>"fictional-current",
+    n=> n===1 ? Response.json({error:{code:"not_found"}},{status:404})
+      : Response.json({order:{id:"old-zero-mode"},receiptAttachment:{status:"not-requested"}},{status:201}));
+  const positive={paymentMethod:"paid",paymentPending:false,staffPaymentReview:{receivedMinor:2551}};
+  await assert.rejects(createStaffOrder("fixture-shop",positive,()=>true),{status:404});
+  assert.equal(h.sends.length,1);
+  assert.match(h.sends[0].url,/fixture-shop\/orders\/reviewed-payment$/);
+  assert.equal(h.sends[0].body.staffPaymentReview.receivedMinor,2551);
+  assert.deepEqual(h.tokens,[false]);
+  await assert.rejects(createStaffOrder("fixture-shop",{paymentMethod:"paid",paymentPending:false},()=>true),/Review the received payment/);
+  assert.equal(h.sends.length,1);
+  await createStaffOrder("fixture-shop",{paymentMethod:"paid",paymentPending:true},()=>true);
+  assert.match(h.sends[1].url,/fixture-shop\/orders$/);
+});
+
+test("reviewed deposit does not retry a stale authentication or apparent network failure",async t=>{
+  const h=harness(t,()=>"fictional-current",n=>{
+    if(n===2) throw new Error("fictional timeout after send");
+    return loginRejection();
+  });
+  const deposit={paymentMethod:"deposit",paymentPending:false,staffPaymentReview:{receivedMinor:1}};
+  await assert.rejects(createStaffOrder("fixture-shop",deposit,()=>true),{status:401});
+  await assert.rejects(createStaffOrder("fixture-shop",deposit,()=>true),/fictional timeout/);
+  assert.deepEqual(h.tokens,[false,false]);assert.equal(h.sends.length,2);
+  assert.ok(h.sends.every(row=>row.url.endsWith("/orders/reviewed-payment")));
+});

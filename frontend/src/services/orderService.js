@@ -168,7 +168,11 @@ export async function createOrder(businessId, orderData) {
 }
 
 export async function createStaffOrder(businessId, orderData, requestIsCurrent) {
-  const response = await apiRequest(`/businesses/${businessId}/orders`, {
+  const positivePayment = orderData.paymentPending !== true
+    && ["paid", "deposit"].includes(orderData.paymentMethod);
+  if (positivePayment && !orderData.staffPaymentReview) throw new Error("Review the received payment before creating the order.");
+  const path = `/businesses/${businessId}/orders${positivePayment ? "/reviewed-payment" : ""}`;
+  const response = await apiRequest(path, {
     method: "POST",
     body: { ...orderData, staffOrderOutcome: "receipt-v1" },
     retryInvalidToken: false,
