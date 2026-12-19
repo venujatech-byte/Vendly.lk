@@ -81,6 +81,7 @@ from app.services.order_service import (
     update_order,
     update_order_status,
 )
+from app.services.local_order_confirmation import placed_order_text
 from app.services.private_order_change_reply import order_change_text
 from app.services.private_payment_reply import (
     bank_details_for_display, bank_transfer_question, confirmed_bank_transfer_text, details_after_checkout,
@@ -409,6 +410,14 @@ PAYMENT_CHOICE_PHRASES = (
         "courier ekata", "බඩුව ලැබෙන විට", "මුදලින්", "delivery ekata",
     )),
 )
+
+
+def confirms_chat_order(message, customer_draft):
+    """Use the existing exact checkout confirmation, not a model verdict."""
+    confirmation = message.strip().casefold().rstrip(" .!")
+    if customer_draft.get("explicitConfirmationRequired"):
+        return confirmation in {"confirm order", "submit order", "තහවුරු කරන්න", "உறுதிப்படுத்து"}
+    return confirmation in CONFIRMATION_PHRASES or confirmation in {"yes, confirm now", "yes, confirm order"}
 
 
 def chat_payment_method(customer_draft):
@@ -3522,7 +3531,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         session.get("state") == "choosing-order-merge"
         and (wants_to_merge_orders(message) or wants_separate_order(message))
     )
-    private_input = private_payment_input or order_change_input or bool(_PRIVATE_CHAT_TEXT.search(message))
+    # An exact checkout confirmation is local; even a transaction re-quote
+    # must not send the shopper's calculated amounts for model translation.
+    deterministic_confirmation = session.get("state") == "awaiting-confirmation" and confirms_chat_order(
+        message, session.get("customerDraft") or {},
+    )
+    private_input = (private_payment_input or order_change_input or deterministic_confirmation
+                     or bool(_PRIVATE_CHAT_TEXT.search(message)))
     if has_request_context():
         g.shopping_private_input = private_input
 
@@ -6482,10 +6497,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     # Contact collection is deterministic so invalid details never reach orders.
     if current_state == "awaiting-confirmation":
-        confirmation = lowered_message.rstrip(" .!")
-        confirms_order = confirmation in CONFIRMATION_PHRASES or confirmation in {"yes, confirm now", "yes, confirm order"}
-        if customer_draft.get("explicitConfirmationRequired"):
-            confirms_order = confirmation in {"confirm order", "submit order", "තහවුරු කරන්න", "உறுதிப்படுத்து"}
+        confirms_order = confirms_chat_order(message, customer_draft)
         # Whole words only. As a substring, "no" matches "now", so "yes,
         # confirm now" used to be read as a rejection and wiped the draft.
         changes_order = bool(
@@ -6574,13 +6586,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     "confirm-order",
                     next_state="awaiting-confirmation" if cart_summary else "browsing",
                 )
-            response_message = translate_chat_message(
-                f"Your order {order['orderNumber']} was placed successfully. "
-                f"Items subtotal: LKR {order['subtotalMinor'] / 100:,.2f}, "
-                f"delivery: LKR {order['deliveryFeeMinor'] / 100:,.2f}, total: "
-                f"LKR {order['totalAmountMinor'] / 100:,.2f}.",
-                language,
+            ack_locale = payment_reply_locale(
+                message, stored=session.get("replyLocale") or language, preferred=preferred_locale,
             )
+            language = coarse_language(ack_locale)
+            response_message = placed_order_text(order, ack_locale)
             save_chat_message(
                 session_snapshot.reference,
                 "assistant",
@@ -6590,6 +6600,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     "orderId": order["id"],
                     "language": language,
                 },
+                remember_for_ai=False,
             )
             session_snapshot.reference.update(
                 {
