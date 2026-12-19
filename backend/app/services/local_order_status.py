@@ -1,6 +1,7 @@
 """Local replies from an already authorized order, without model localization."""
 
 import re
+import unicodedata
 
 
 _STATUS_REQUEST = re.compile(
@@ -23,6 +24,34 @@ _EXCLUDED_SUFFIX = re.compile(r"^\s*(?:එක\s+ගැන\s+අහන්නේ\s
 _CHANGE_REQUEST = re.compile(r"\b(?:change|edit|modify|update|correct|replace|cancel)\b", re.I)
 _SINGLISH = re.compile(r"\b(?:mage\s+order|order\s+eka|koheda|kohomada|thaththwaya)\b", re.I)
 _ENGLISH_QUESTION = re.compile(r"^(?:where|what|when|has|is|can|please|track|check)\b", re.I)
+# Whole read-shaped questions about an order already linked to this chat.
+# Requiring an order/parcel noun and keeping the clause bounded separates a
+# private status read from a general delivery fee, stock, or payment question.
+_EN_ORDER = r"(?:my|this|the)\s+(?:order|parcel|package)"
+_SI_ORDER = r"(?:(?:මගේ|මේ)\s+)?(?:ඇණවුම(?:ේ)?|ඕඩර් එක|order එක|පාර්සලය|පාර්සල් එක)"
+_SINGLISH_ORDER = r"(?:(?:mage|me)\s+)?(?:order|parcel|package)\s+ek(?:a|e)"
+_TA_ORDER = r"(?:(?:என்|எனது|இந்த)\s+)?(?:ஆர்டர்|ஆர்டரின்|ஆர்டரை|பார்சல்|பார்சலை|பொதி)"
+_DELIVERY_READ = [
+    ("en", "arrival", rf"when (?:will|should|does|is)\s+{_EN_ORDER}\s+(?:(?:expected|due) to\s+)?"
+                     r"(?:arrive|come|reach me|be delivered)|"
+                     rf"will\s+{_EN_ORDER}\s+(?:arrive|come|be delivered)\s+(?:today|tomorrow)"),
+    ("en", "status", rf"(?:has|was)\s+{_EN_ORDER}\s+(?:been\s+)?(?:given|handed)(?:\s+over)?\s+"
+                    r"to (?:the\s+)?courier"),
+    ("si", "arrival", rf"{_SI_ORDER}\s+(?:(?:කවද්ද|කවදාද|කීයට)\s+(?:එන්නේ|ලැබෙන්නේ)|"
+                     r"(?:එන්නේ|ලැබෙන්නේ)\s+(?:කවද්ද|කවදාද|කීයට)|(?:අද|හෙට)\s+(?:එයිද|එනවද|ලැබෙයිද))"),
+    ("si", "status", rf"{_SI_ORDER}\s+(?:(?:දැන්|තාම)\s+)?(?:කුරියර් එකට දීලාද|කුරියර් එකට භාර දීලාද|"
+                    r"(?:ට්‍රැකින්|ට්‍රැකින්ග්|වේබිල්) අංකය (?:කියන්න|මොකක්ද))"),
+    ("si-Latn", "arrival", rf"{_SINGLISH_ORDER}\s+(?:(?:kawadda|kawadada)\s+(?:enne|enawada|labenne)|"
+                          r"(?:enne|labenne)\s+(?:kawadda|kawadada)|(?:ada|heta)\s+(?:enawada|enava da|labeyi da))"),
+    ("si-Latn", "status", rf"{_SINGLISH_ORDER}\s+(?:(?:dan|thama)\s+)?(?:courier ekata (?:dunna|dila)(?:\s+thiyena)?\s*da"
+                         r"|(?:tracking|waybill) number eka (?:denna|mokakda))"),
+    ("ta", "arrival", rf"{_TA_ORDER}\s+(?:(?:எப்போது|எப்போ|எந்த நாளில்)\s+(?:வரும்|கிடைக்கும்|வந்து சேரும்)|"
+                     r"(?:இன்று|நாளை)\s+(?:வருமா|கிடைக்குமா|வந்து சேருமா))"),
+    ("ta", "status", rf"{_TA_ORDER}\s+(?:கூரியருக்கு (?:கொடுத்து விட்டார்களா|கொடுத்துவிட்டார்களா|ஒப்படைத்தார்களா)"
+                    r"|(?:கண்காணிப்பு|டிராக்கிங்|வேபில்) (?:எண்|எண்ணை(?:ச்)?)\s+(?:என்ன|சொல்லுங்கள்|கூறுங்கள்))"),
+]
+_DELIVERY_READ = [(locale, kind, re.compile(pattern, re.I)) for locale, kind, pattern in _DELIVERY_READ]
+
 _LIVE_STATES = {"confirmed", "packed", "shipped", "delivered"}
 
 _TEXT = {
@@ -44,6 +73,7 @@ _TEXT = {
         "total": "Order total: {amount}.", "courier": "Courier: {name}.", "waybill": "Waybill number: {reference}.",
         "estimate-one": "The courier’s recorded estimate is about {days} working day from dispatch.",
         "estimate-many": "The courier’s recorded estimate is about {days} working days from dispatch.",
+        "arrival-unknown": "I don’t have a confirmed arrival date.",
     },
     "si": {
         "verify-initial": "ඇණවුම{reference} බලන්න, ඒක දාද්දී දුන්නු ජංගම දුරකථන අංකය එවන්න.",
@@ -63,6 +93,7 @@ _TEXT = {
         "total": "ඇණවුමේ එකතුව: {amount}.", "courier": "කුරියර් සේවාව: {name}.", "waybill": "වේබිල් අංකය: {reference}.",
         "estimate-one": "යැවීමෙන් පසු වැඩ කරන දවසක් පමණ ගත වන බව කුරියර් සටහනේ සඳහන්.",
         "estimate-many": "යැවීමෙන් පසු වැඩ කරන දවස් {days}ක් පමණ ගත වන බව කුරියර් සටහනේ සඳහන්.",
+        "arrival-unknown": "එන දවස හරියටම තහවුරු කරන්න බැහැ.",
     },
     "si-Latn": {
         "verify-initial": "Order eka{reference} balanna, eka daddi dunna mobile number eka ewanna.",
@@ -82,6 +113,7 @@ _TEXT = {
         "total": "Order eke total eka: {amount}.", "courier": "Courier: {name}.", "waybill": "Waybill number eka: {reference}.",
         "estimate-one": "Courier record eke estimate eka dispatch karata passe working day {days}k wage.",
         "estimate-many": "Courier record eke estimate eka dispatch karata passe working days {days}k wage.",
+        "arrival-unknown": "Enna dawasa hariyatama kiyanna ba.",
     },
     "ta": {
         "verify-initial": "ஆர்டரை{reference} பார்க்க, அதைச் செய்தபோது கொடுத்த மொபைல் எண்ணை அனுப்புங்கள்.",
@@ -101,9 +133,19 @@ _TEXT = {
         "total": "ஆர்டரின் மொத்தம்: {amount}.", "courier": "கூரியர்: {name}.", "waybill": "Waybill எண்: {reference}.",
         "estimate-one": "கூரியர் பதிவின் மதிப்பீடு: அனுப்பியதிலிருந்து சுமார் {days} வேலை நாள்.",
         "estimate-many": "கூரியர் பதிவின் மதிப்பீடு: அனுப்பியதிலிருந்து சுமார் {days} வேலை நாட்கள்.",
+        "arrival-unknown": "சரியாக எந்த நாளில் வரும் என்று உறுதியாகச் சொல்ல முடியாது.",
     },
 }
 _KNOWN_STATES = _LIVE_STATES | {"needs-confirmation", "returned", "cancelled"}
+
+
+def linked_delivery_status_question(text):
+    """Recognize a narrow local dispatch, tracking, or arrival question."""
+    if len(text) > 140:
+        return None
+    text = unicodedata.normalize("NFC", text).replace("’", "'")
+    text = " ".join(text.split()).rstrip(" .!?？")
+    return next(((locale, kind) for locale, kind, pattern in _DELIVERY_READ if pattern.fullmatch(text)), None)
 
 
 def is_linked_status_question(text, *, named=False):
@@ -149,7 +191,7 @@ def _saved_label(value):
     return ""
 
 
-def recorded_order_status_text(order, locale, *, multiple=False):
+def recorded_order_status_text(order, locale, *, multiple=False, arrival_requested=False):
     text = _TEXT.get(locale, _TEXT["en"])
     if multiple:
         return text["multiple"]
@@ -183,4 +225,6 @@ def recorded_order_status_text(order, locale, *, multiple=False):
     days = courier_snapshot.get("averageDeliveryDays") if isinstance(courier_snapshot, dict) else None
     if status == "shipped" and type(days) is int and 0 < days <= 365:
         parts.append(text["estimate-one" if days == 1 else "estimate-many"].format(days=days))
+    if arrival_requested and status not in {"delivered", "returned", "cancelled"}:
+        parts.append(text["arrival-unknown"])
     return " ".join(parts)

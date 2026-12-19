@@ -114,7 +114,8 @@ from app.services.public_catalog_service import (
     public_product,
 )
 from app.services.local_order_status import (
-    is_linked_status_question, order_status_locale, order_verification_text, recorded_order_status_text,
+    is_linked_status_question, linked_delivery_status_question, order_status_locale, order_verification_text,
+    recorded_order_status_text,
     status_reference_excluded,
 )
 from app.services.public_order_payment_read import asks_order_payment_status, order_payment_message
@@ -648,7 +649,8 @@ def order_information_message(order):
     return " ".join(parts)
 
 
-def linked_order_status_reply(database, reference, session, original_message, question, *, preferred=None):
+def linked_order_status_reply(database, reference, session, original_message, question, *,
+                              preferred=None, delivery_read=None):
     matches = list(ORDER_NUMBER_PATTERN.finditer(question))
     numbers = {match.group(1).replace(" ", "-").upper() for match in matches
                if not status_reference_excluded(question, match.start(), match.end())}
@@ -664,8 +666,9 @@ def linked_order_status_reply(database, reference, session, original_message, qu
                     .collection("orders").document(session["orderId"]).get())
         order = snapshot.to_dict() if snapshot.exists else None
     locale = order_status_locale(question, stored=session.get("replyLocale") or session.get("language", "en"),
-                                preferred=preferred)
-    reply = recorded_order_status_text(order, locale, multiple=ambiguous)
+                                preferred=preferred or (delivery_read[0] if delivery_read else None))
+    reply = recorded_order_status_text(order, locale, multiple=ambiguous,
+                                       arrival_requested=bool(delivery_read and delivery_read[1] == "arrival"))
     state = session["state"]
     metadata = {
         "action": "show-order-info", "language": coarse_language(locale), "state": state,
@@ -3604,13 +3607,20 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         status_request = parse_reply_request(message)
         question = status_request.question or message
         named_only = ORDER_NUMBER_PATTERN.fullmatch(question.strip().rstrip(".?!？"))
-        if ((is_linked_status_question(question, named=bool(ORDER_NUMBER_PATTERN.search(question))) or named_only)
-                and (not receipt_amount_pending or is_order_enquiry(question))
+        delivery_read = linked_delivery_status_question(question)
+        linked_status = delivery_read or named_only or is_linked_status_question(
+            question, named=bool(ORDER_NUMBER_PATTERN.search(question)),
+        )
+        if (linked_status and (not receipt_amount_pending or delivery_read or is_order_enquiry(question))
                 and not bank_transfer_question(question)):
             status_reply = linked_order_status_reply(
                 database, session_snapshot.reference, session, message, question, preferred=status_request.locale,
+                delivery_read=delivery_read,
             )
             if status_reply is not None:
+                if delivery_read and receipt_amount_pending:
+                    # Keep an in-progress receipt's signed channel controls.
+                    return {**status_reply, "readOnlyMenu": True}
                 return status_reply
             # Do not give unlinked identifiers to the model on the route to phone verification.
             private_input = True
