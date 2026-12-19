@@ -110,15 +110,34 @@ def provider_credentials(settings, task="answer", fallback=False):
 
 CHAT_LANGUAGES = {"en", "si", "ta"}
 
-# The model replies in the customer's language, so the chat service cannot spot
-# "I don't know" by matching English phrases. It ends every answer with one of
-# these markers instead, and the marker is stripped before the customer sees it.
-#
-# It is a forced choice between two markers rather than "append this one when
-# unsure", because an optional marker gets over-applied: the model appended it
-# to answers it had fully answered, which paged the seller for nothing.
+# Keep shopping reply status independent of the language used for the reply.
+# Product/recommendation code appends one marker after checking the model's
+# separate missing flag. Legacy catalogue prose may supply one terminal footer.
 MISSING_FACT_MARKER = "[NO_DATA]"
 ANSWERED_MARKER = "[ANSWERED]"
+_REPLY_STATUS_MARKERS = (MISSING_FACT_MARKER, ANSWERED_MARKER)
+
+
+def _has_reply_status_marker(text):
+    return any(marker in text for marker in _REPLY_STATUS_MARKERS)
+
+
+def _checked_plain_reply(text):
+    # Customer-facing provider prose must not contain application status tokens.
+    return None if text and _has_reply_status_marker(text) else text
+
+
+def _checked_catalogue_prose(text):
+    # Legacy catalogue prose can carry one whitespace-separated footer. Keep
+    # accepting marker-free prose, but don't let a body substring report status.
+    parts = text.rsplit(maxsplit=1) if text else []
+    if parts and parts[-1] in _REPLY_STATUS_MARKERS:
+        body = parts[0] if len(parts) == 2 else ""
+        if not body:  # A bare uncertainty is useful; a bare success can't answer anything.
+            return text if parts[-1] == MISSING_FACT_MARKER else None
+        return text if not _has_reply_status_marker(body) else None
+    return _checked_plain_reply(text)
+
 
 LANGUAGE_NAMES = {"en": "English", "si": "Sinhala", "ta": "Tamil"}
 
@@ -382,7 +401,7 @@ def shopping_context_prompt(*, classify=False):
 
 def generate_general_answer(question, language):
     # A general question needs no seller catalogue, order data or account access.
-    return request_ai_text(
+    reply = request_ai_text(
         f"{language_instruction(language)} Give a useful, accurate chat reply in up to "
         "four short sentences. Use everyday language. You are Vendly's shopping assistant. "
         "Answer ordinary factual questions using general knowledge. Don't make claims about "
@@ -392,6 +411,7 @@ def generate_general_answer(question, language):
         max_tokens=800,
         shopping=True,
     )
+    return _checked_plain_reply(reply)
 
 
 def _answer_product_facts(question, product):
@@ -748,12 +768,14 @@ def _known_features_grounded(answer, question, passages, product):
 def _checked_answer(result, context, question, language, other_products=None, *, product=None):
     if not result or not isinstance(result.get("answer"), str) or type(result.get("missing")) is not bool:
         return None
-    answer = result["answer"].strip()
+    answer = _checked_plain_reply(result["answer"].strip())
+    if not answer:
+        return None
     evidence = result.get("evidence")
     # Only the facts in this request count as evidence, excluding history and the customer's message.
     rows = [context, *(catalogue_entry(item, shopping_evidence_terms(question)) for item in (other_products or []))]
     passages = _verified_evidence(evidence, rows)
-    if not answer or passages is None:
+    if passages is None:
         return None
 
     # A missing capability cannot be ruled out just because a related spec was found.
@@ -778,8 +800,8 @@ def _checked_answer(result, context, question, language, other_products=None, *,
         return None
     script = {"ta": r"[\u0b80-\u0bff]", "si": r"[\u0d80-\u0dff]"}.get(reply_language)
     if script and not re.search(script, answer):
-        translated = translate_chat_message(answer, language, shopping=True)
-        if not re.search(script, translated) or numeric_values(translated) != numeric_values(answer):
+        translated = _checked_plain_reply(translate_chat_message(answer, language, shopping=True))
+        if not translated or not re.search(script, translated) or numeric_values(translated) != numeric_values(answer):
             return None
         answer = translated
     if context["name"]:
@@ -952,10 +974,12 @@ def generate_catalogue_answer(
         shopping=True,
     )
     if not raw or not rows:
-        return raw
+        return _checked_catalogue_prose(raw)
     result = parse_json_object(raw)
     if result is None:
-        return None if raw.lstrip().startswith(("{", "[{", "```")) else raw
+        if raw.lstrip().startswith(("{", "[{", "```")):
+            return None
+        return _checked_catalogue_prose(raw)
     ids = result.get("productIds")
     allowed = {row["productId"] for row in rows}
     if (not isinstance(ids, list) or not ids or len(ids) > len(rows)
@@ -1025,11 +1049,14 @@ def generate_comparison_answer(products, language="en"):
     if len(products or []) < 2:
         return None
 
-    return request_ai_text(
+    reply = request_ai_text(
         comparison_prompt(products, language),
         max_tokens=1500,
         shopping=True,
     )
+    return _checked_plain_reply(reply)
+
+
 # The last provider failure, so the dashboard can show that the chatbot has
 # quietly dropped back to simplified English replies. A log line is only read
 # by someone already looking; a seller has no other way to find out.
@@ -1294,8 +1321,12 @@ def translate_chat_message(text, language, *, shopping=False):
 
     cache_key = (language, clean_text)
 
-    if cache_key in _TRANSLATION_CACHE:
-        return _TRANSLATION_CACHE[cache_key]
+    cached = _TRANSLATION_CACHE.get(cache_key)
+    if cached is not None:
+        if _checked_plain_reply(cached) is not None:
+            return cached
+        # Stale provider text may predate the reserved-marker check.
+        _TRANSLATION_CACHE.pop(cache_key, None)
 
     target = "Romanized Sinhala (Latin script, no Sinhala or Tamil script)" if language == "si-Latn" else LANGUAGE_NAMES[language]
     prompt = (
@@ -1318,9 +1349,8 @@ def translate_chat_message(text, language, *, shopping=False):
     )
     translation = request_ai_text(prompt, max_tokens=1500, task="classify", shopping=shopping)
 
-    if not translation:
-        # A provider failure must never blank the reply. English is degraded,
-        # but it still moves the order forward.
+    if not _checked_plain_reply(translation):
+        # Unusable translation must not blank the reply; keep its original wording.
         return text
 
     translation = translation.strip()
