@@ -31,6 +31,13 @@ _CARD_ROUTE = re.compile(
     r"|වෙන කාඩ්|මුල් කාඩ්|කාඩ් එකකට|කාඩ් එකට|அசல் அட்டை|வேறு அட்டை|அட்டைக்கு|அட்டைக்கே"
 )
 _CASH = re.compile(r"\bcash\b|නගද|නගදු|මුදල්\s*වලින්|මුදලින්|අතට මුදල්|මුදල් ලෙස|මුදල් ගෙව|ரொக்கம்")
+# Tamil attaches the conjunction to the tender noun. Treat this as
+# cash for split-payment timing only, not for counter or voucher refunds.
+_TAMIL_CONNECTED_CASH = re.compile(r"ரொக்க(?:மும்|மாகவும்|த்திலும்)(?=[\s,.!?;]|$)")
+_TAMIL_TENDER = re.compile(r"செலுத்த|கட்டண(?:ம்|த்தை|முறை)|பணம் கொடு")
+_TAMIL_CASH_NEGATED = re.compile(
+    r"ரொக்க(?:மும்|மாகவும்|த்திலும்)[ ,]*(?:இல்லை|அல்ல|செலுத்த(?:வில்லை|ாமல்)|கொடுக்கவில்லை)"
+)
 _CASH_PROOF = re.compile(
     r"\b(?:proof|confirm\w*|verif\w*|check\w*|original cash|cash purchase|cash payment)\b"
     r"|සාක්ෂි|පරීක්ෂා|තහවුරු|சான்று|சரிபார்க்க|உறுதிப்படுத்த"
@@ -65,8 +72,12 @@ def refund_policy_topic(message):
     voucher_cash = bool(cash and _CREDIT.search(text))
     if voucher_cash and (card and _CARD_ROUTE.search(text) or _COUNTER.search(text) and _CASH_PROOF.search(text)):
         return None  # Do not collapse two potential refund routes into one.
-    split = bool(re.search(r"\bsplit[ -]tender\b|ක්‍රම දෙක|இரு முறைகளில்", text) or card and cash)
     timing = bool(_TIMING.search(text))
+    split_cash = cash or (
+        timing and _TAMIL_CONNECTED_CASH.search(text) and _TAMIL_TENDER.search(text)
+        and not _TAMIL_CASH_NEGATED.search(text)
+    )
+    split = bool(re.search(r"\bsplit[ -]tender\b|ක්‍රම දෙක|இரு முறைகளில்", text) or card and split_cash)
     topics = []
     if refund and split and timing:
         topics.append("split-timing")
