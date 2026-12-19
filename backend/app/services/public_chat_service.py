@@ -127,6 +127,9 @@ from app.services.local_order_status import (
     recorded_order_status_text,
     status_reference_excluded,
 )
+from app.services.linked_receipt_review import (
+    own_receipt_review_locale, own_receipt_review_reply, own_receipt_review_state,
+)
 from app.services.public_order_payment_read import (
     asks_order_payment_status, order_payment_message, order_payment_method_locale,
     order_payment_method_message, payment_verification_locale,
@@ -3782,11 +3785,22 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     if (session.get("state") == "completed" and session.get("orderId") and not session.get("aiPaused")
             and not (whatsapp_button or whatsapp_product_id or is_cancel_order_request(message))):
-        # This is a status read only. Keep existing receipt-draft handling
-        # and all ordinary amount/balance replies on their existing paths.
+        payment_request = parse_reply_request(message)
+        payment_question = payment_request.question or message
+        if (not (payload.get("overviewProductId") or payload.get("productCode"))
+                and (receipt_locale := own_receipt_review_locale(payment_question))):
+            locale = payment_request.locale or receipt_locale
+            review = own_receipt_review_state(database, session_snapshot.reference, session,
+                                              receipt_amount_pending=receipt_amount_pending)
+            reply = own_receipt_review_reply(locale, review)
+            metadata = {"action": "show-order-info", "language": coarse_language(locale), "state": session["state"]}
+            save_chat_message(session_snapshot.reference, "customer", message, session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
+            # A receipt-review read changes neither the basket nor the current
+            # controls. Its status payload does not need to disclose the basket.
+            return {**metadata, "message": reply, "readOnlyMenu": True}
+        # Keep the existing amount and non-receipt verification behavior.
         if not (receipt_amount_pending or payload.get("overviewProductId")):
-            payment_request = parse_reply_request(message)
-            payment_question = payment_request.question or message
             if not payload.get("productCode") and (detected := order_payment_method_locale(payment_question)):
                 return linked_order_payment_reply(
                     database, session_snapshot.reference, session, message,
