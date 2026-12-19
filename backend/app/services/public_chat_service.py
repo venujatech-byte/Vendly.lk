@@ -131,6 +131,10 @@ from app.services.shopping_split_names import split_name_reference
 from app.services.shopping_specific_facts import (
     answer_specific_fact, is_pre_purchase_technical_question, requested_specific_fact,
 )
+from app.services.shopping_variant_choice import (
+    matching_variant_sku, matching_variant_sku_pair, variant_choice_locale, variant_choice_reply,
+    variant_identity_prompt, variant_listing_prompt, variant_request,
+)
 from app.services.shop_pickup_feasibility import pickup_feasibility_text, pickup_reply_locale, pickup_request_kind
 from app.services.shopper_language import (
     coarse_language, isolated_reply_locale, language_selection as language_selection, parse_reply_request,
@@ -3762,6 +3766,40 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                                       session=session, remember_for_ai=False)
                     return {"message": reply, **metadata, "readOnlyMenu": True}
 
+    if (current_state == "browsing" and not (
+            session.get("aiPaused") or session.get("orderId") or receipt_draft or parcel_estimate
+            or private_input or private_reply or existing_order_number or payment_purchase
+            or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+            or payload.get("productCode") or is_cancel_order_request(message))):
+        if option_request := variant_request(message):
+            option_scope = session_catalog(database, session)
+            option_catalogue = option_scope["products"]
+            named = exact_product_mentions(message, option_catalogue)
+            if (option_request.shared_price_stock and not named and len(option_request.all_skus) == 2
+                    and not set(option_request.all_skus).intersection(option_request.excluded_skus)):
+                named = matching_variant_sku_pair(option_catalogue, option_request.all_skus)
+            elif option_request.sku and not named and not option_request.pair_expected:
+                named = matching_variant_sku(option_catalogue, option_request.sku)
+            locale = turn_reply_locale() or variant_choice_locale(
+                message, session.get("replyLocale") or session.get("language", "en"),
+            )
+            choice = None
+            if len(named) == 1:
+                currency = str(option_scope["business"].get("currency") or "LKR").strip().upper()
+                choice = variant_choice_reply(named[0], option_request, locale, currency=currency)
+            if choice is None and option_request.excluded_skus:
+                choice = variant_identity_prompt(locale), True
+            elif choice is None and option_request.shared_price_stock and len(named) != 1:
+                choice = variant_listing_prompt(locale), True
+            if choice:
+                reply, clarification = choice
+                action = "conversation" if clarification else "product-answer"
+                metadata = {"action": action, "state": current_state, "language": coarse_language(locale)}
+                save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                                  remember_for_ai=False)
+                save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                                  remember_for_ai=False)
+                return {**metadata, "message": reply, "readOnlyMenu": True}
     whatsapp_webhook = is_meta_chat and has_request_context() and getattr(g, "whatsapp_pilot", False)
     shopping_ai_enabled = whatsapp_webhook and (
         session.get("channel") == "messenger" or current_app.config.get("WHATSAPP_SHOPPING_AI_ENABLED", True)
