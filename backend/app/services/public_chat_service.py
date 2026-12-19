@@ -117,6 +117,7 @@ from app.services.public_checkout_help import (
 )
 from app.services.public_cash_collection import cash_collection_reply, pre_order_cash_collection_topics
 from app.services.public_payment_comparison import preorder_payment_comparison_locale, preorder_payment_comparison_reply
+from app.services.public_district_coverage import district_coverage_request, public_district_coverage_reply
 from app.services.public_district_eta import district_eta_request, public_district_eta_reply
 from app.services.public_catalog_service import (
     customer_catalogue,
@@ -3956,6 +3957,26 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             pass
         locale = turn_reply_locale() or payment_locale
         reply = preorder_payment_comparison_reply(policy, locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message,
+                          session=session, remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                          session=session, remember_for_ai=False)
+        return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") == "active"
+            and not (session.get("aiPaused") or session.get("orderId") or session.get("orderIds")
+                     or session.get("cart") or payload.get("cart") or session.get("customerDraft")
+                     or session.get("pendingOrderNumber") or session.get("orderVerificationAttempts")
+                     or session.get("pendingCancelOrderId") or session.get("pendingVariantId")
+                     or receipt_draft or private_input or private_reply or whatsapp_button
+                     or whatsapp_product_id or payload.get("overviewProductId") or payload.get("productCode"))
+            and session.get("checkoutQuote") is None and checkout_revision is None
+            and (coverage := district_coverage_request(message))):
+        # Coverage is a seller policy read, not a fee or delivery-address edit.
+        district, asked_locale = coverage
+        locale = turn_reply_locale() or asked_locale
+        reply = public_district_coverage_reply(database, session["businessId"], district, locale)
         metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
         save_chat_message(session_snapshot.reference, "customer", original_message,
                           session=session, remember_for_ai=False)
