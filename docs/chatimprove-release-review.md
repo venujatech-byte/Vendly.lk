@@ -7,6 +7,9 @@ synthetic signed webhooks and mocked requests. No live buyer conversations,
 real payments, production credentials, real Meta sends or live Firebase
 writes were needed.
 
+See the [market comparison and multilingual replay rubric](vendly-conversation-patterns.md)
+for the later 3,417-question acceptance work.
+
 ## Changes and how to check them
 
 | Area | What changed | Relevant coverage |
