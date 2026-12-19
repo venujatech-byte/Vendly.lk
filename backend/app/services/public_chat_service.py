@@ -104,7 +104,7 @@ from app.services.shopping_clarification import (
     single_default_price, unmatched_listing_price, variant_detail_text, variant_question,
 )
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
-from app.services.shopping_private_history import is_legacy_private_payment_text
+from app.services.shopping_private_history import has_private_payment_value, is_legacy_private_payment_text
 from app.services.shopping_split_names import split_name_reference
 from app.services.shopping_specific_facts import (
     answer_specific_fact, is_pre_purchase_technical_question, requested_specific_fact,
@@ -3456,6 +3456,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     except ValueError as error:
         raise ApiError("validation_error", str(error), 422) from error
 
+    receipt_draft = session.get("paymentReceiptDraft")
+    receipt_amount_pending = bool(
+        session.get("state") == "completed" and session.get("orderId") and isinstance(receipt_draft, dict)
+        and receipt_draft.get("orderId") == session["orderId"]
+    )
+    # A receipt draft is private even when a delivery/status phrase selects
+    # local order help instead of the receipt amount parser.
+    private_payment_input = receipt_amount_pending or has_private_payment_value(message)
+    private_input = private_payment_input or bool(_PRIVATE_CHAT_TEXT.search(message))
+    if has_request_context():
+        g.shopping_private_input = private_input
+
     if not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")):
         help_request = parse_reply_request(message)
         help_prompt = help_request.question or message
@@ -3473,13 +3485,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             return {**metadata, "message": reply, "cart": session.get("cart", []), "product": None, "products": [],
                     "readOnlyCheckoutHelp": True}
 
-    receipt_draft = session.get("paymentReceiptDraft")
     if (session.get("state") == "completed" and session.get("orderId") and not session.get("aiPaused")
             and not (whatsapp_button or whatsapp_product_id or is_cancel_order_request(message))
             and asks_order_payment_status(message)):
         return linked_order_payment_reply(database, session_snapshot.reference, session, message)
-    if (receipt_draft and session.get("state") == "completed" and receipt_draft["orderId"] == session.get("orderId")
-            and not is_cancel_order_request(message) and not is_order_enquiry(message)):
+    if receipt_amount_pending and not is_cancel_order_request(message) and not is_order_enquiry(message):
         return _answer_chat_receipt_amount(database, session_snapshot.reference, session, receipt_draft, message)
 
     # Captured before this message joins the window: the model is given the
@@ -3487,7 +3497,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # Including it twice makes the prompt read as though it was asked twice.
     current_state = session.get("state", "browsing")
     private_reply = current_state in PRIVATE_REPLY_STATES or current_state.startswith("editing-draft-")
-    private_input = bool(_PRIVATE_CHAT_TEXT.search(message))
     original_message = message
     if not whatsapp_button and current_state in {"browsing", "clarifying-scope", "completed", "quoting-district"}:
         reply_request = parse_reply_request(message)
@@ -3545,7 +3554,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if has_request_context():
         g.shopping_context = None
         g.shopping_vectors = None
-        g.shopping_private_input = private_input
     if whatsapp_webhook:
         # Restrict provider calls to public shopping and screen common contact/order identifiers.
         whatsapp_shopping = (
@@ -4018,7 +4026,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         }
         localized_message = response_message
         translation_locale = preferred_locale or language
-        if not is_translated:
+        if not is_translated and not private_payment_input:
             # Only send known checkout prompts, with real fields still replaced by placeholders.
             safe_checkout_prompt = shopping_ai_enabled and (
                 private_values and action in {"collect-phone", "collect-nearest-city", "confirm-order"}
