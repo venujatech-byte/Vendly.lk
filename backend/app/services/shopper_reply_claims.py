@@ -27,6 +27,16 @@ _COMPLETED_ACTION = re.compile(
     r")",
     re.I,
 )
+# Match a complete bare assertion, not a sentence qualified by its source,
+# a past event, or a seller's policy condition.
+_PASSIVE_CURRENT_ORDER = re.compile(
+    r"(?:your|this)\s+order(?:\s+(?:has\s+(?:(?:just|already|now|successfully)\s+)?been|is)|'s(?:\s+been)?)"
+    r"\s+(?:(?:now|currently|just|already|successfully)\s+)?(?:placed|confirmed|cancell?ed)"
+    r"(?:\s+successfully)?[\s.!*_]*",
+    re.I,
+)
+_CONDITION_HEADING = re.compile(r"(?:if|after|once|when|unless)\b[^.!?]*:", re.I)
+
 _CALLBACK = re.compile(
     rf"^(?:i|we|the\s+{_SELLER}|(?:our|the)\s+(?:team|shop))(?:'ll\s+|\s+will\s+)"
     r"(?:(?:definitely|personally)\s+)?"
@@ -50,11 +60,18 @@ def has_unproven_action_claim(text):
     if _QUOTED_EXAMPLE.fullmatch(body):
         body = body[1:-1]
     unquoted = _QUOTED_EXAMPLE.sub(" ", body).translate(_APOSTROPHES)
+    previous_clause = ""
     for raw in _CLAUSES.split(unquoted):
         clause = _PRESENTATION.sub("", raw).strip()
+        if not clause:
+            continue
+        follows_condition_heading = _CONDITION_HEADING.fullmatch(previous_clause) is not None
+        previous_clause = clause
         if clause.rstrip("*_ ").endswith("?"):
             continue
         if _COMPLETED_ACTION.search(clause):
+            return True
+        if not follows_condition_heading and _PASSIVE_CURRENT_ORDER.fullmatch(clause):
             return True
         callback = _CALLBACK.search(clause)
         if callback and not _CONDITION.search(clause, callback.end()):
