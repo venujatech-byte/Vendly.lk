@@ -140,6 +140,9 @@ from app.services.shopping_clarification import (
 from app.services.shopping_delivered_estimate import (
     checkout_free_estimate_draft, delivered_estimate_reply, delivered_estimate_request,
 )
+from app.services.shopping_holding_capacity import (
+    holding_capacity_locale, holding_capacity_question, holding_capacity_reply, holding_capacity_target,
+)
 from app.services.shopping_item_money import catalogue_price_currency, item_money_question, item_money_reply
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
 from app.services.shopping_local_budget import (
@@ -4103,6 +4106,28 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
                                   remember_for_ai=False)
                 return {**metadata, "message": reply, "readOnlyMenu": True}
+
+        if capacity_request := holding_capacity_question(message):
+            capacity_catalogue = (money_catalog or session_catalog(database, session))["products"]
+            capacity_item = holding_capacity_target(
+                capacity_request, exact_product_mentions(capacity_request.wording, capacity_catalogue),
+                session.get("selectedProductId") or session.get("productId"),
+                session.get("detailProductId"), session.get("lastShownProductIds"), capacity_catalogue,
+            )
+            locale = turn_reply_locale() or holding_capacity_locale(
+                capacity_request.wording, variant_choice_locale(
+                    message, session.get("replyLocale") or session.get("language", "en"),
+                ),
+            )
+            reply = holding_capacity_reply(capacity_item, capacity_request, locale, lambda line: any(
+                item["id"] != capacity_item["id"] for item in exact_product_mentions(line, capacity_catalogue)
+            ))
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                              remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
+            return {**metadata, "message": reply, "readOnlyMenu": True}
 
     if (current_state == "browsing" and session.get("status") == "active"
             and checkout_free_estimate_draft(session.get("customerDraft"))
