@@ -1,6 +1,7 @@
 """Bounded read-only repair for an ambiguous shopping follow-up."""
 import re
 import unicodedata
+from dataclasses import dataclass
 from decimal import Decimal
 
 from app.services.ai_service import money_text
@@ -26,6 +27,54 @@ NUMBER_WORDS = {
     "fourth": 4, "hatharaweni": 4, "hatharaweni eka": 4, "හතරවෙනි එක": 4, "நான்காவது": 4,
 }
 MAX_CHOICES = 4
+
+
+@dataclass(frozen=True)
+class ShortlistQuestion:
+    topic: str | None
+    position: int | None
+    earlier: bool
+    unspecified: bool
+
+
+_LIST_REFERENCE = re.compile(
+    r"\b(?:list|cards?|options?|shown|pennapu|penwapu|pennuwa|pennana|deken|deke)\b"
+    r"|ලැයිස්තුව|පෙන්නපු|පෙන්නුව|විකල්ප|பட்டியல|காட்டிய|விருப்பம்", re.I,
+)
+_UNSPECIFIED_MODEL = re.compile(
+    r"\b(?:(?:didn['’]t|did not|haven['’]t|have not) (?:pick|select|choose)|"
+    r"(?:not sure|(?:can['’]t|cannot) remember) which|"
+    r"select (?:kare|kara|wela) n(?:a|aha)|guess karanna epa)\b"
+    r"|මතක (?:නෑ|නැහැ)|තෝරලා (?:නෑ|නැහැ)|மாடல்(?:\s+எது)?\s+(?:ஞாபகம்|நினைவு) இல்லை|"
+    r"தேர்வு செய்யவில்லை", re.I,
+)
+_LIST_POSITIONS = {
+    **NUMBER_WORDS, "පළවෙනි": 1, "පළමු": 1, "දෙවෙනි": 2, "දෙවැනි": 2,
+    "දෙවන": 2, "තුන්වෙනි": 3, "හතරවෙනි": 4,
+    "முதல்": 1, "இரண்டாம்": 2, "மூன்றாம்": 3, "நான்காம்": 4,
+}
+_FIRST_TO_FOURTH = re.compile(
+    r"(?<!\w)(?:" + "|".join(map(re.escape, sorted(_LIST_POSITIONS, key=len, reverse=True))) + r")(?!\w)",
+    re.I,
+)
+_NAMED_POSITION = re.compile(
+    r"\b(?:option|number|card)\s*#?([1-9]\d?)(?:st|nd|rd|th)?\b|"
+    r"(?<!\w)([1-9]\d?)\s*(?:st|nd|rd|th|weni|වෙනි|வது)(?!\w)", re.I,
+)
+_EARLIER_LIST = re.compile(r"\b(?:previous|earlier|kalin|kalina)\b|කලින්|පෙර|முந்தைய|முன்பு", re.I)
+_CURRENT_LIST = re.compile(
+    r"\b(?:this|current|latest) (?:list|cards?)\b|\bdan (?:list|pennapu)\b|"
+    r"දැන් (?:එවපු|පෙන්නපු)|இப்போதைய", re.I,
+)
+_SHORTLIST_STOCK = re.compile(r"\bavailability\b|stock\s+(?:da|d)\b|stock\s+ද", re.I)
+_ONE_REFERENCE = re.compile(
+    r"\b(?:(?:this|that)(?!\s+(?:list|range|catalogue|group|options))|it|meka|meke|mekata|idhu|ithu)\b"
+    r"|මේක|ඒක|இது|இதன்|அது", re.I,
+)
+_SINGLISH_SHORTLIST = re.compile(
+    r"\b(?:kalin|kalina|pennapu|pennuwa|palaweni|deken|deke|"
+    r"mekata|mathaka|select kare na|select wela na|guess karanna epa)\b", re.I,
+)
 
 
 def plain_text(value):
@@ -59,6 +108,42 @@ def listing_topic(message, product_name=None):
                 # An isolated English retail word is used in all four languages.
                 return topic, None if text in {"price", "stock", "available", "in stock"} else locale
     return None, None
+
+
+def shortlist_question(message):
+    """Classify a reference repair, not general product discovery or checkout."""
+    text = plain_text(message)
+    unspecified = bool(_UNSPECIFIED_MODEL.search(text))
+    list_context = _LIST_REFERENCE.search(text)
+    if not (list_context or unspecified):
+        return None
+    item_text = _EXCLUDED_SHIPPING.sub(" ", text)
+    if (_NON_VARIANT.search(item_text) or _SHIPPING_QUERY.search(item_text) or _SUBTOTAL.search(item_text)
+            or (_BUY_NOW.search(text) and not _BEFORE_BUYING.search(text))):
+        return None
+    topic = (
+        "stock" if _VARIANT_STOCK.search(item_text) or _SHORTLIST_STOCK.search(item_text)
+        else "price" if _VARIANT_PRICE.search(item_text)
+        else None
+    )
+    position = None
+    if list_context:
+        ordinal = _FIRST_TO_FOURTH.search(text)
+        if ordinal:
+            position = _LIST_POSITIONS[ordinal[0]]
+        elif ordinal := _NAMED_POSITION.search(text):
+            position = int(ordinal[1] or ordinal[2])
+    if not (topic or position or unspecified and list_context and _ONE_REFERENCE.search(text)):
+        return None
+    if not (position or unspecified or _ONE_REFERENCE.search(text)):
+        # A request to see or price a whole set, without a singular reference,
+        # is not permission to narrow it to an old shortlist.
+        return None
+    return ShortlistQuestion(topic, position, bool(_EARLIER_LIST.search(text) and not _CURRENT_LIST.search(text)), unspecified)
+
+
+def shortlist_romanized(message):
+    return bool(_SINGLISH_SHORTLIST.search(plain_text(message)))
 
 
 def listing_choice(message, offered, tapped_id=None):

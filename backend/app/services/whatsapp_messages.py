@@ -205,6 +205,16 @@ CONVERSATION_TEXT = {
         "ඒ option එකේ මිල තහවුරු කරගන්න බැහැ.",
         "அந்தத் தேர்வின் பட்டியல் விலையை உறுதிப்படுத்த முடியவில்லை.",
     ),
+    "listing-which-model": (
+        "Which model do you mean? Send me the product name.",
+        "මොන model එක ගැනද අහන්නේ? Model එකේ නම එවන්න.",
+        "எந்த மாடலைக் கேட்கிறீர்கள்? அதன் பெயரைச் சொல்லுங்கள்.",
+    ),
+    "listing-which-card": (
+        "Which model do you mean? Send its name or the number on its card.",
+        "මොන model එක ගැනද අහන්නේ? නම හෝ පෙන්නපු අංකය එවන්න.",
+        "எந்த மாடலைக் கேட்கிறீர்கள்? அதன் பெயரை அல்லது பட்டியல் எண்ணைச் சொல்லுங்கள்.",
+    ),
     "listing-option-unavailable": (
         "{product} isn’t available to order right now.",
         "{product} option එක දැනට ගන්න බැහැ.",
@@ -425,6 +435,9 @@ ROMANIZED_SHOP_TEXT = {
     "listing-stock-choice": "Stock balanna one mona ekeda?",
     "listing-option-ambiguous": "{product} eke {option} options kihipayak thiyenawa. Mona SKU ekada one?",
     "listing-option-price-unknown": "E option eke listing price eka confirm na.",
+    "listing-which-model": "Koi eka ganada ahanne? Model eke nama kiyannako.",
+    "listing-which-card": "Koi eka ganada ahanne? Model eke nama hari list eke number eka hari kiyannako.",
+    "shown-item-unavailable": "Kalin pennapu e card eka dan naha. Wena koi eka balannada?",
     "listing-option-unavailable": "{product} option eka dan ganna ba.",
     "listing-stock-not-listed": "{product} eke stock eka confirm karala na.",
     "listing-price-not-listed": "{product} eke price eka dala na. Seller gen ahala balanna.",

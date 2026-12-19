@@ -93,6 +93,7 @@ from app.services.review_service import (
 )
 from app.services.shopping_clarification import (
     MAX_CHOICES as MAX_LISTING_CHOICES, listing_choice, listing_detail_text, listing_topic,
+    shortlist_question, shortlist_romanized,
     variant_detail_text, variant_question,
 )
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
@@ -1386,10 +1387,11 @@ def wants_a_comparison(message):
     return any(phrase in str(message).casefold() for phrase in COMPARISON_PHRASES)
 
 
-def wants_a_recommendation(message):
+def wants_a_recommendation(message, *, allow_identity_words=True):
     """"Which is the best one?" wants an answer, not the whole shelf."""
     text = str(message).casefold()
-    return any(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text) for phrase in SUPERLATIVE_PHRASES)
+    return any(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text) for phrase in SUPERLATIVE_PHRASES
+               if allow_identity_words or phrase not in {"which one", "எது"})
 
 
 MORE_PRODUCTS_PHRASES = (
@@ -3802,27 +3804,70 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     direct_listing = None
     variant_ask = None
     specific_ask = None
+    listing_repair = None
+    ordinal_listing = False
+    repair_topic, repair_ids = None, []
     if listing_eligible and not (overview_id or whatsapp_button or private_input or listing_pick):
         current_listing_id = ((linked_product_id if new_product_link else None)
                               or session.get("selectedProductId") or session.get("productId"))
         selected_listing = next((p for p in products if p["id"] == current_listing_id), None)
-        if detail_topic:
-            direct_listing = selected_listing
-        else:
-            exact_listings = exact_product_mentions(message, products)
-            product_scope = exact_listings[0] if len(exact_listings) == 1 else None
-            if product_scope:
-                detail_topic, detail_locale = listing_topic(message, product_scope["name"])
-            elif not exact_listings:
-                product_scope = selected_listing
-            if product_scope:
-                variant_ask = variant_question(message, product_scope) if not detail_topic else None
-                if not (detail_topic or variant_ask):
-                    specific_ask = requested_specific_fact(message)
-                if detail_topic or variant_ask or specific_ask:
-                    direct_listing = product_scope
+        ref = shortlist_question(message)
+        stale_selection = current_listing_id or session.get("detailProductId")
+        if (not new_product_link and not (whatsapp_product_id or shopping_budget)
+                and (ref or detail_topic and stale_selection)
+                and not (exact_product_mentions(message, products) or wants_a_comparison(message)
+                         or wants_a_recommendation(message, allow_identity_words=not (
+                             ref and (ref.unspecified or ref.position)
+                         )))):
+            repair_ids = previous_ids if ref and ref.earlier and previous_ids else shown_ids
+            repair_topic = (ref.topic if ref else None) or detail_topic
+            removed_selection = stale_selection and not products_by_ids(products, [stale_selection])
+            if ref and ref.position and repair_ids:
+                index = ref.position - 1
+                if ref.earlier and not previous_ids and removed_selection and stale_selection not in repair_ids:
+                    # This only identifies a stale selection, not where it sat
+                    # in an earlier list. Today's cards cannot prove that order.
+                    listing_repair = "clarify"
+                    repair_ids = []
+                elif index >= len(repair_ids):
+                    listing_repair = "clarify"
+                else:
+                    # Resolve the raw original slot, never an index into the
+                    # compacted list of currently available cards.
+                    original = products_by_ids(products, repair_ids[index:index + 1])
+                    if not original:
+                        listing_repair = "unavailable"
+                    elif repair_topic:
+                        direct_listing, detail_topic = original[0], repair_topic
+                        ordinal_listing = True
+            elif removed_selection and repair_topic:
+                listing_repair = "unavailable"
+            elif ref and (ref.unspecified or len(repair_ids) > 1 and not (
+                selected_listing or session.get("detailProductId")
+            )):
+                category = find_category_request(catalogue_query, products, require_cue=False)
+                if ref.unspecified or not category or any(
+                    p.get("categoryName") == category for p in products_by_ids(products, repair_ids)
+                ):
+                    listing_repair = "clarify"
+        if listing_repair is None and direct_listing is None:
+            if detail_topic:
+                direct_listing = selected_listing
+            else:
+                exact_listings = exact_product_mentions(message, products)
+                product_scope = exact_listings[0] if len(exact_listings) == 1 else None
+                if product_scope:
+                    detail_topic, detail_locale = listing_topic(message, product_scope["name"])
+                elif not exact_listings:
+                    product_scope = selected_listing
+                if product_scope:
+                    variant_ask = variant_question(message, product_scope) if not detail_topic else None
+                    if not (detail_topic or variant_ask):
+                        specific_ask = requested_specific_fact(message)
+                    if detail_topic or variant_ask or specific_ask:
+                        direct_listing = product_scope
     listing_question = bool(listing_eligible and detail_topic and len(listing_shortlist) > 1
-                            and not (direct_listing or session.get("selectedProductId") or session.get("productId")
+                            and not (listing_repair or direct_listing or session.get("selectedProductId") or session.get("productId")
                                      or linked_product_id or overview_id or whatsapp_button or private_input))
     explicit_payment_policy = (
         current_state in {"browsing", "completed"} and not checkout_reply
@@ -3836,7 +3881,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     budget_reply = preferences.get("needsBudget") and WHATSAPP_AMOUNT.fullmatch(message)
     skip_intent = (comparison_index is not None or local_followup or overview_id or private_reply
                    or checkout_reply or whatsapp_button or budget_reply or explicit_payment_policy
-                   or private_input or listing_question or listing_pick or direct_listing)
+                   or private_input or listing_question or listing_pick or listing_repair or direct_listing)
     ai_intent = {} if skip_intent or item_quote else storefront_intent(
         message,
         products,
@@ -3861,6 +3906,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # provider call was just attempted and which business it was for.
     sync_ai_failure_notification(database, session["businessId"], ai_status())
     detected_language = ai_intent.get("language")
+    if (listing_repair or direct_listing) and shortlist_romanized(message):
+        detected_language = "si"
     if explicit_payment_policy and re.search(r"\b(?:ekama|kohenda|karanna|ona|nadda|tiyenwda|thiyenwda|aniwaryada|witharada|issella)\b", lowered_message):
         detected_language = "si"
     if local_followup:
@@ -3895,7 +3942,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         "si" if short_romanized else session.get("language", "en"),
         detected_language,
         allow_ai=comparison_index is None and not item_quote and not (
-            private_reply or checkout_reply or explicit_payment_policy or private_input or listing_question or listing_pick or direct_listing
+            private_reply or checkout_reply or explicit_payment_policy or private_input
+            or listing_question or listing_pick or listing_repair or direct_listing
         ),
     )
 
@@ -4244,8 +4292,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         selected = offered[comparison_index]
         return compare_banks(pending["capacities"], {**pending["resolved"], pending["missing"]: selected})
 
-    if item_quote:
+    if item_quote and not listing_repair:
         candidates = exact_product_mentions(item_quote.wording, products)
+        if not candidates and ordinal_listing:
+            candidates = [direct_listing]
         if not candidates and re.match(r"(?:meka|meke|this(?: one| item)?)\b", item_quote.wording.lstrip(), re.I):
             selected = session.get("selectedProductId") or session.get("productId")
             candidates = [item for item in products if item["id"] == selected]
@@ -4271,6 +4321,21 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             answer, "product-answer", product=direct_listing,
             selected_product_id=direct_listing["id"], is_translated=True,
         )
+
+    if listing_repair:
+        reply_locale = shopping_reply_language(language, message)
+        if listing_repair == "unavailable":
+            return respond(conversation_text("shown-item-unavailable", reply_locale),
+                           "conversation", is_translated=True)
+        # Keep the original slot IDs available for a reply by card number,
+        # without re-showing, re-numbering, or selecting any seller product.
+        if repair_topic and len(products_by_ids(products, repair_ids)) > 1:
+            next_listing_question = {
+                "topic": repair_topic, "locale": reply_locale, "choices": repair_ids[:MAX_LISTING_CHOICES],
+                "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=10),
+            }
+        key = "listing-which-card" if next_listing_question else "listing-which-model"
+        return respond(conversation_text(key, reply_locale), "conversation", is_translated=True)
 
     if listing_question or listing_pick:
         topic = detail_topic if listing_question else listing_pending["topic"]
@@ -4418,7 +4483,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             index = SHOWN_ORDINALS[ordinal[1].casefold()]
             match = products_by_ids(shown_products, shown_ids[index:index + 1])
             if not match:
-                return respond(conversation_text("shown-item-unavailable", language), "conversation", is_translated=True)
+                reply_locale = shopping_reply_language(language, message)
+                return respond(conversation_text("shown-item-unavailable", reply_locale),
+                               "conversation", is_translated=True)
             referenced_product = match[0]
             if not lowered_message[ordinal.end():].strip(" ?.!,") and not pending:
                 return product_overview(referenced_product)
