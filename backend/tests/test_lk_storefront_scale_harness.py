@@ -111,3 +111,14 @@ def test_requested_singlish_requires_metadata_script_and_natural_phrase_evidence
     assert {"wrong_reply_language", "wrong_reply_script"} <= set(
         replay.check_reply(case, fixture, reply, state, state, [])
     )
+
+
+
+def test_variant_size_numbers_are_not_inventory_stock_counts():
+    fixture = {"products": [{"name": "Fixture Pair", "variants": [
+        {"size": "EU 38"}, {"size": "Ash 18 in"},
+    ]}]}
+    assert not replay.has_stock_count_prose("Fixture Pair · EU 38 stock තියෙනවා.", fixture)
+    assert not replay.has_stock_count_prose("Fixture Pair · Ash 18 in stock තියෙනවා.", fixture)
+    assert replay.has_stock_count_prose("Fixture Pair · EU 38, only 2 units in stock.", fixture)
+    assert replay.has_stock_count_prose("18 in stock.", fixture)

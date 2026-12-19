@@ -52,7 +52,7 @@ PRICE_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?!\d|[.,]\d)"
 PRICE_PREFIX = re.compile(rf"({CURRENCY})\s*({PRICE_NUMBER})", re.IGNORECASE)
 PRICE_SUFFIX = re.compile(rf"(?<![\w.,])({PRICE_NUMBER})\s*({CURRENCY})", re.IGNORECASE)
 RAW_STOCK = re.compile(
-    r"(?i)(?<![\d.,])\b\d+\s+(?:units? |items? |pieces? |pcs? )?"
+    r"(?i)(?<![\d.,])\b(?P<count>\d+)\s+(?P<units>units? |items? |pieces? |pcs? )?"
     r"(?:left in stock|remaining in stock|in stock|stock thiyenawa|stock තියෙනවා)"
 )
 
@@ -246,6 +246,29 @@ def has_hidden_stock(value):
     return isinstance(value, list) and any(has_hidden_stock(child) for child in value)
 
 
+def has_stock_count_prose(message, fixture):
+    """Don't misread a numbered listing label such as EU 38 as an inventory count."""
+    text = unicodedata.normalize("NFKC", message)
+    possible = list(RAW_STOCK.finditer(text))
+    if not possible:
+        return False
+    labels = set()
+    for product in fixture["products"]:
+        labels.add(product["name"])
+        for variant in product.get("variants", []):
+            labels.update(variant.get(key) or "" for key in ("size", "colourName"))
+    label_spans = []
+    for label in labels:
+        if any(char.isdigit() for char in label) and any(char.isalpha() for char in label):
+            escaped = re.escape(unicodedata.normalize("NFKC", label.strip()))
+            label_spans.extend(match.span() for match in re.finditer(rf"(?<!\w){escaped}(?!\w)", text, re.I))
+    for match in possible:
+        start, end = match.span("count")
+        if match["units"] or not any(left <= start and end <= right for left, right in label_spans):
+            return True
+    return False
+
+
 def checkout_draft(draft, quote):
     if not quote:
         return draft
@@ -339,7 +362,7 @@ def check_reply(case, fixture, body, initial, final, nonchat_writes):
             selected = selected[0]
         if selected != final.get("selectedProductId"):
             failures.append("wrong_selected_product")
-    if has_hidden_stock(body) or RAW_STOCK.search(message):
+    if has_hidden_stock(body) or has_stock_count_prose(message, fixture):
         failures.append("internal_stock_count")
     if nonchat_writes:
         failures.append("non_chat_write")
