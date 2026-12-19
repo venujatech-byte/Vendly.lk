@@ -118,3 +118,36 @@ def test_missing_courier_rate_remains_unknown_in_sinhala(quote_route, monkeypatc
     assert "Gampaha" in body["message"] and "ගාස්තුව" in body["message"]
     assert "LKR" not in body["message"]
     assert not translations
+
+
+@pytest.mark.parametrize("question,language,topic,district_word,topic_word", [
+    ("What would shipping cost to my area?", "en", "fee", "district", "delivery fee"),
+    ("Delivery ගාස්තුව කීයද?", "si", "fee", "district", "ගාස්තුව"),
+    ("Delivery fee eka kochcharada?", "si", "fee", "district", "fee"),
+    ("டெலிவரி கட்டணம் எவ்வளவு?", "ta", "fee", "மாவட்டம்", "கட்டண"),
+    ("How long does delivery usually take?", "en", "time", "district", "delivery time"),
+    ("Delivery එක එන්න දවස් කීයක් යනවද?", "si", "time", "දිස්ත්‍රික්කය", "දවස්"),
+    ("Delivery yanna kochchara kalak yanawada?", "si", "time", "district", "dawas"),
+    ("பொருள் வர எத்தனை நாட்கள் ஆகும்?", "ta", "time", "மாவட்டம்", "நாட்கள்"),
+])
+def test_missing_district_asks_one_localized_question_without_quoting(
+    quote_route, chat, question, language, topic, district_word, topic_word,
+):
+    send, calls, _courier, translations = quote_route
+    # The requested district alone is sufficient for this stage. A shopper's
+    # existing cart must not turn the question into checkout or an order.
+    chat.session["cart"] = [{"variantId": "v-buds", "quantity": 1}]
+
+    body = send(question)
+
+    assert body["action"] == "collect-quote-district" and body["language"] == language
+    assert district_word in body["message"].lower() and topic_word in body["message"].lower()
+    assert body["message"].count("?") == 1 and not any(c.isdigit() for c in body["message"])
+    assert not calls and not translations
+    assert chat.state == "quoting-district" and chat.cart == [{"variantId": "v-buds", "quantity": 1}]
+    assert chat.session["customerDraft"] == {"deliveryQuestion": topic}
+    assert not chat.session.get("orderId") and not body.get("checkoutQuoteRevision")
+    if language == "si":
+        assert any("඀" <= char <= "෿" for char in body["message"]) == any(
+            "඀" <= char <= "෿" for char in question
+        )

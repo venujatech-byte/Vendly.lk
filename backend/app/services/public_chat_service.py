@@ -6152,15 +6152,21 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             if is_meta_chat:
                 return respond(conversation_text("district", reply_language), "collect-quote-district",
                                next_state="quoting-district", is_translated=True)
+            # A short fee question such as "delivery fee eka kochcharada"
+            # can still be unambiguously Singlish without an AI language guess.
+            # Apply that cue only in this existing clarification, never over
+            # an explicit reply-language choice.
+            if not preferred_locale and reply_language == "en" and re.search(
+                r"\b(?:eka|ekata)\s+(?:kochcharada|koccharada|kocharada|kiyada|keeyada)\b",
+                style_source, re.I,
+            ):
+                reply_language, language = "si-Latn", "si"
+            prompt_key = "delivery-district-time" if asked_about_time else "delivery-district-fee"
             return respond(
-                "Which district should we deliver to? I will check "
-                + (
-                    "how long delivery takes to that district."
-                    if asked_about_time
-                    else "the exact delivery fee for that district."
-                ),
+                conversation_text(prompt_key, reply_language),
                 "collect-quote-district",
                 next_state="quoting-district",
+                is_translated=True,
             )
 
         # Quote one unit before checkout only when the available variants agree.

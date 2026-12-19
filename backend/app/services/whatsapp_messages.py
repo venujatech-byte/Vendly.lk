@@ -343,6 +343,16 @@ CONVERSATION_TEXT = {
                        "{amount} பட்ஜெட்டுக்குள் கையிருப்பில் எதுவும் இல்லை. வேறு பட்ஜெட்டைப் பார்க்கலாமா?"),
     "district": ("Which district should I check for delivery?", "Delivery එකට මොන දිස්ත්‍රික්කයද බලන්න ඕන?",
                  "டெலிவரிக்கு எந்த மாவட்டத்தைப் பார்க்க வேண்டும்?"),
+    "delivery-district-fee": (
+        "Which district should I check the delivery fee for?",
+        "ගාස්තුව බලන්න, delivery එක යවන්න ඕනේ district එක මොකක්ද?",
+        "டெலிவரி செய்ய வேண்டிய மாவட்டம் எது? அதற்கான கட்டணத்தைப் பார்க்கலாம்.",
+    ),
+    "delivery-district-time": (
+        "Which district should I check the delivery time for?",
+        "Delivery එකට මොන දිස්ත්‍රික්කයද? දවස් කීයක් යනවද බලමු.",
+        "டெலிவரி செய்ய வேண்டிய மாவட்டம் எது? எத்தனை நாட்கள் ஆகும் என்று பார்க்கலாம்.",
+    ),
     "delivery-no-rate": (
         "We don’t have a courier rate for {district} yet, so I can’t quote a delivery fee.",
         "{district}ට delivery ගාස්තුව තවම දාලා නැහැ. ඒ නිසා ගාස්තුව හරියට කියන්න බැහැ.",
@@ -507,6 +517,8 @@ ROMANIZED_SHOP_TEXT = {
     "no-cheaper-match": "{features} thiyena meeta wada ganan adu model ekak danata na.",
     "no-other-options": "Danata galapena wena model ekak na. Wena mona features da balanne?",
     "district": "Mona district ekatada delivery one?",
+    "delivery-district-fee": "Delivery fee eka balanna, mona district ekatada yawanna one?",
+    "delivery-district-time": "Delivery ekata dawas kiyak yanawada balanna, mona district ekatada yawanna one?",
     "delivery-no-rate": "{district} walata delivery fee eka thama dala na. Eka hariyatama kiyanna ba.",
     "delivery-rates": "{courier} haraha {district} walata palaweni 1 kg ekata {first}. Ita wada wadi wena hama kg ekatama {extra} gane ekathu wenawa.",
     "delivery-rates-unnamed": "{district} walata palaweni 1 kg ekata {first}. Ita passe hama kg ekatama {extra} gane.",
