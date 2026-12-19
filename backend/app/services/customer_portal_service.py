@@ -1,6 +1,6 @@
 from app.core.errors import ApiError
 from app.services.cache_revision_service import mark_cache_changed
-from app.core.serialization import serialize_snapshot
+from app.core.serialization import serialize_snapshot, serialize_value
 from google.cloud import firestore as google_firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 from google.api_core.exceptions import FailedPrecondition
@@ -15,6 +15,12 @@ def resolve_store_business_id(database, store_code):
         return resolve_short_link(database, store_code)["businessId"]
 
 
+def _public_order_response(snapshot):
+    # Project the raw record before generic JSON serialization: a malformed
+    # bank timestamp must not be converted to a display string.
+    return serialize_value(public_order_confirmation({"id": snapshot.id, **(snapshot.to_dict() or {})}))
+
+
 def list_customer_orders(database, store_code, customer_uid):
     try:
         business_id = resolve_store_business_id(database, store_code)
@@ -26,7 +32,7 @@ def list_customer_orders(database, store_code, customer_uid):
             .where(filter=FieldFilter("customerUid", "==", customer_uid))
             .stream()
         )
-        orders = [public_order_confirmation(serialize_snapshot(item)) for item in snapshots]
+        orders = [_public_order_response(item) for item in snapshots]
         return sorted(orders, key=lambda item: str(item.get("createdAt", "")), reverse=True)
     except Exception:
         return []
@@ -65,7 +71,7 @@ def get_customer_order(database, store_code, customer_uid, order_id):
     )
     if not snapshot.exists or snapshot.to_dict().get("customerUid") != customer_uid:
         raise ApiError("customer_order_not_found", "Order not found.", 404)
-    return public_order_confirmation(serialize_snapshot(snapshot))
+    return _public_order_response(snapshot)
 
 
 def list_customer_chats(database, store_code, customer_uid):

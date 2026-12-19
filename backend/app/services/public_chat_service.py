@@ -78,7 +78,7 @@ from app.services.order_service import (
     update_order_status,
 )
 from app.services.private_payment_reply import (
-    bank_transfer_question, confirmed_bank_transfer_text, details_after_checkout,
+    bank_details_for_display, bank_transfer_question, confirmed_bank_transfer_text, details_after_checkout,
     explicit_payment_purchase, payment_reply_locale, safe_public_payment_policy,
 )
 from app.services.public_checkout_help import (
@@ -3386,7 +3386,7 @@ def public_order_confirmation(order):
         "paymentMethod": order.get("paymentMethod", "cod"),
         "paymentPending": order.get("paymentPending", False),
         "paymentStatus": order.get("paymentStatus", "unpaid"),
-        "bankDetails": order.get("bankDetails", {}),
+        "bankDetails": bank_details_for_display(order.get("bankDetails")),
         "customerSnapshot": public_customer,
         "customerEmail": public_customer["email"],
         "customerName": public_customer["name"],
@@ -8205,7 +8205,7 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
             .get()
         )
         bank_details = (
-            (business_snapshot.to_dict() or {}).get("bankDetails") or {}
+            bank_details_for_display((business_snapshot.to_dict() or {}).get("bankDetails"))
             if business_snapshot.exists
             else {}
         )

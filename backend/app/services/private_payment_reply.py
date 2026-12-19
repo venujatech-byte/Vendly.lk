@@ -31,6 +31,7 @@ _ROMANIZED_PAYMENT = re.compile(
     r"ekama|issella|aniwaryada|witharada|advance salli)\b", re.I,
 )
 _FIELDS = ("bankName", "branch", "accountName", "accountNumber")
+_DISPLAY_FIELDS = (*_FIELDS, "instructions")
 _TEXT = {
     "en": {
         "after": "If bank transfer is available at checkout, choose it. Bank details are shown only after the order is confirmed.",
@@ -113,8 +114,19 @@ def details_after_checkout(locale, *, private_link=False, confirmed_order=False)
     return _TEXT.get(locale, _TEXT["en"])[key]
 
 
+def bank_details_for_display(stored):
+    """Project authorized customer-facing fields without changing legacy data."""
+    if not isinstance(stored, dict):
+        return {}
+    return {
+        field: value for field in _DISPLAY_FIELDS
+        if isinstance(value := stored.get(field), str) and value.strip()
+    }
+
+
 def confirmed_bank_transfer_text(bank, order_reference, total_minor, *, deposit, locale):
     """Render facts verbatim after authorization. No provider or placeholder round-trip."""
+    bank = bank_details_for_display(bank)
     if not bank.get("accountNumber"):
         return ""
     text = _TEXT.get(locale, _TEXT["en"])

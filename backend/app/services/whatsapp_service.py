@@ -18,6 +18,7 @@ from app.services.chat_event_service import notify_seller_attention
 from app.services.media_service import MAX_IMAGE_BYTES
 from app.services.speech_service import ALLOWED_AUDIO_TYPES, transcribe_business_assistant_audio
 from app.services.order_service import can_report_chat_transfer
+from app.services.private_payment_reply import bank_details_for_display
 from app.services.public_catalog_service import resolve_short_link
 from app.services.public_chat_service import (
     answer_public_message, attach_public_chat_image, create_public_chat_session,
@@ -97,7 +98,7 @@ def whatsapp_payment(database, settings, token, upload=None):
 
     if not can_report_chat_transfer(order):
         raise ApiError("payment_closed", "This order no longer accepts bank transfer receipts.", 409)
-    bank = (business_ref.get().to_dict() or {}).get("bankDetails") or {}
+    bank = bank_details_for_display((business_ref.get().to_dict() or {}).get("bankDetails"))
     if not bank.get("accountNumber"):
         raise ApiError("payment_closed", "Bank details are unavailable. Contact the shop in your conversation.", 409)
 
@@ -105,7 +106,7 @@ def whatsapp_payment(database, settings, token, upload=None):
         "orderId": order_id, "orderNumber": order["orderNumber"],
         "language": session.get("language", "en"),
         "paymentMethod": order.get("paymentMethod"), "balanceAmountMinor": order.get("balanceAmountMinor", 0),
-        "bankDetails": {key: bank[key] for key in ("bankName", "accountName", "accountNumber", "branch", "instructions") if bank.get(key)},
+        "bankDetails": bank,
     }
 
 
