@@ -76,6 +76,22 @@ _EN_WHOLE = re.compile(
 )
 
 
+# A complete new question must itself name a previously sent bank receipt.
+# A generic receipt could be a shop-issued exchange receipt; neither earlier
+# turns nor the existence of a bank report can identify the receipt asked about.
+_WHOLE_LOCAL_BANK = tuple((locale, re.compile(pattern)) for locale, pattern in (
+    ("si", r"මම (?:කලින් |දැනටමත් )?(?:යවපු|උඩුගත කළ|upload කරපු) බැංකු "
+           r"(?:රිසිට් එක|ස්ලිප් එක) (?:කඩෙන්|විකුණුම්කරු) "
+           r"(?:බලලා ඉවරද|පරීක්ෂා කරලාද|තහවුරු කරලාද|verify කරලාද)"),
+    ("si-Latn", r"mama (?:kalin |already )?(?:yawapu|yavapu|upload karapu) bank "
+                r"(?:receipt|slip) eka (?:seller|shop eken) "
+                r"(?:balala iwara|check karala|verify karala|confirm karala) ?da"),
+    ("ta", r"நான் (?:ஏற்கெனவே )?(?:அனுப்பிய|பதிவேற்றிய|சமர்ப்பித்த) வங்கி "
+           r"(?:ரசீதை|ரசீதைச்) (?:விற்பனையாளர்|கடையினர்) "
+           r"(?:சரிபார்த்தாரா|சரிபார்த்துவிட்டாரா|உறுதிசெய்தாரா)"),
+))
+
+
 def own_receipt_review_locale(message):
     if not isinstance(message, str) or not 1 <= len(message) <= 220:
         return None
@@ -83,7 +99,7 @@ def own_receipt_review_locale(message):
     question = " ".join(normalized.split()).rstrip(" .!?？")
     if _EN_WHOLE.fullmatch(question):
         return "en"
-    return next((locale for locale, pattern in _VERIFICATION if pattern.fullmatch(question)), None)
+    return next((locale for locale, pattern in (*_WHOLE_LOCAL_BANK, *_VERIFICATION) if pattern.fullmatch(question)), None)
 
 
 _ORDER_FIELDS = (
