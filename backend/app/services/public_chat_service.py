@@ -90,6 +90,7 @@ from app.services.shopping_clarification import (
     MAX_CHOICES as MAX_LISTING_CHOICES, listing_choice, listing_detail_text, listing_topic,
     variant_detail_text, variant_question,
 )
+from app.services.shopping_item_quote import item_quote_question, item_quote_text
 from app.services.storefront_policies import (
     STORE_POLICY_QUESTIONS, is_payment_methods_question, match_store_policy_question,
 )
@@ -2672,6 +2673,8 @@ def is_delivery_time_question(message):
 
 def is_delivery_fee_question(message):
     """Recognise a delivery-price question in English, Sinhala or Tamil."""
+    if item_quote_question(message):
+        return False
     text = str(message).casefold()
 
     if any(phrase in text for phrase in DELIVERY_FEE_PHRASES):
@@ -3665,6 +3668,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "budgetLKR": preferences["budget"],
             "preferences": preferences["features"],
         }
+    # A listing price without shipping is not a request to change a basket
+    # or answer a courier question, even with a draft already present.
+    item_quote = None
+    if (current_state in {"browsing", "quoting-district"} and session.get("status") != "completed"
+            and not (overview_id or whatsapp_button or whatsapp_product_id or private_input or
+                     private_reply or session.get("orderId") or is_cancel_order_request(message))):
+        item_quote = item_quote_question(message)
     # An explicit checkout reply should take precedence over an AI guess.
     checkout_reply = current_state == "browsing" and bool(cart_summary) and is_finished_selecting_items(message)
     # Repair only a price/stock follow-up about the shortlist already shown.
@@ -3718,7 +3728,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     skip_intent = (comparison_index is not None or local_followup or overview_id or private_reply
                    or checkout_reply or whatsapp_button or budget_reply or explicit_payment_policy
                    or private_input or listing_question or listing_pick or direct_listing)
-    ai_intent = {} if skip_intent else storefront_intent(
+    ai_intent = {} if skip_intent or item_quote else storefront_intent(
         message,
         products,
         current_state,
@@ -3775,7 +3785,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         message,
         "si" if short_romanized else session.get("language", "en"),
         detected_language,
-        allow_ai=comparison_index is None and not (
+        allow_ai=comparison_index is None and not item_quote and not (
             private_reply or checkout_reply or explicit_payment_policy or private_input or listing_question or listing_pick or direct_listing
         ),
     )
@@ -3808,6 +3818,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         offer_seller=False,
         is_comparison=False,
         comparison_markdown=None,
+        preserve_checkout=False,
     ):
         state = next_state or current_state
         # Every deterministic reply is written in English in this file, so this
@@ -3846,7 +3857,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             if "VENDLY_PRIVATE_NEWLINE" in private_values:
                 localized_message = "\n".join(line.strip() for line in localized_message.split("\n"))
         watch = session.get("availabilityWatch")
-        if (watch and state == current_state == "browsing" and watch["expiresAt"] > datetime.now(timezone.utc)
+        if (not preserve_checkout and watch and state == current_state == "browsing" and watch["expiresAt"] > datetime.now(timezone.utc)
                 and lowered_message not in {"stop alerts", "notify me"}):
             match = availability_match(watch, products)
             if match and claim_availability_alert(database, session_snapshot.reference, watch):
@@ -3898,14 +3909,19 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         }
 
         changes.update(turn_metrics(action))
+        if preserve_checkout:
+            # An advisory quote neither adopts a supplied basket nor
+            # reconciles stock on the shopper's behalf.
+            changes.pop("cart")
+            changes.pop("customerDraft")
         if listing_gap:
             changes["listingGap"] = listing_gap
             changes["listingGaps"] = [*session.get("listingGaps", [])[-19:], listing_gap]
-        if next_listing_question or listing_pending:
+        if not preserve_checkout and (next_listing_question or listing_pending):
             changes["pendingListingQuestion"] = next_listing_question
-        if next_comparison or session.get("pendingCapacityComparison"):
+        if not preserve_checkout and (next_comparison or session.get("pendingCapacityComparison")):
             changes["pendingCapacityComparison"] = next_comparison
-        if next_alternative_search or session.get("alternativeSearch"):
+        if not preserve_checkout and (next_alternative_search or session.get("alternativeSearch")):
             changes["alternativeSearch"] = next_alternative_search
         if selected_product_id != "unchanged":
             changes["selectedProductId"] = selected_product_id
@@ -3966,9 +3982,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         if pending_variant_id != "unchanged":
             changes["pendingVariantId"] = pending_variant_id or ""
-        if preferences != stored and (stored or any(preferences.values())):
+        if not preserve_checkout and preferences != stored and (stored or any(preferences.values())):
             changes["whatsappPreferences"] = preferences
-        if is_meta_chat:
+        if is_meta_chat and not preserve_checkout:
             if offer_seller:
                 changes["whatsappPendingHandoff"] = {
                     "question": message, "expiresAt": datetime.now(timezone.utc) + timedelta(minutes=20),
@@ -3989,12 +4005,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "categories": response_categories or [],
             "reviewSummary": review_summary,
             "sellerRating": seller_rating,
-            "cart": cart,
-            "cartSummary": cart_summary,
-            "cartSubtotalMinor": sum(
-                item["lineTotalMinor"] for item in cart_summary
-            ),
-            "customerDraft": customer_draft,
+            **({
+                "cart": cart, "cartSummary": cart_summary, "customerDraft": customer_draft,
+                "cartSubtotalMinor": sum(item["lineTotalMinor"] for item in cart_summary),
+            } if not preserve_checkout else {}),
             **({"offerSeller": True} if offer_seller else {}),
             **({"comparison": True, "comparisonMarkdown": comparison_markdown or ""}
                if is_comparison else {}),
@@ -4120,6 +4134,20 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                             products_by_ids(bank_choices(products, pending["missing"]), offered))
         selected = offered[comparison_index]
         return compare_banks(pending["capacities"], {**pending["resolved"], pending["missing"]: selected})
+
+    if item_quote:
+        candidates = exact_product_mentions(item_quote.wording, products)
+        if not candidates and re.match(r"(?:meka|meke|this(?: one| item)?)\b", item_quote.wording.lstrip(), re.I):
+            selected = session.get("selectedProductId") or session.get("productId")
+            candidates = [item for item in products if item["id"] == selected]
+        item = candidates[0] if len(candidates) == 1 else None
+        reply_key, reply_values = item_quote_text(item, item_quote, CHAT_LINE_QUANTITY_LIMIT)
+        language = "si" if item_quote.locale == "si-Latn" else item_quote.locale
+        return respond(
+            conversation_text(reply_key, item_quote.locale, **reply_values),
+            "product-answer" if item else "conversation", product=item,
+            is_translated=True, preserve_checkout=True,
+        )
 
     if direct_listing is not None:
         reply_locale = detail_locale or shopping_reply_language(language, message)

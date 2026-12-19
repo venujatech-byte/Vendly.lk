@@ -200,6 +200,36 @@ CONVERSATION_TEXT = {
         "ගෙවන්න පුළුවන් විදි කඩෙන් දාලා නැහැ. Order කරන්න කලින් කඩෙන් අහලා බලන්න.",
         "எப்படிப் பணம் செலுத்தலாம் என்று கடை குறிப்பிடவில்லை. ஆர்டர் செய்வதற்கு முன் கடையிடம் கேட்டுப் பாருங்கள்.",
     ),
+    "item-quote-product": (
+        "Which product should I price without shipping?",
+        "Delivery ගාස්තුව නැතුව මිල බලන්න ඕන මොන භාණ්ඩයේද?",
+        "டெலிவரி கட்டணம் இல்லாமல் எந்தப் பொருளின் விலையைப் பார்க்க வேண்டும்?",
+    ),
+    "item-quote-option": (
+        "I can’t confirm the requested option’s stock for {product}. Which listed option should I check?",
+        "{product} එකේ ඔයා ඇහුව option එකේ stock තහවුරු කරන්න බැහැ. ලැයිස්තුවේ මොන option එකද බලන්න ඕන?",
+        "{product} இல் கேட்ட வகையின் இருப்பை உறுதிப்படுத்த முடியவில்லை. பட்டியலில் எந்த வகையைப் பார்க்க வேண்டும்?",
+    ),
+    "item-quote-quantity": (
+        "How many units of {product} should I price? Please give a whole number from 1 to {limit}.",
+        "{product} එකෙන් කීයක්ද? 1ත් {limit}ත් අතර සම්පූර්ණ ගණනක් කියන්න.",
+        "{product} எத்தனை வேண்டும்? 1 முதல் {limit} வரை ஒரு முழு எண்ணைச் சொல்லுங்கள்.",
+    ),
+    "item-quote-stock": (
+        "I can’t confirm stock for that quantity of {product}, so I can’t give a subtotal.",
+        "{product} එකෙන් ඔයා ඇහුව ගණනට stock තහවුරු කරන්න බැහැ. ඒ නිසා subtotal එක කියන්න බැහැ.",
+        "{product} கேட்ட எண்ணிக்கையில் இருப்பதை உறுதிப்படுத்த முடியவில்லை. அதனால் பொருட்களின் மொத்தத்தைச் சொல்ல முடியாது.",
+    ),
+    "item-quote-subtotal": (
+        "{count} × {product}: {amount} for the items only. Shipping isn’t included.",
+        "{product} × {count}: භාණ්ඩවල එකතුව {amount}. Delivery ගාස්තුව ඇතුළත් නැහැ.",
+        "{product} × {count}: பொருட்களுக்கு மட்டும் {amount}. டெலிவரி கட்டணம் சேர்க்கப்படவில்லை.",
+    ),
+    "item-quote-price": (
+        "{product}: {amount} per item, excluding shipping.",
+        "{product} එකක මිල {amount}. Delivery ගාස්තුව ඇතුළත් නැහැ.",
+        "{product} ஒரு பொருளின் விலை {amount}. டெலிவரி கட்டணம் சேர்க்கப்படவில்லை.",
+    ),
     "stock-invite": (
         "Reply ‘notify me’ and I’ll check again when you next message this chat within 30 days.",
         "‘notify me’ එවන්න. දවස් 30ක් ඇතුළත ඔයා මේ chat එකට ආයෙත් message කළාම බලන්නම්.",
@@ -307,6 +337,12 @@ CONVERSATION_TEXT = {
 
 
 ROMANIZED_SHOP_TEXT = {
+    "item-quote-product": "Delivery nathuwa price eka balanna one mona product ekada?",
+    "item-quote-option": "{product} eke oya ahapu option eke stock confirm karanna ba. Listing eke mona option ekada balanna one?",
+    "item-quote-quantity": "{product} eke units keeyakda? 1 idan {limit} wenakan sampoorna gananak kiyanna.",
+    "item-quote-stock": "{product} oya ahapu quantity ekata stock confirm karanna ba. E nisa subtotal eka kiyanna ba.",
+    "item-quote-subtotal": "{product} × {count}: items tikata {amount}. Delivery eka ekathu karala na.",
+    "item-quote-price": "{product} eka {amount}. Delivery eka ekathu karala na.",
     "listing-price-choice": "Price eka danaganna one mona ekeda?",
     "listing-stock-choice": "Stock balanna one mona ekeda?",
     "listing-option-unavailable": "{product} option eka dan ganna ba.",
