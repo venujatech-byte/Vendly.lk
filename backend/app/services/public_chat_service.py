@@ -167,6 +167,7 @@ from app.services.shopping_holding_capacity import (
 from app.services.shopping_item_money import catalogue_price_currency, item_money_question, item_money_reply
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
 from app.services.shopping_pair_box import paired_box_reply, paired_box_request, paired_box_targets
+from app.services.shopping_physical_port import physical_port_reply, physical_port_request
 from app.services.shopping_local_budget import (
     local_budget_locale, local_budget_question, local_budget_text, marked_budget_prices_are_lkr,
     marked_budget_text, marked_singlish_budget_question,
@@ -4221,6 +4222,19 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 save_chat_message(session_snapshot.reference, "assistant", pair_box_reply, metadata, session=session,
                                   remember_for_ai=False)
                 return {**metadata, "message": pair_box_reply, "readOnlyMenu": True}
+
+        if socket_request := physical_port_request(message):
+            socket_catalogue = session_catalog(database, session)["products"]
+            socket_locale = turn_reply_locale() or socket_request.locale
+            if socket_reply := physical_port_reply(socket_request, socket_catalogue, socket_locale, lambda line, item_id: any(
+                item["id"] != item_id for item in exact_product_mentions(line, socket_catalogue)
+            )):
+                metadata = {"action": "conversation", "state": current_state, "language": coarse_language(socket_locale)}
+                save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                                  remember_for_ai=False)
+                save_chat_message(session_snapshot.reference, "assistant", socket_reply, metadata, session=session,
+                                  remember_for_ai=False)
+                return {**metadata, "message": socket_reply, "readOnlyMenu": True}
 
     if (current_state in {"browsing", "clarifying-scope", "quoting-district"}
             and session.get("status") != "completed"
