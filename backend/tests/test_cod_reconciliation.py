@@ -47,81 +47,28 @@ def test_cod_reconciliation_marks_old_unrecorded_orders_overdue():
     assert result["summary"]["overdueCount"] == 1
 
 
-def test_update_bulk_cod_settlements_records_multiple_orders(monkeypatch):
-    mock_db = MagicMock()
-    mock_batch = MagicMock()
-    mock_db.batch.return_value = mock_batch
-
-    # Mock order snapshots
-    o1_snap = MagicMock()
-    o1_snap.exists = True
-    o1_snap.id = "o1"
-    o1_snap.to_dict.return_value = {
-        "orderNumber": "VD-1",
-        "fulfilmentStatus": "delivered",
-        "paymentMethod": "cod",
-        "totalAmountMinor": 500000,
-        "paidAmountMinor": 0,
-        "balanceAmountMinor": 500000,
-    }
-
-    o2_snap = MagicMock()
-    o2_snap.exists = True
-    o2_snap.id = "o2"
-    o2_snap.to_dict.return_value = {
-        "orderNumber": "VD-2",
-        "fulfilmentStatus": "delivered",
-        "paymentMethod": "cod",
-        "totalAmountMinor": 300000,
-        "paidAmountMinor": 0,
-        "balanceAmountMinor": 300000,
-    }
-
-    def mock_doc(doc_id):
-        m = MagicMock()
-        if doc_id == "o1":
-            m.get.return_value = o1_snap
-        elif doc_id == "o2":
-            m.get.return_value = o2_snap
-        return m
-
-    mock_orders_coll = MagicMock()
-    mock_orders_coll.document.side_effect = mock_doc
-    mock_orders_coll.limit.return_value.stream.return_value = [o1_snap, o2_snap]
-
-    mock_settlements_coll = MagicMock()
-    mock_settlements_coll.limit.return_value.stream.return_value = []
-
-    def mock_coll(name):
-        if name == "orders":
-            return mock_orders_coll
-        if name == "codSettlements":
-            return mock_settlements_coll
-        return MagicMock()
-
-    mock_biz_doc = MagicMock()
-    mock_biz_doc.collection.side_effect = mock_coll
-    mock_db.collection.return_value.document.return_value = mock_biz_doc
-
+def test_update_bulk_cod_settlements_records_multiple_orders():
+    store = MemoryFirestore()
+    for order_id, total in (("o1", 500000), ("o2", 300000)):
+        store.put(f"businesses/biz_1/orders/{order_id}", {
+            "orderNumber": order_id, "fulfilmentStatus": "delivered", "paymentMethod": "cod",
+            "totalAmountMinor": total, "paidAmountMinor": 0, "balanceAmountMinor": total,
+        })
     result = update_bulk_cod_settlements(
-        mock_db,
-        "biz_1",
-        {
+        store.client, "biz_1", {
             "orderIds": ["o1", "o2"],
             "settlementData": {
-                "settlementDate": "2026-09-13",
-                "settlementReference": "BATCH-001",
-                "autoFullSettlement": True,
-                "courierChargeMinor": 35000,
+                "settlementDate": "2026-09-13", "settlementReference": "BATCH-001",
+                "autoFullSettlement": True, "courierChargeMinor": 35000,
             },
-        },
-        "user_1",
+        }, "user_1",
     )
-
-    assert mock_batch.set.call_count == 2
-    assert mock_batch.commit.call_count == 1
-    assert "summary" in result
-    assert [call.args[1]["receivedSettlementMinor"] for call in mock_batch.set.call_args_list] == [465000, 265000]
+    assert store.commits == 1 and "summary" in result
+    for order_id, basis, received in (("o1", 500000, 465000), ("o2", 300000, 265000)):
+        saved = store.documents[f"businesses/biz_1/codSettlements/{order_id}"]
+        assert saved["openingCollectionMinor"] == basis
+        assert saved["receivedSettlementMinor"] == received
+        assert saved["settlementDate"] == "2026-09-13"
 
 
 @pytest.fixture
@@ -170,6 +117,7 @@ def test_bulk_amount_validation_runs_before_any_batch_is_started():
     with pytest.raises(ApiError, match="whole number"):
         update_bulk_cod_settlements(database, "biz", {"settlements": settlements}, "seller")
     database.batch.assert_not_called()
+    database.transaction.assert_not_called()
 
 
 def test_single_cod_settlement_rejects_fractional_minor_units(cod_store):

@@ -30,6 +30,7 @@ import {
   settlementAmountInputs,
   toMinor,
 } from "../services/codSettlementAmounts";
+import { codMoneyOrUnknown, editableCodEntries, formatCodDeliveredDate } from "../services/codSettlementHistory";
 import StatCard from "./StatCard";
 import TablePagination from "./TablePagination";
 import CustomSelect from "./CustomSelect";
@@ -113,7 +114,8 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
 
   // Selection handlers
   const visibleEntries = pagination.pageItems;
-  const visibleOrderIds = visibleEntries.map((item) => item.orderId);
+  const editableEntries = editableCodEntries(entries);
+  const visibleOrderIds = editableCodEntries(visibleEntries).map((item) => item.orderId);
   const allVisibleSelected =
     visibleOrderIds.length > 0 && visibleOrderIds.every((id) => selectedOrderIds.includes(id));
 
@@ -132,7 +134,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
   }
 
   function selectAllFiltered() {
-    setSelectedOrderIds(entries.map((item) => item.orderId));
+    setSelectedOrderIds(editableEntries.map((item) => item.orderId));
   }
 
   function deselectAll() {
@@ -175,9 +177,6 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
 
   // Bulk settlement initialization
   function openBulkSettlement() {
-    const selectedEntries = (reconciliation?.entries ?? []).filter((entry) =>
-      selectedOrderIds.includes(entry.orderId),
-    );
     if (!selectedEntries.length) return;
 
     setBulkSharedForm({
@@ -256,7 +255,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
 
   // Selected totals for bulk bar
   const selectedEntries = useMemo(() => {
-    return (reconciliation?.entries ?? []).filter((e) => selectedOrderIds.includes(e.orderId));
+    return editableCodEntries(reconciliation?.entries ?? []).filter((e) => selectedOrderIds.includes(e.orderId));
   }, [reconciliation, selectedOrderIds]);
 
   const selectedTotalCodMinor = useMemo(() => {
@@ -320,6 +319,10 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
         />
       </div>
 
+      {summary.historicalUnknownBasisCount > 0 && (
+        <p>Received includes saved historical receipts. Expected amounts and variance omit receipts with an unknown COD basis.</p>
+      )}
+
       <ScrollReveal as="section" position={4} className="orders-table-section cod-reconciliation__table-card">
         <div className="orders-table__filters-wrapper">
           <Reveal as="section" position={4.5} className="cod-reconciliation__filters filter-panel" aria-label="COD reconciliation filters">
@@ -366,7 +369,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                   onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}
                 >
                   <option value="all">All statuses</option>
-                  {["unreconciled", "pending", "partial", "reconciled", "disputed"].map((status) => (
+                  {["unreconciled", "pending", "partial", "reconciled", "disputed", "historical"].map((status) => (
                     <option key={status} value={status}>
                       {status.replaceAll("-", " ")}
                     </option>
@@ -408,18 +411,18 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
           </Reveal>
         </div>
 
-        {selectedOrderIds.length > 0 && (
+        {selectedEntries.length > 0 && (
           <Reveal className="inventory-table__bulk-actions cod-bulk-bar" role="toolbar" aria-label="Bulk reconciliation actions">
             <div className="inventory-table__bulk-summary">
               <span className="inventory-table__bulk-badge">
                 <CheckSquare size={13} aria-hidden="true" />
-                {selectedOrderIds.length}
+                {selectedEntries.length}
               </span>
               <span className="inventory-table__bulk-count-label">
-                {selectedOrderIds.length === 1 ? "order selected" : "orders selected"}
+                {selectedEntries.length === 1 ? "order selected" : "orders selected"}
               </span>
               <div className="cod-bulk-bar__pills">
-                <span className="cod-bulk-bar__pill" title="Total COD Due for selected orders">
+                <span className="cod-bulk-bar__pill" title="Total expected COD for selected orders">
                   COD: <strong>{formatAnalyticsMoney(selectedTotalCodMinor)}</strong>
                 </span>
                 <span className="cod-bulk-bar__pill" title="Total Expected Settlement for selected orders">
@@ -438,13 +441,13 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
             </div>
 
             <div className="inventory-table__bulk-controls">
-              {entries.length > visibleEntries.length && selectedOrderIds.length < entries.length && (
+              {editableEntries.length > visibleOrderIds.length && selectedEntries.length < editableEntries.length && (
                 <button
                   type="button"
                   className="cod-bulk-select-all-btn"
                   onClick={selectAllFiltered}
                 >
-                  Select all {entries.length} filtered
+                  Select all {editableEntries.length} filtered
                 </button>
               )}
               <button
@@ -454,7 +457,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                 title="Record settlements for selected orders"
               >
                 <Banknote size={15} aria-hidden="true" />
-                <span>Record Settlements ({selectedOrderIds.length})</span>
+                <span>Record Settlements ({selectedEntries.length})</span>
               </button>
             </div>
           </Reveal>
@@ -468,6 +471,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                   <input
                     type="checkbox"
                     checked={allVisibleSelected}
+                    disabled={!visibleOrderIds.length}
                     onChange={toggleSelectAllVisible}
                     aria-label="Select all visible orders"
                     title={allVisibleSelected ? "Deselect all visible" : "Select all visible"}
@@ -476,7 +480,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                 <th>Order</th>
                 <th>Customer</th>
                 <th>Courier</th>
-                <th>COD due</th>
+                <th>Expected COD</th>
                 <th>Courier fee</th>
                 <th>Expected</th>
                 <th>Received</th>
@@ -496,7 +500,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                 </tr>
               ) : (
                 pagination.pageItems.map((entry) => {
-                  const isSelected = selectedOrderIds.includes(entry.orderId);
+                  const isSelected = !entry.isHistorical && selectedOrderIds.includes(entry.orderId);
                   return (
                     <tr
                       key={entry.orderId}
@@ -508,6 +512,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                         <input
                           type="checkbox"
                           checked={isSelected}
+                          disabled={entry.isHistorical}
                           onChange={() => toggleSelectOrder(entry.orderId)}
                           aria-label={`Select order ${entry.orderNumber}`}
                         />
@@ -515,22 +520,21 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                       <td data-label="Order">
                         <strong>{entry.orderNumber}</strong>
                         <small>
-                          {entry.deliveredAt
-                            ? new Date(entry.deliveredAt).toLocaleDateString("en-LK")
-                            : "Delivered"}
+                          {formatCodDeliveredDate(entry.deliveredAt) || "Delivered"}
                         </small>
+                        {entry.isHistorical && entry.settlementDate && <small>Settlement: {entry.settlementDate}</small>}
                       </td>
                       <td data-label="Customer">{entry.customerName}</td>
                       <td data-label="Courier">{entry.courierName}</td>
-                      <td data-label="COD due">{formatAnalyticsMoney(entry.expectedCollectionMinor)}</td>
-                      <td data-label="Courier fee">{formatAnalyticsMoney(entry.courierChargeMinor)}</td>
-                      <td data-label="Expected">{formatAnalyticsMoney(entry.expectedSettlementMinor)}</td>
-                      <td data-label="Received">{formatAnalyticsMoney(entry.receivedSettlementMinor)}</td>
+                      <td data-label="Expected COD">{codMoneyOrUnknown(entry.expectedCollectionMinor, formatAnalyticsMoney)}</td>
+                      <td data-label="Courier fee">{codMoneyOrUnknown(entry.courierChargeMinor, formatAnalyticsMoney)}</td>
+                      <td data-label="Expected">{codMoneyOrUnknown(entry.expectedSettlementMinor, formatAnalyticsMoney)}</td>
+                      <td data-label="Received">{codMoneyOrUnknown(entry.receivedSettlementMinor, formatAnalyticsMoney)}</td>
                       <td
                         data-label="Variance"
                         className={entry.varianceMinor < 0 ? "is-negative" : ""}
                       >
-                        {formatAnalyticsMoney(entry.varianceMinor)}
+                        {codMoneyOrUnknown(entry.varianceMinor, formatAnalyticsMoney)}
                       </td>
                       <td data-label="Status">
                         <span className={`cod-reconciliation__status is-${entry.status}`}>
@@ -538,13 +542,17 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                         </span>
                       </td>
                       <td data-label="Action">
-                        <button
-                          className="cod-reconciliation__record"
-                          type="button"
-                          onClick={() => openSettlement(entry)}
-                        >
-                          Record
-                        </button>
+                        {entry.isHistorical ? (
+                          <span>{entry.historicalBasisUnknown ? "Opening basis unavailable" : "Read-only history"}</span>
+                        ) : (
+                          <button
+                            className="cod-reconciliation__record"
+                            type="button"
+                            onClick={() => openSettlement(entry)}
+                          >
+                            Record
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

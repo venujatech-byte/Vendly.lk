@@ -36,6 +36,60 @@ def _cod_balance(order):
     return _minor(saved_balance) if saved_balance is not None else max(total - paid, 0)
 
 
+def _recorded_minor(settlement, field):
+    """Keep explicitly recorded zero separate from an absent or unusable amount."""
+    try:
+        return non_negative_integer(settlement.get(field), "Settlement amount")
+    except ValueError:
+        return None
+
+
+def _collection_basis(settlement):
+    return _recorded_minor(settlement, "openingCollectionMinor") or None
+
+
+def _eligible_balance(order):
+    if order.get("fulfilmentStatus") == "delivered" and order.get("paymentMethod") in {"cod", "deposit"}:
+        return _cod_balance(order)
+    return None
+
+
+def _delivered_at(order):
+    if delivered_at := as_datetime(order.get("deliveredAt")):
+        return delivered_at
+    # The ordinary status transition writes history, not deliveredAt. Later
+    # payment postings move updatedAt without changing the delivery day.
+    history = order.get("statusHistory")
+    for event in reversed(history if isinstance(history, list) else []):
+        if isinstance(event, dict) and event.get("to") == "delivered":
+            if delivered_at := as_datetime(event.get("changedAt")):
+                return delivered_at
+    return as_datetime(order.get("updatedAt")) or as_datetime(order.get("createdAt"))
+
+
+def _settlement_changes(order_id, balance, item, amounts, settlement, user_id, *, allow_automatic=False):
+    changes = dict(amounts)
+    basis = _collection_basis(settlement)
+    if allow_automatic and (item.get("autoFullSettlement") is True or item.get("fullSettlement") is True):
+        prior_collection = _recorded_minor(settlement, "amountCollectedMinor")
+        collected = changes.setdefault(
+            "amountCollectedMinor", prior_collection if prior_collection is not None else basis or balance,
+        )
+        fee = changes.setdefault("courierChargeMinor", _recorded_minor(settlement, "courierChargeMinor") or 0)
+        changes.setdefault("receivedSettlementMinor", max(collected - fee, 0))
+    # Reading a report, saving a note, or adding a fee doesn't establish that
+    # any collection or receipt was actually recorded.
+    if basis is None and {"amountCollectedMinor", "receivedSettlementMinor"} & changes.keys():
+        changes["openingCollectionMinor"] = balance
+    for field, limit in (("settlementDate", 20), ("settlementReference", 120), ("note", 500)):
+        if field in item:
+            changes[field] = str(item[field] or "").strip()[:limit]
+    if "isDisputed" in item:
+        changes["isDisputed"] = bool(item["isDisputed"])
+    changes.update({"orderId": order_id, "updatedAt": firestore.SERVER_TIMESTAMP, "updatedBy": user_id})
+    return changes
+
+
 def build_cod_reconciliation(orders, settlements=None, now=None, overdue_days=7):
     """Combine delivered COD orders with their independently saved settlements."""
     now = now or datetime.now(timezone.utc)
@@ -46,35 +100,33 @@ def build_cod_reconciliation(orders, settlements=None, now=None, overdue_days=7)
     rows = []
 
     for order in orders:
-        balance = _cod_balance(order)
-        if (
-            order.get("fulfilmentStatus") != "delivered"
-            or order.get("paymentMethod") not in {"cod", "deposit"}
-            or balance <= 0
-        ):
+        balance = _eligible_balance(order)
+        if balance is None:
             continue
-
         order_id = order.get("id", "")
         settlement = settlements_by_order.get(order_id, {})
-        collected = (
-            _minor(settlement.get("amountCollectedMinor"))
-            if "amountCollectedMinor" in settlement
-            else balance
-        )
-        courier_charge = _minor(settlement.get("courierChargeMinor"))
-        received = _minor(settlement.get("receivedSettlementMinor"))
-        expected = max(collected - courier_charge, 0)
-        delivered_at = (
-            as_datetime(order.get("deliveredAt"))
-            or as_datetime(order.get("updatedAt"))
-            or as_datetime(order.get("createdAt"))
-        )
+        recorded_collection = _recorded_minor(settlement, "amountCollectedMinor")
+        recorded_fee = _recorded_minor(settlement, "courierChargeMinor")
+        recorded_receipt = _recorded_minor(settlement, "receivedSettlementMinor")
+        historical = balance == 0
+        if historical and recorded_collection is None and recorded_receipt is None:
+            continue
+        basis = _collection_basis(settlement) or balance or None
+        # A legacy receipt can prove received cash and fees without proving
+        # what the courier was originally supposed to collect.
+        collection_for_expected = recorded_collection if recorded_collection is not None else basis
+        fee = recorded_fee or 0
+        expected = max(collection_for_expected - fee, 0) if basis is not None else None
+        received = recorded_receipt or 0
+        delivered_at = _delivered_at(order)
         is_disputed = bool(settlement.get("isDisputed"))
         if is_disputed:
             status = "disputed"
+        elif basis is None:
+            status = "historical"
         elif not settlement:
             status = "unreconciled"
-        elif received == 0:
+        elif recorded_receipt is None or (received == 0 and expected > 0):
             status = "pending"
         elif received < expected:
             status = "partial"
@@ -83,7 +135,7 @@ def build_cod_reconciliation(orders, settlements=None, now=None, overdue_days=7)
         overdue = bool(
             delivered_at
             and delivered_at < now - timedelta(days=overdue_days)
-            and status not in {"reconciled", "disputed"}
+            and status not in {"reconciled", "disputed", "historical"}
         )
         customer = order.get("customerSnapshot") or {}
         courier = order.get("courierSnapshot") or {}
@@ -94,12 +146,15 @@ def build_cod_reconciliation(orders, settlements=None, now=None, overdue_days=7)
             "courierId": order.get("courierId") or courier.get("id") or "",
             "courierName": courier.get("name") or order.get("courierName") or "Unassigned",
             "deliveredAt": delivered_at.isoformat() if delivered_at else None,
-            "expectedCollectionMinor": balance,
-            "amountCollectedMinor": collected,
-            "courierChargeMinor": courier_charge,
+            "expectedCollectionMinor": basis,
+            "amountCollectedMinor": recorded_collection if historical else collection_for_expected,
+            "courierChargeMinor": recorded_fee if historical else fee,
             "expectedSettlementMinor": expected,
-            "receivedSettlementMinor": received,
-            "varianceMinor": received - expected,
+            "receivedSettlementMinor": recorded_receipt if historical else received,
+            "varianceMinor": (received - expected
+                              if expected is not None and (not historical or recorded_receipt is not None) else None),
+            "isHistorical": historical,
+            "historicalBasisUnknown": historical and basis is None,
             "settlementDate": settlement.get("settlementDate"),
             "settlementReference": settlement.get("settlementReference", ""),
             "note": settlement.get("note", ""),
@@ -112,11 +167,12 @@ def build_cod_reconciliation(orders, settlements=None, now=None, overdue_days=7)
     return {
         "summary": {
             "orderCount": len(rows),
-            "expectedCollectionMinor": sum(item["expectedCollectionMinor"] for item in rows),
-            "courierChargesMinor": sum(item["courierChargeMinor"] for item in rows),
-            "expectedSettlementMinor": sum(item["expectedSettlementMinor"] for item in rows),
-            "receivedSettlementMinor": sum(item["receivedSettlementMinor"] for item in rows),
-            "varianceMinor": sum(item["varianceMinor"] for item in rows),
+            "expectedCollectionMinor": sum(item["expectedCollectionMinor"] or 0 for item in rows),
+            "courierChargesMinor": sum(item["courierChargeMinor"] or 0 for item in rows),
+            "expectedSettlementMinor": sum(item["expectedSettlementMinor"] or 0 for item in rows),
+            "receivedSettlementMinor": sum(item["receivedSettlementMinor"] or 0 for item in rows),
+            "varianceMinor": sum(item["varianceMinor"] or 0 for item in rows),
+            "historicalUnknownBasisCount": sum(item["historicalBasisUnknown"] for item in rows),
             "unreconciledCount": sum(item["status"] == "unreconciled" for item in rows),
             "overdueCount": sum(item["isOverdue"] for item in rows),
         },
@@ -137,28 +193,25 @@ def get_cod_reconciliation(database, business_id):
 
 def update_cod_settlement(database, business_id, order_id, payload, user_id):
     reference = database.collection("businesses").document(business_id)
-    order_snapshot = reference.collection("orders").document(order_id).get()
-    if not order_snapshot.exists:
-        raise ApiError("order_not_found", "Order not found.", 404)
-    order = {"id": order_snapshot.id, **order_snapshot.to_dict()}
-    if order.get("fulfilmentStatus") != "delivered" or _cod_balance(order) <= 0:
-        raise ApiError("invalid_cod_settlement", "Only a delivered order with a COD balance can be reconciled.", 422)
-
-    changes = _settlement_amount_changes(payload)
-    for field, limit in (("settlementDate", 20), ("settlementReference", 120), ("note", 500)):
-        if field in payload:
-            changes[field] = str(payload[field] or "").strip()[:limit]
-    if "isDisputed" in payload:
-        changes["isDisputed"] = bool(payload["isDisputed"])
-    changes.update({
-        "orderId": order_id,
-        "updatedAt": firestore.SERVER_TIMESTAMP,
-        "updatedBy": user_id,
-    })
+    amounts = _settlement_amount_changes(payload)
+    order_reference = reference.collection("orders").document(order_id)
     settlement_reference = reference.collection("codSettlements").document(order_id)
-    if not settlement_reference.get().exists:
-        changes["createdAt"] = firestore.SERVER_TIMESTAMP
-    settlement_reference.set(changes, merge=True)
+
+    @firestore.transactional
+    def update(transaction):
+        order_snapshot = order_reference.get(transaction=transaction)
+        if not order_snapshot.exists:
+            raise ApiError("order_not_found", "Order not found.", 404)
+        balance = _eligible_balance(order_snapshot.to_dict())
+        if not balance:
+            raise ApiError("invalid_cod_settlement", "Only a delivered order with a COD balance can be reconciled.", 422)
+        settlement_snapshot = settlement_reference.get(transaction=transaction)
+        changes = _settlement_changes(order_id, balance, payload, amounts, settlement_snapshot.to_dict() or {}, user_id)
+        if not settlement_snapshot.exists:
+            changes["createdAt"] = firestore.SERVER_TIMESTAMP
+        transaction.set(settlement_reference, changes, merge=True)
+
+    update(database.transaction())
     return get_cod_reconciliation(database, business_id)
 
 
@@ -189,51 +242,44 @@ def update_bulk_cod_settlements(database, business_id, payload, user_id):
             raise ApiError("validation_error", "Enter valid settlement data.", 422)
         prepared.append((item, _settlement_amount_changes(item)))
 
-    # Process settlements in batches of 400
-    chunk_size = 400
-    for i in range(0, len(prepared), chunk_size):
-        chunk = prepared[i : i + chunk_size]
-        batch = database.batch()
-
+    @firestore.transactional
+    def apply_chunk(transaction, chunk):
+        # Read both sources before staging any writes. A racing payment or
+        # settlement retries against the current due and any saved basis.
+        order_ids = {item["orderId"] for item, _ in chunk if item.get("orderId")}
+        if not order_ids:
+            return
+        orders = reference.collection("orders")
+        settlements = reference.collection("codSettlements")
+        balances = {
+            snapshot.id: _eligible_balance(snapshot.to_dict())
+            for snapshot in database.get_all(
+                [orders.document(order_id) for order_id in order_ids], transaction=transaction,
+            )
+            if snapshot.exists
+        }
+        targets = {order_id: settlements.document(order_id) for order_id, balance in balances.items() if balance}
+        if not targets:
+            return
+        previous = {
+            snapshot.id: snapshot.to_dict()
+            for snapshot in database.get_all(list(targets.values()), transaction=transaction)
+            if snapshot.exists
+        }
+        # Repeated rows in one batch retain their order and cannot replace an
+        # opening collection basis staged by an earlier row.
         for item, amounts in chunk:
             order_id = item.get("orderId")
-            if not order_id:
+            if order_id not in targets:
                 continue
+            settlement = previous.get(order_id, {})
+            changes = _settlement_changes(
+                order_id, balances[order_id], item, amounts, settlement, user_id, allow_automatic=True,
+            )
+            previous[order_id] = {**settlement, **changes}
+            transaction.set(targets[order_id], changes, merge=True)
 
-            order_snapshot = reference.collection("orders").document(order_id).get()
-            if not order_snapshot.exists:
-                continue
-            order = {"id": order_snapshot.id, **order_snapshot.to_dict()}
-            if order.get("fulfilmentStatus") != "delivered":
-                continue
-            balance = _cod_balance(order)
-            if balance <= 0:
-                continue
-
-            changes = {
-                **amounts,
-                "orderId": order_id,
-                "updatedAt": firestore.SERVER_TIMESTAMP,
-                "updatedBy": user_id,
-            }
-
-            # Manual edits keep omitted amounts unchanged. Only explicit full
-            # settlement records receipt of the difference automatically.
-            if item.get("autoFullSettlement") is True or item.get("fullSettlement") is True:
-                collected = changes.setdefault("amountCollectedMinor", balance)
-                courier_charge = changes.setdefault("courierChargeMinor", 0)
-                changes.setdefault("receivedSettlementMinor", max(collected - courier_charge, 0))
-
-            for field, limit in (("settlementDate", 20), ("settlementReference", 120), ("note", 500)):
-                if field in item:
-                    changes[field] = str(item[field] or "").strip()[:limit]
-            if "isDisputed" in item:
-                changes["isDisputed"] = bool(item["isDisputed"])
-
-            settlement_ref = reference.collection("codSettlements").document(order_id)
-            batch.set(settlement_ref, changes, merge=True)
-
-        batch.commit()
-
+    for index in range(0, len(prepared), 400):
+        apply_chunk(database.transaction(), prepared[index:index + 400])
     return get_cod_reconciliation(database, business_id)
 
