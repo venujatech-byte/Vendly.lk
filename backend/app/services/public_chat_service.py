@@ -136,6 +136,9 @@ from app.services.public_custom_colour_returns import custom_colour_return_quest
 from app.services.public_defect_reporting import (
     defective_reporting_fact, defective_reporting_locale, defective_reporting_reply,
 )
+from app.services.public_wrong_delivery_review import (
+    wrong_delivery_question, wrong_delivery_review_reply, wrong_delivery_review_rule,
+)
 from app.services.return_policy_reply import is_return_window_question, return_policy_locale, return_policy_text
 from app.services.shipping_transport_reply import shipping_transport_ask, shipping_transport_locale, shipping_transport_reply
 from app.services.shopping_box_inclusion import (
@@ -4439,6 +4442,25 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
                               remember_for_ai=False)
             return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or receipt_draft or parcel_estimate or existing_order_number
+                     or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))
+            and (wrong_delivery := wrong_delivery_question(message))):
+        review_catalogue = money_catalog or session_catalog(database, session)
+        seller_terms = (review_catalogue["business"].get("storefrontPolicyAnswers") or {}).get("returns")
+        rule = (wrong_delivery_review_rule(seller_terms, wrong_delivery)
+                if wrong_delivery.matches_catalogue(review_catalogue["products"]) else None)
+        locale = turn_reply_locale() or wrong_delivery.locale
+        reply = wrong_delivery_review_reply(wrong_delivery, rule, locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                          remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                          remember_for_ai=False)
+        return {**metadata, "message": reply, "readOnlyMenu": True}
 
     conversation_history = model_conversation_history(session)
     save_chat_message(
