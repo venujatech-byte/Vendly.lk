@@ -137,6 +137,7 @@ from app.services.shopping_clarification import (
     buyer_qualified_base_price, scoped_listing_price, shortlist_question, shortlist_romanized,
     single_default_price, unmatched_listing_price, variant_detail_text, variant_question,
 )
+from app.services.shopping_cold_holding import cold_holding_question, cold_holding_reply
 from app.services.shopping_delivered_estimate import (
     checkout_free_estimate_draft, delivered_estimate_reply, delivered_estimate_request,
 )
@@ -4106,6 +4107,31 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
                                   remember_for_ai=False)
                 return {**metadata, "message": reply, "readOnlyMenu": True}
+
+        if cold_pair := cold_holding_question(message):
+            pair_catalogue = (money_catalog or session_catalog(database, session))["products"]
+            pair_item = holding_capacity_target(
+                cold_pair.capacity, exact_product_mentions(cold_pair.capacity.wording, pair_catalogue),
+                session.get("selectedProductId") or session.get("productId"),
+                session.get("detailProductId"), session.get("lastShownProductIds"), pair_catalogue,
+            )
+            pair_locale = turn_reply_locale() or holding_capacity_locale(
+                cold_pair.capacity.wording, variant_choice_locale(
+                    message, session.get("replyLocale") or session.get("language", "en"),
+                ),
+            )
+            if pair_item and (pair_reply := cold_holding_reply(
+                pair_item, cold_pair, exact_product_mentions(cold_pair.cold, pair_catalogue),
+                pair_locale, lambda line: any(
+                    item["id"] != pair_item["id"] for item in exact_product_mentions(line, pair_catalogue)
+                ),
+            )):
+                metadata = {"action": "conversation", "state": current_state, "language": coarse_language(pair_locale)}
+                save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                                  remember_for_ai=False)
+                save_chat_message(session_snapshot.reference, "assistant", pair_reply, metadata, session=session,
+                                  remember_for_ai=False)
+                return {**metadata, "message": pair_reply, "readOnlyMenu": True}
 
         if capacity_request := holding_capacity_question(message):
             capacity_catalogue = (money_catalog or session_catalog(database, session))["products"]

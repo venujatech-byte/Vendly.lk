@@ -336,9 +336,8 @@ def _seller_claims(source, scope, product, contains_other_model, holder):
     return claims, ambiguous
 
 
-def holding_capacity_reply(product, request, locale, contains_other_model):
-    if product is None:
-        return _CHOOSE.get(locale, _CHOOSE["en"])
+def holding_capacity_quote(product, request, contains_other_model):
+    """Return only the unambiguous original seller clause, never a reply."""
     holder = _holder_types(request.wording) if request.scope in {"volume", "max-fill"} else set()
     primary, ambiguous = _seller_claims(
         product.get("description"), request.scope, product, contains_other_model, holder,
@@ -349,7 +348,15 @@ def holding_capacity_reply(product, request, locale, contains_other_model):
     qualified = {quote for _, quote, condition in primary if condition}
     if (not primary or ambiguous or extra_ambiguous or len(qualified) > 1
             or len({amount for amount, _, _ in [*primary, *extra]}) != 1):
-        return _UNKNOWN.get(locale, _UNKNOWN["en"])
+        return None
     # Preserve an attached limitation; do not pass it off as an unconditional figure.
-    _, quote, _ = max(primary, key=lambda row: row[2])
+    return max(primary, key=lambda row: row[2])[1]
+
+
+def holding_capacity_reply(product, request, locale, contains_other_model):
+    if product is None:
+        return _CHOOSE.get(locale, _CHOOSE["en"])
+    quote = holding_capacity_quote(product, request, contains_other_model)
+    if quote is None:
+        return _UNKNOWN.get(locale, _UNKNOWN["en"])
     return f"{conversation_text('seller-specs', locale)} {quote}"

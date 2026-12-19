@@ -191,28 +191,31 @@ def test_cold_water_without_a_time_question_is_still_a_capacity_question():
     assert holding_capacity_question("මේ බෝතලේට සීතල වතුර ලීටර් කීයක් අල්ලනවද?").scope == "volume"
 
 
-def test_compound_rana_flask_keeps_published_thermal_fact_and_honest_partial_reply():
+@pytest.mark.parametrize("body_printed", [False, True])
+def test_compound_rana_flask_preserves_thermal_and_adds_capacity_only_when_printed(body_printed):
+    cold_fact = "Cold retention up to 11 hours; tested with ice."
+    body_fact = "Bottle capacity: 930 mL."
     fixture = {
         "business": {"name": "Fictional household shop", "currency": "LKR"},
         "products": [
-            _listing("current", "Rana Flask", "Bottle capacity: 930 mL.\n"
-                     "Cold retention up to 11 hours; tested with ice."),
+            _listing("current", "Rana Flask", f"{body_fact}\n{cold_fact}" if body_printed else cold_fact),
             _listing("older", "Udu Flask", "Capacity: 715 mL.\nCold retention up to 5 hours."),
         ],
         "selectedProductId": "current", "shownProductIds": ["current", "older"],
         "cart": [{"variantId": "older-v", "quantity": 1}],
         "customerDraft": {"deliveryNote": "unchanged synthetic draft"},
-        "facts": {"cold": "Cold retention up to 11 hours; tested with ice."},
+        "facts": {"cold": cold_fact, **({"body": body_fact} if body_printed else {})},
     }
     case = {
         "id": "capacity-and-thermal", "locale": "en", "intent": "technical specification",
         "fixture": "fictional flask", "signature": "published thermal fact not swallowed by capacity",
         "question": "How much water can the Rana Flask hold, and how long does it keep it cold?",
         "expect": {
-            "outcome": "supported", "facts": ["cold"], "mutation": "none",
-            "actions": ["product-answer"], "currentProductId": "current",
-            "allText": ["Cold retention up to 11 hours; tested with ice.", "I don’t see that detail in our listing."],
-            "noneText": ["Which exact listing", "930 mL", "5 hours", "LKR"],
+            "outcome": "supported", "facts": list(fixture["facts"]), "mutation": "none",
+            "actions": ["conversation" if body_printed else "product-answer"], "currentProductId": "current",
+            "allText": [cold_fact, body_fact if body_printed else "I don’t see that detail in our listing."],
+            "noneText": ["Which exact listing", "5 hours", "LKR",
+                         "I don’t see that detail in our listing." if body_printed else "930 mL"],
         },
     }
     with route.Replay() as replay:
