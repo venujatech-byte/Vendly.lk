@@ -36,6 +36,46 @@ GET http://127.0.0.1:5000/api/v1/health
 Never put the service-account JSON contents in React, a `VITE_*` variable, or
 GitHub.
 
+## Optional Linux staging dependency snapshot
+
+Use this only in an isolated staging virtual environment running Linux x86_64,
+glibc 2.41, and CPython 3.12.16. The file records the 65 versions audited for
+this environment, including pip 26.3. Constraints only pin versions of packages
+already selected by the requirements or dependency resolver; they do not
+install the entire inventory or provision pip. Use a staging environment with
+that installer already provisioned from an approved package source.
+
+From `backend/`, set `STAGING_PY` to the staging interpreter and run:
+
+```sh
+(
+  set -eu
+  : "${STAGING_PY:?Set this to the interpreter in the isolated staging venv}"
+  "$STAGING_PY" -I -B - <<'PYTHON'
+import importlib.metadata as metadata
+import platform
+import sys
+
+expected = ('linux', 'x86_64', 'CPython', '3.12.16', ('glibc', '2.41'))
+actual = (sys.platform, platform.machine(), platform.python_implementation(),
+          platform.python_version(), platform.libc_ver())
+try:
+    installer = metadata.version('pip')
+except metadata.PackageNotFoundError:
+    installer = None
+if sys.prefix == sys.base_prefix or actual != expected or installer != '26.3':
+    raise SystemExit('Unsupported staging environment for this snapshot; no packages installed.')
+PYTHON
+  "$STAGING_PY" -m pip install -r requirements.txt \
+    -c constraints/staging-linux-x86_64-cpython312.txt
+  "$STAGING_PY" -m pip check
+)
+```
+
+This is an opt-in record of versions, not a hash lock or a current advisory
+check. Offline tests checked installed metadata; a fresh install with these
+constraints has not been tested. Default setup and deployment are unchanged.
+
 ## PayHere sandbox billing
 
 The dashboard Settings menu can start a PayHere sandbox checkout for a paid
