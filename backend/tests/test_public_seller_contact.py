@@ -116,16 +116,36 @@ def test_contact_information_detector_does_not_choose_contact_or_order_actions(q
 def test_existing_authorized_status_request_still_reads_own_order(bank_app, monkeypatch):
     client, store, _, provider, _ = bank_app
     store.put(f"businesses/{BUSINESS}", business_record())
+    store.put("businesses/fictional-other-shop", business_record(publicEmail="unrelated@example.test"))
     store.put(f"businesses/{BUSINESS}/orders/owned-contact-test", {
         "orderNumber": _ORDER, "fulfilmentStatus": "packed", "totalAmountMinor": 234_500,
     })
-    store.put(PATH, {**store.documents[PATH], "state": "completed", "status": "completed",
-                     "orderId": "owned-contact-test"})
+    saved = {
+        "state": "completed", "status": "completed", "orderId": "owned-contact-test",
+        "orderIds": ["owned-contact-test"], "cart": [{"variantId": "v-buds", "quantity": 2}],
+        "customerDraft": {"deliveryNote": "Fictional draft note"},
+    }
+    store.put(PATH, {**store.documents[PATH], **deepcopy(saved)})
     no_public_side_effects(monkeypatch)
-    result = ask(client, "How can I contact the seller? Has my order been packed?").get_json()
+    response = ask(client, "How can I contact the seller? Has my order been packed?")
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    result = response.get_json()
     assert (result["action"], result["state"]) == ("show-order-info", "completed")
-    assert _ORDER in result["message"] and "packed" in result["message"] and _PHONE not in result["message"]
-    assert not any(name.endswith(f"/documents/businesses/{BUSINESS}") for read in sdk_reads(store) for name in read["documents"])
+    assert all(value in result["message"] for value in (_ORDER, "packed", "LKR 2,345.00"))
+    assert not any(value in response.get_data(as_text=True) for value in (
+        _PHONE, _EMAIL, *_PRIVATE, "000004031", "Fictional draft note", "unrelated@example.test",
+    ))
+
+    reads = sdk_reads(store)
+    merchant_reads = [(name.rsplit("/documents/", 1)[-1], read["mask"])
+                      for read in reads for name in read["documents"]
+                      if name.rsplit("/documents/", 1)[-1].startswith("businesses/")
+                      and name.rsplit("/documents/", 1)[-1].count("/") == 1]
+    assert [path for path, _ in merchant_reads] == [f"businesses/{BUSINESS}"]
+    mask = merchant_reads[0][1]
+    assert set(mask.field_paths if hasattr(mask, "field_paths") else mask["field_paths"]) == {"currency"}
+    assert all(store.documents[PATH][field] == value for field, value in saved.items())
+    assert not store.documents[PATH].get("recentTurns")
     provider.assert_not_called()
 
 
