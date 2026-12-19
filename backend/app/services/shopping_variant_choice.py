@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
+from app.services.shopping_clarification import exclusive_description_colour_text, variant_question
+
 
 _DASHES = str.maketrans("‐‑‒–—−’", "------'")
 _OPTION = re.compile(r"\b(?:sizes?|variants?|options?|versions?|colou?rs?|paata|sku)\b|ප්‍රමාණය|පාට|විකල්ප|எண்ணிக்கை|அளவு|நிறம்|வகை", re.I)
@@ -112,13 +114,13 @@ _MARK_STOP = {
     "two", "three", "2", "3", "same", "one", "listed", "selected", "unselected", "current", "available",
     "stock", "availability", "price", "prices", "cost", "costs", "only", "pick", "choose", "show", "tell",
     "looking", "said", "code", "sku", "yet", "wanted", "want", "need", "help", "please", "currently",
-    "today", "asking", "sells", "supply", "carries", "carrying",
+    "today", "now", "asking", "sells", "supply", "carries", "carrying",
     "deka", "dekak", "eka", "ekak", "eke", "ekata", "thiyenawada", "tiyenawada", "kiyada", "keeyada",
-    "me", "ara", "oya", "gana", "nathnam", "saha", "කීයද", "මොන", "මේ", "ඒ", "වෙනත්", "වෙන", "දෙක",
-    "දෙකට", "එක", "එකේ", "එකක්", "එකට", "වල", "වලින්", "සහ", "හා", "හෝ", "තියෙනවද", "තිබෙනවද",
-    "මිල", "ගාණ", "ද",
+    "me", "ara", "oya", "gana", "nathnam", "saha", "dan", "danata", "කීයද", "මොන", "මේ", "ඒ", "වෙනත්",
+    "වෙන", "දෙක", "දෙකට", "එක", "එකේ", "එකක්", "එකට", "වල", "වලින්", "සහ", "හා", "හෝ", "තියෙනවද",
+    "තිබෙනවද", "මිල", "ගාණ", "ද", "දැන්", "දැනට",
     "இந்த", "அந்த", "எந்த", "வேறு", "ஒன்று", "இரண்டு", "என்ன", "எவ்வளவு", "மற்றும்", "அல்லது", "விலை",
-    "கையிருப்பு", "இருப்பு", "கிடைக்குமா", "கிடைக்கிறதா",
+    "கையிருப்பு", "இருப்பு", "கிடைக்குமா", "கிடைக்கிறதா", "இப்போது", "தற்போது",
 }
 _SKU_PARENS = re.compile(r"\(\s*sku\s*[#:=-]?\s*[a-z0-9][a-z0-9_.-]{2,32}\s*\)", re.I)
 _NAMED_SIZE = re.compile(
@@ -465,6 +467,24 @@ def _has_unbound_marked_label(text, hits):
     return False
 
 
+def _single_stock_colour_evidence(product, request, text, locale):
+    # Keep the existing description parser and its source priority. The
+    # second parser confirms this is availability rather than a price ask;
+    # its single known colour alone cannot authorize dropping marked others.
+    ask = variant_question(request.question, product)
+    if not ask or ask[0] != "stock" or ask[2] or len(ask[1]) != 1:
+        return None, None, False
+    label, row = ask[1][0]
+    if row is not None or not (attribution := exclusive_description_colour_text(product, label, locale)):
+        return None, None, False
+    extra_label = any(
+        not _negated(text, left, right)
+        and _label_key(_COLORS.get(_key(text[left:right]), text[left:right])) != _label_key(label)
+        for left, right in _marked_label_spans(text)
+    )
+    return label, attribution, extra_label or request.compare
+
+
 def variant_choice_reply(product, request, locale, *, currency="LKR"):
     phrases = _TEXT.get(locale, _TEXT["en"])
     rows = [row for row in product.get("variants") or [] if _row_label(row)]
@@ -571,12 +591,35 @@ def variant_choice_reply(product, request, locale, *, currency="LKR"):
     # An exact price remains with the existing cents-aware quote path.
     if not request.availability:
         return None
+    attribution = None
+    if not picked and not (mixed or request.all_skus or request.excluded_skus
+                           or request.alternatives or request.ambiguity or _STOCK_COUNT.search(text)):
+        marked = sorted({(left, right) for left, right in _marked_label_spans(text)
+                         if not _negated(text, left, right)})
+        marked_pair = request.pair_expected or any(
+            _OPTION_JOIN.search(text[end:start]) for (_, end), (start, _) in zip(marked, marked[1:])
+        )
+        if marked_pair and any(
+            exclusive_description_colour_text(product, colour, locale)
+            for left, right in marked if (colour := _COLORS.get(_key(text[left:right])))
+        ):
+            # Do not drop either explicitly named option or replace both
+            # with a description about a different colour. Unrelated option
+            # topics (for example payment methods) stay with their own route.
+            return phrases[0].format(product=product["name"]), True
+        label, seller_text, incomplete = _single_stock_colour_evidence(product, request, text, locale)
+        if incomplete:
+            return phrases[0].format(product=product["name"]), True
+        if missing and label and _label_key(missing) == _label_key(label):
+            attribution = seller_text
     if not picked and not missing:
         return None
     if len(picked) > 1 and not (request.alternatives or request.compare):
         return phrases[1].format(product=product["name"], options=" / ".join(_row_label(row) for row in picked[:3])), True
 
     output = [phrases[3].format(product=product["name"], option=missing)] if missing else []
+    if attribution:
+        output.append(attribution)
     # When a single exact option is identified, honour both of the buyer's
     # questions even if the price and stock words are in separate sentences.
     if request.price and len(picked) == 1 and not missing and not request.alternatives:

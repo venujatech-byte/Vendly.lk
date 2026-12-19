@@ -142,3 +142,45 @@ def test_description_attribution_preserves_local_reply_register(storefront, ques
 def test_description_does_not_answer_other_topics_or_treat_grey_and_gray_as_different(storefront, question):
     body = storefront("shore", "Colour: Grey only.", question=question)
     assert "only colour" not in body["message"] and "පාට විතර" not in body["message"]
+
+
+@pytest.mark.parametrize("question", [
+    "Is the Red variant of Ribbon Clip in stock?",
+    "Ribbon Clip Red variant now in stock?",
+])
+def test_named_single_colour_reattributes_only_the_primary_current_description(storefront, question):
+    body = storefront("shore", "Available in Black only.", question=question,
+                      aiDescription="Available in Orange only.")
+    assert "Red isn’t among the currently listed options" in body["message"]
+    assert "The listing description names Black as its only colour." in body["message"]
+    assert "Orange" not in body["message"] and "Black is in stock" not in body["message"]
+    assert "LKR" not in body["message"]
+
+
+@pytest.mark.parametrize(("variant","required"), [
+    ({"size":"Red"}, "Red is in stock"),
+    ({"size":"Blue"}, "Red isn’t among the currently listed options"),
+    ({"sku":"RC-BLU-300"}, "Red isn’t among the currently listed options"),
+    ({"colourName":"Blue"}, "Red isn’t among the currently listed options"),
+])
+def test_named_variant_stock_keeps_structured_options_ahead_of_description(storefront, variant, required):
+    body = storefront("shore", "Available in Black only.",
+                      question="Is the Red variant of Ribbon Clip in stock?", **variant)
+    assert required in body["message"]
+    assert "Black" not in body["message"] and "only colour" not in body["message"]
+
+
+@pytest.mark.parametrize("question", [
+    "What is the price and stock for the Red variant of Ribbon Clip?",
+    "Ribbon Clip Red variant එකේ මිල කීයද? දැනට stock තියෙනවද?",
+    "Ribbon Clip Red நிறத்தின் விலை என்ன? கையிருப்பில் இருக்கிறதா?",
+    "Are Ribbon Clip Red and Teal options in stock?",
+    "Are Ribbon Clip Red and Green options in stock?",
+    "Can you compare price and stock for Red and Teal options of Ribbon Clip?",
+])
+def test_mixed_or_incomplete_option_requests_do_not_get_a_description_substitute(storefront, question):
+    body = storefront("shore", "Available in Black only.", question=question)
+    assert "Black" not in body["message"] and "only colour" not in body["message"]
+    if " and Teal " in question or " and Green " in question:
+        assert body["action"] == "conversation" and "Which option" in body["message"]
+    assert "LKR" not in body["message"]

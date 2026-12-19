@@ -381,7 +381,10 @@ def _description_alternative_for(product, requested):
     live_options = product.get("variants") or []
     if (product.get("colourName") or product.get("colourHex") or product.get("hasSizes")
             or len(live_options) != 1 or any(
-                option.get("size") or _COLOUR_IN_SKU.search(plain_text(option.get("sku") or ""))
+                option.get("size") or option.get("colourName") or option.get("colorName")
+                or option.get("colourHex") or option.get("colorHex")
+                or _COLOUR_IN_SKU.search(plain_text(option.get("sku") or ""))
+                or type(option.get("availableStock")) is not int or option["availableStock"] <= 0
                 for option in live_options
             )):
         # A named or multiple SKU option may encode a different colour. If
@@ -402,6 +405,14 @@ def _description_alternative_for(product, requested):
         colour = next(iter(colours))
         if colour.replace("gray", "grey") != requested.replace("gray", "grey"):
             return _COMMON_VARIANT_COLOURS[colour]
+    return None
+
+
+def exclusive_description_colour_text(product, requested, locale):
+    """Attributed primary seller wording; does not assert stock of the named colour."""
+    colour = _description_alternative_for(product, requested)
+    if colour:
+        return _LISTING_ONLY_COLOUR.get(locale, _LISTING_ONLY_COLOUR["en"]).format(colour=colour)
     return None
 
 
@@ -631,6 +642,6 @@ def variant_detail_text(product, ask, locale):
         if labels:
             lines.append(conversation_text("listing-colour-alternatives", locale, options=", ".join(sorted(labels)[:2])))
         elif not ambiguous and len(options) == 1:
-            if colour := _description_alternative_for(product, options[0][0]):
-                lines.append(_LISTING_ONLY_COLOUR.get(locale, _LISTING_ONLY_COLOUR["en"]).format(colour=colour))
+            if attribution := exclusive_description_colour_text(product, options[0][0], locale):
+                lines.append(attribution)
     return "\n".join(lines)
