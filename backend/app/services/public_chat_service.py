@@ -116,6 +116,7 @@ from app.services.shopping_clarification import (
     single_default_price, unmatched_listing_price, variant_detail_text, variant_question,
 )
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
+from app.services.shopping_local_budget import local_budget_locale, local_budget_question, local_budget_text
 from app.services.shopping_private_history import has_private_payment_value, is_legacy_private_payment_text
 from app.services.shopping_split_names import split_name_reference
 from app.services.shopping_specific_facts import (
@@ -3838,6 +3839,31 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     )
     if policy_notes:
         store_policies = f"{store_policies}\n\nAdditional policy notes:\n{policy_notes}" if store_policies else policy_notes
+    # An explicit one-turn price filter does not alter saved shopping
+    # preferences, checkout, or ask the provider to interpret spare prose.
+    if (current_state == "browsing" and not (
+            payload.get("overviewProductId") or whatsapp_button or whatsapp_product_id or linked_product_id
+            or private_input or private_reply or existing_order_number or payment_purchase or session.get("orderId"))):
+        exact_budget = local_budget_question(message, catalogue_categories(products))
+        if exact_budget and not exact_product_mentions(message, products):
+            candidates = products_by_ids(products, session.get("lastShownProductIds")) if exact_budget.shown_only else products
+            if exact_budget.category:
+                candidates = category_products(candidates, exact_budget.category)
+            offers = priced_stock(candidates, exact_budget.ceiling_minor)
+            if not exact_budget.shown_only:
+                offers.sort(key=lambda item: item["sellingPriceMinor"])
+            offers = offers[:10 if is_meta_chat else MAX_RESPONSE_PRODUCTS]
+            locale = turn_reply_locale() or local_budget_locale(
+                message, session.get("replyLocale") or session.get("language", "en"),
+            )
+            reply = local_budget_text(exact_budget, money_text(exact_budget.amount_minor), locale, bool(offers))
+            metadata = {
+                "action": "show-category" if offers else "conversation",
+                "state": current_state, "language": coarse_language(locale), "products": offers,
+            }
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
+            return {**metadata, "message": reply, **({"readOnlyMenu": True} if not offers else {})}
     overview_id = payload.get("overviewProductId") if not is_meta_chat and current_state == "browsing" else None
     if whatsapp_product_id:
         # Resolve a WhatsApp product tap against this store's current catalogue.

@@ -11,7 +11,9 @@ _PURCHASE = re.compile(
     r"|\b(?:order karanna (?:ona|one)|cart ekata danna)\b|ඇණවුම් කරන්න ඕන|ஆர்டர் செய்ய வேண்டும்",
     re.I,
 )
-_POWER_BANK = re.compile(r"\bpower[\s\-‐‑–]*bank\b", re.I)
+# A localized battery category is not a request for an account number.
+# Removing just the product phrase leaves a separate banking request intact.
+_POWER_BANK = re.compile(r"\bpower[\s\-‐‑–]*bank\b|(?<!\w)පවර්[\s-]*බැංකු(?=$|[\s,.;:?!])", re.I)
 _BANK_CONTEXT = re.compile(
     r"\b(?:bank transfers?|bank deposits?|pre[- ]?pay|deposits?|advance payment|account (?:no|number)|"
     r"bank (?:account|details|ekata (?:salli )?transfer|eke (?:details|ginuma))|pay (?:online|in advance)|wire transfers?|iban|swift code)\b"
