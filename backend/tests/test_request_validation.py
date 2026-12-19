@@ -84,12 +84,13 @@ def test_invalid_ledger_amount_fails_before_database_access(field, value):
 
 
 @pytest.mark.parametrize("payload, expected", [
-    ({"amount": "1.005"}, 100),
-    ({"amount": "1.015"}, 101),
+    ({"amount": "1.005"}, 101),
+    ({"amount": "1.015"}, 102),
     ({"amountMinor": 2**63 - 1}, 2**63 - 1),
 ])
-def test_valid_ledger_amounts_keep_existing_rounding_and_storage(payload, expected):
-    # Ledger uses its existing float/round path; this fix must not silently switch its rounding policy.
+def test_ledger_uses_the_shared_half_up_rule_and_preserves_integer_storage(payload, expected):
+    # Match other currency inputs exactly at the half-cent; don't encode a
+    # binary-float artifact as a feature of the ledger.
     store = MemoryFirestore()
     store.put("businesses/business-a", {})
     entry = record_ledger_entry(store.client, "business-a", {**payload, "description": "Synthetic entry"})
