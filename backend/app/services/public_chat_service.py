@@ -178,6 +178,9 @@ from app.services.storefront_policies import (
     STORE_POLICY_QUESTIONS, is_cod_collection_question, is_payment_methods_question, is_sinhala_return_question,
     is_warranty_courier_refund_question, match_store_policy_question, warranty_courier_refund_evidence,
 )
+from app.services.public_warranty_duration import (
+    listed_model_warranty_months, public_warranty_duration_question, public_warranty_duration_reply,
+)
 from app.services.warranty_policy_reply import warranty_policy_locale, warranty_policy_text, warranty_question
 from app.services.whatsapp_messages import comparison_feature_rows, comparison_grid, conversation_text
 
@@ -4214,6 +4217,35 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             reply = marked_budget_text(budget, locale, offers, money_label=money_text, text_only=is_meta_chat)
             metadata = {"action": "show-category" if offers else "conversation",
                         "state": current_state, "language": coarse_language(locale), "products": offers or []}
+            save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                              remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
+            return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or receipt_draft or parcel_estimate or existing_order_number
+                     or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))
+            and (duration_request := public_warranty_duration_question(message))):
+        duration_catalogue = money_catalog or session_catalog(database, session)
+        items = duration_catalogue["products"]
+        listings = duration_request.listings(items)
+        if listings or not (
+                duration_request.potentially_compound_label
+                or duration_request.is_category(catalogue_categories(items))
+                or exact_product_mentions(duration_request.model, items)):
+            # An explicit unlisted name is never permission to borrow the
+            # selected product's duration. Leave compound/qualified names be.
+            terms = (duration_catalogue["business"].get("storefrontPolicyAnswers") or {}).get("warrantyClaim")
+            months = listed_model_warranty_months(
+                listings[0], duration_request, terms,
+                lambda line: {item["id"] for item in exact_product_mentions(line, items)},
+            ) if len(listings) == 1 else None
+            locale = turn_reply_locale() or duration_request.locale
+            reply = public_warranty_duration_reply(duration_request, locale, listings, months)
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
             save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
                               remember_for_ai=False)
             save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
