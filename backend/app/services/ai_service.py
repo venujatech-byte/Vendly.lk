@@ -13,6 +13,7 @@ from app.services.listing_specs import (
     FEATURE_PATTERNS, confirmed_concepts, listing_specs, product_spec_support, shopping_concepts,
 )
 from app.services.shopper_language import turn_reply_locale
+from app.services.shopper_reply_claims import has_unproven_action_claim
 from app.services.storefront_policies import CHAT_LENGTHS, CHAT_STYLES, STORE_POLICY_QUESTIONS
 from app.services.text import numeric_values, word_characters
 
@@ -125,6 +126,11 @@ def _has_reply_status_marker(text):
 def _checked_plain_reply(text):
     # Customer-facing provider prose must not contain application status tokens.
     return None if text and _has_reply_status_marker(text) else text
+
+
+def _checked_reader_reply(text):
+    body = _checked_plain_reply(text)
+    return None if body and has_unproven_action_claim(body) else body
 
 
 def _checked_catalogue_prose(text):
@@ -364,7 +370,9 @@ SHOP_TONE = (
     "Say 'our listing' or 'the description' instead of 'the seller'. "
     "If only part of the question is answered by the listing, give that part and name the missing detail. "
     "Keep qualifiers such as 'up to' and any conditions exactly as stated. "
-    "Leave any promise to check or follow up to the chat system. "
+    "You are explaining public information, not taking actions. Do not claim the chat contacted the seller, "
+    "reserved an item, placed an order, or took a payment, and do not promise a seller callback. "
+    "Describe published policies with their conditions, not as actions taken for this shopper. "
     "If asked directly, identify yourself as the shop's automated assistant.\n"
 )
 
@@ -406,12 +414,13 @@ def generate_general_answer(question, language):
         "four short sentences. Use everyday language. You are Vendly's shopping assistant. "
         "Answer ordinary factual questions using general knowledge. Don't make claims about "
         "the current seller, specific listings, prices, orders, payments or live information. "
-        "If uncertain, say so. Never claim to have taken any action or accessed external tools.\n\n"
+        "If uncertain, say so. Never claim to have taken any action or accessed external tools. "
+        "Never promise a callback.\n\n"
         f"CUSTOMER QUESTION:\n{question}",
         max_tokens=800,
         shopping=True,
     )
-    return _checked_plain_reply(reply)
+    return _checked_reader_reply(reply)
 
 
 def _answer_product_facts(question, product):
@@ -768,7 +777,7 @@ def _known_features_grounded(answer, question, passages, product):
 def _checked_answer(result, context, question, language, other_products=None, *, product=None):
     if not result or not isinstance(result.get("answer"), str) or type(result.get("missing")) is not bool:
         return None
-    answer = _checked_plain_reply(result["answer"].strip())
+    answer = _checked_reader_reply(result["answer"].strip())
     if not answer:
         return None
     evidence = result.get("evidence")
@@ -800,7 +809,7 @@ def _checked_answer(result, context, question, language, other_products=None, *,
         return None
     script = {"ta": r"[\u0b80-\u0bff]", "si": r"[\u0d80-\u0dff]"}.get(reply_language)
     if script and not re.search(script, answer):
-        translated = _checked_plain_reply(translate_chat_message(answer, language, shopping=True))
+        translated = _checked_reader_reply(translate_chat_message(answer, language, shopping=True))
         if not translated or not re.search(script, translated) or numeric_values(translated) != numeric_values(answer):
             return None
         answer = translated
@@ -907,6 +916,17 @@ def catalogue_prompt(question, products, language="en", store_policies="", *, ro
     )
 
 
+def _checked_catalogue_reader_reply(text):
+    reply = _checked_catalogue_prose(text)
+    if not reply:
+        return reply
+    # The legacy parser already checked the footer; inspect only shopper prose.
+    body = reply.rstrip()
+    for marker in _REPLY_STATUS_MARKERS:
+        body = body.removesuffix(marker)
+    return None if has_unproven_action_claim(body) else reply
+
+
 def generate_catalogue_answer(
     question,
     products,
@@ -974,12 +994,12 @@ def generate_catalogue_answer(
         shopping=True,
     )
     if not raw or not rows:
-        return _checked_catalogue_prose(raw)
+        return _checked_catalogue_reader_reply(raw)
     result = parse_json_object(raw)
     if result is None:
         if raw.lstrip().startswith(("{", "[{", "```")):
             return None
-        return _checked_catalogue_prose(raw)
+        return _checked_catalogue_reader_reply(raw)
     ids = result.get("productIds")
     allowed = {row["productId"] for row in rows}
     if (not isinstance(ids, list) or not ids or len(ids) > len(rows)
@@ -1039,7 +1059,8 @@ def comparison_prompt(products, language="en"):
         "Use a feature only if at least one product states it. Where a product "
         "does not state it, put a dash. Never invent a value, and never carry "
         "a value across from another product.\n"
-        "Keep every cell short - a few words, not a sentence.\n\n"
+        "Keep every cell short - a few words, not a sentence. Do not use the table to claim "
+        "any actions were taken or promised for this shopper.\n\n"
         f"PRODUCTS:\n{json.dumps(catalogue, ensure_ascii=False)}"
     )
 
@@ -1054,7 +1075,7 @@ def generate_comparison_answer(products, language="en"):
         max_tokens=1500,
         shopping=True,
     )
-    return _checked_plain_reply(reply)
+    return _checked_reader_reply(reply)
 
 
 # The last provider failure, so the dashboard can show that the chatbot has
