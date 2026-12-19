@@ -78,6 +78,51 @@ def payment_verification_locale(message):
     return next((locale for locale, pattern in _VERIFICATION if pattern.fullmatch(question)), None)
 
 
+# Ask which way this already-linked order is set to pay, not what the
+# shop accepts, how to transfer, or how much or whether anything was paid.
+_METHOD_REF = r"(?:vd|vwb)[- ]?\d{3,9}"
+_METHOD_ORDER = rf"(?:{_METHOD_REF}|(?:(?:my|this|the) order(?: {_METHOD_REF})?|order {_METHOD_REF}))"
+_METHOD_NAME = r"payment (?:method|option|type)"
+_METHOD_CHOICE = r"(?:choose|pick|select)"
+_COD_CHOICE = r"(?:cash on delivery|cod)"
+_BANK_CHOICE = r"(?:a )?bank transfer"
+_METHOD_QUESTIONS = {
+    "en": (
+        rf"(?:what|which) {_METHOD_NAME} did i {_METHOD_CHOICE} (?:for|on) {_METHOD_ORDER}"
+        rf"|(?:what is|what's) (?:the )?(?:recorded )?{_METHOD_NAME} (?:for|on) {_METHOD_ORDER}"
+        rf"|(?:what|which) {_METHOD_NAME} (?:is recorded|was (?:chosen|selected)) (?:for|on) {_METHOD_ORDER}"
+        rf"|how did i {_METHOD_CHOICE} to pay (?:for|on) {_METHOD_ORDER}"
+        rf"|did i {_METHOD_CHOICE} (?:{_COD_CHOICE}(?: or {_BANK_CHOICE})?"
+        rf"|{_BANK_CHOICE}(?: or {_COD_CHOICE})?) (?:for|on) {_METHOD_ORDER}"
+    ),
+    "si": (
+        rf"(?:(?:මේ|මගේ|මෙම)|{_METHOD_REF}) (?:ඇණවුමට|ඇණවුමේ|ඇනවුමට|ඇනවුමේ)"
+        r" (?:(?:මම )?(?:තෝරපු|තෝරගත්ත|තෝරා ?ගත්|තෝරා ?ගත්ත) )?"
+        r"(?:ගෙවීමේ ක්‍රමය|ගෙවීම් ක්‍රමය|ගෙවන විදිහ|payment method එක) (?:මොකක්ද|මොකද්ද|කුමක්ද)"
+    ),
+    "si-Latn": (
+        rf"(?:me|mage|{_METHOD_REF}) order (?:ekata|eke) "
+        r"(?:(?:mama )?(?:thorapu|thoragaththa|thoragatta|select karapu|choose karapu) )?"
+        r"(?:payment (?:method|option|type) eka|gewana [wv]idi(?:h|y)?a|gewime krame) (?:mokak ?da|mokad ?da)"
+    ),
+    "ta": (
+        rf"(?:இந்த|என்|எனது|{_METHOD_REF}) (?:ஆர்டருக்கு|ஆர்டரில்) "
+        r"(?:(?:நான் )?(?:தேர்வு செய்த|தேர்ந்தெடுத்த|பதிவான|பதிவு செய்யப்பட்ட) )?"
+        r"(?:கட்டண|பணம் செலுத்தும்) முறை என்ன"
+    ),
+}
+_METHOD_QUESTIONS = [(locale, re.compile(pattern, re.I)) for locale, pattern in _METHOD_QUESTIONS.items()]
+
+
+def order_payment_method_locale(message):
+    """Recognize only a whole question about an existing order's recorded choice."""
+    if len(message) > 150:
+        return None
+    normalized = unicodedata.normalize("NFC", message).replace("’", "'")
+    question = " ".join(normalized.split()).rstrip(" .!?？")
+    return next((locale for locale, pattern in _METHOD_QUESTIONS if pattern.fullmatch(question)), None)
+
+
 def asks_order_payment_status(message):
     if _OTHER_REQUEST.search(message):
         return False
@@ -149,6 +194,66 @@ _TEXT = {
         "delivery_balance": "Badu labunama gewanna thiyena ithuru mudala: {amount}.",
     },
 }
+
+
+_METHOD_TEXT = {
+    "en": {
+        "cod": "The order lists cash on delivery (COD).",
+        "full": "The order lists bank transfer for the full payment.",
+        "deposit": "The order lists bank transfer for the deposit.",
+        "unknown": "The order’s record doesn’t show a clear payment method.",
+        "pending-unknown": "The order shows a pending payment, but the record doesn’t specify a payment method.",
+        "closed": "This order is cancelled or returned, so I can’t confirm an active payment method.",
+    },
+    "si": {
+        "cod": "බඩු ලැබුණාම මුදල් ගෙවන ක්‍රමය (COD) මේ ඇණවුමේ සටහන් වෙලා තියෙනවා.",
+        "full": "මුළු මුදලම බැංකු මාරුවකින් ගෙවන ක්‍රමය මේ ඇණවුමේ සටහන් වෙලා තියෙනවා.",
+        "deposit": "අත්තිකාරම බැංකු මාරුවකින් ගෙවන ක්‍රමය මේ ඇණවුමේ සටහන් වෙලා තියෙනවා.",
+        "unknown": "මේ ඇණවුමේ ගෙවීමේ ක්‍රමය පැහැදිලිව සටහන් වෙලා නැහැ.",
+        "pending-unknown": "මේ ඇණවුමේ ගෙවීම තවම බලාපොරොත්තුවෙන් ඉන්න බව සටහන් වෙලා තියෙනවා. ගෙවන ක්‍රමය දක්වලා නැහැ.",
+        "closed": "මේ ඇණවුම අවලංගු කරලා හෝ ආපසු භාර දීලා. දැන් වලංගු ගෙවීමේ ක්‍රමයක් තහවුරු කරන්න බැහැ.",
+    },
+    "si-Latn": {
+        "cod": "Me order eke payment method eka cash on delivery (COD) kiyala record karala thiyenawa.",
+        "full": "Me order eke sampurna mudalama bank transfer ekakin gewana widihata record karala thiyenawa.",
+        "deposit": "Me order eke deposit eka bank transfer ekakin gewana widihata record karala thiyenawa.",
+        "unknown": "Me order eke payment method eka hariyata record karala na.",
+        "pending-unknown": "Me order eke payment eka pending. Gewana widihaka record karala na.",
+        "closed": "Me order eka cancel karala hari return karala. Dan thiyena payment method ekak confirm karanna ba.",
+    },
+    "ta": {
+        "cod": "பொருள் கிடைக்கும்போது பணம் செலுத்தும் முறை (COD) இந்த ஆர்டரில் பதிவாகியுள்ளது.",
+        "full": "இந்த ஆர்டரில் முழுத் தொகையையும் வங்கிப் பரிமாற்றம் மூலம் செலுத்தும் முறை பதிவாகியுள்ளது.",
+        "deposit": "இந்த ஆர்டரில் முன்பணத்தை வங்கிப் பரிமாற்றம் மூலம் செலுத்தும் முறை பதிவாகியுள்ளது.",
+        "unknown": "இந்த ஆர்டரின் பதிவில் கட்டண முறை தெளிவாகக் குறிப்பிடப்படவில்லை.",
+        "pending-unknown": "இந்த ஆர்டரின் கட்டணம் நிலுவையில் உள்ளது; கட்டண முறை பதிவில் குறிப்பிடப்படவில்லை.",
+        "closed": "இந்த ஆர்டர் ரத்து செய்யப்பட்டது அல்லது திருப்பிக் கொடுக்கப்பட்டது. தற்போது எந்தக் கட்டண முறையும் உறுதிசெய்ய முடியாது.",
+    },
+}
+
+
+def order_payment_method_message(order, language):
+    if not order:
+        return _TEXT.get(language, _TEXT["en"])["missing"]
+    text = _METHOD_TEXT.get(language, _METHOD_TEXT["en"])
+    if order.get("fulfilmentStatus") in ("cancelled", "returned"):
+        return text["closed"]
+
+    method = order.get("paymentMethod")
+    status = order.get("paymentStatus")
+    # create_order persists the canonical status, not its paymentPending input.
+    # An explicit contradictory flag on an older record is not evidence.
+    pending = order.get("paymentPending", status == "pending-payment")
+    if method == "cod" and status != "pending-payment" and pending is False:
+        return text["cod"]
+    if status == "pending-payment" and pending is True and method in ("paid", "deposit"):
+        # Public checkout sets the pending transfer choice and stamps both
+        # fields when persisting the order. These modes alone (for example on
+        # a manually-created order) are not proof of a specific payment rail.
+        if order.get("source") == "chatbot" and order.get("customerContactSource") == "checkout":
+            return text["full" if method == "paid" else "deposit"]
+        return text["pending-unknown"]
+    return text["unknown"]
 
 
 def _amount(minor):

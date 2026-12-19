@@ -118,7 +118,10 @@ from app.services.local_order_status import (
     recorded_order_status_text,
     status_reference_excluded,
 )
-from app.services.public_order_payment_read import asks_order_payment_status, order_payment_message, payment_verification_locale
+from app.services.public_order_payment_read import (
+    asks_order_payment_status, order_payment_message, order_payment_method_locale,
+    order_payment_method_message, payment_verification_locale,
+)
 from app.services.text import optional_text, required_text, word_characters
 from app.services.public_seller_contact import seller_contact_information_reply, seller_contact_information_request
 from app.services.review_service import (
@@ -697,7 +700,7 @@ def linked_order_status_reply(database, reference, session, original_message, qu
     return {**metadata, "message": reply, "product": None, "products": [], "cart": session.get("cart", [])}
 
 
-def linked_order_payment_reply(database, reference, session, message, *, verification_locale=None):
+def linked_order_payment_reply(database, reference, session, message, *, verification_locale=None, method_locale=None):
     # The session already passed the normal token/verified-owner check. Only
     # its recorded order IDs are read; a supplied reference cannot expand them.
     numbers = {match.group(1).replace(" ", "-").upper() for match in ORDER_NUMBER_PATTERN.finditer(message)}
@@ -710,18 +713,20 @@ def linked_order_payment_reply(database, reference, session, message, *, verific
         if snapshot.exists:
             order = snapshot.to_dict()
 
-    if verification_locale:
-        language, reply_language = coarse_language(verification_locale), verification_locale
+    if locale := method_locale or verification_locale:
+        language, reply_language = coarse_language(locale), locale
     else:
         language = conversation_language(message, session.get("language", "en"), allow_ai=False)
         reply_language = shopping_reply_language(language, message)
-    reply = order_payment_message(order, reply_language, verification_only=bool(verification_locale))
+    reply = (order_payment_method_message(order, reply_language) if method_locale
+             else order_payment_message(order, reply_language, verification_only=bool(verification_locale)))
     metadata = {"action": "show-order-info", "language": language, "state": session["state"]}
     # Keep these private turns visible in the authorized chat only, not in the
     # reusable provider context. Do not change cart, checkout, or order state.
     save_chat_message(reference, "customer", message, session=session, remember_for_ai=False)
     save_chat_message(reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
-    return {**metadata, "message": reply, "product": None, "products": [], "cart": session.get("cart", [])}
+    return {**metadata, "message": reply, "product": None, "products": [], "cart": session.get("cart", []),
+            **({"readOnlyMenu": True} if method_locale else {})}
 
 
 def message_tokens(value):
@@ -3629,11 +3634,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         # This is a status read only. Keep existing receipt-draft handling
         # and all ordinary amount/balance replies on their existing paths.
         if not (receipt_amount_pending or payload.get("overviewProductId")):
-            verification = parse_reply_request(message)
-            if detected := payment_verification_locale(verification.question or message):
+            payment_request = parse_reply_request(message)
+            payment_question = payment_request.question or message
+            if not payload.get("productCode") and (detected := order_payment_method_locale(payment_question)):
                 return linked_order_payment_reply(
                     database, session_snapshot.reference, session, message,
-                    verification_locale=verification.locale or detected,
+                    method_locale=payment_request.locale or detected,
+                )
+            if detected := payment_verification_locale(payment_question):
+                return linked_order_payment_reply(
+                    database, session_snapshot.reference, session, message,
+                    verification_locale=payment_request.locale or detected,
                 )
         if asks_order_payment_status(message):
             return linked_order_payment_reply(database, session_snapshot.reference, session, message)
