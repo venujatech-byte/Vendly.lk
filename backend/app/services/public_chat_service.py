@@ -127,6 +127,9 @@ from app.services.review_service import (
 )
 from app.services.refund_policy_reply import refund_policy_language, refund_policy_reply, refund_policy_topic
 from app.services.return_policy_reply import is_return_window_question, return_policy_locale, return_policy_text
+from app.services.shopping_box_inclusion import (
+    box_listing_reference, box_listing_unknown, single_box_reply, single_box_request,
+)
 from app.services.shopping_clarification import (
     MAX_CHOICES as MAX_LISTING_CHOICES, listing_choice, listing_detail_text, listing_topic,
     buyer_qualified_base_price, scoped_listing_price, shortlist_question, shortlist_romanized,
@@ -3913,6 +3916,35 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
         g.whatsapp_shopping = whatsapp_shopping
         g.whatsapp_ai_deadline = monotonic() + 18 if shopping_ai_enabled else None
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or receipt_draft or parcel_estimate or existing_order_number
+                     or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))):
+        if box_request := single_box_request(message):
+            box_catalogue = session_catalog(database, session)["products"]
+            target_id = box_listing_reference(
+                message, exact_product_mentions(message, box_catalogue),
+                session.get("selectedProductId") or session.get("productId"),
+                session.get("detailProductId"), session.get("lastShownProductIds"),
+            )
+            item = next((row for row in box_catalogue if row["id"] == target_id), None)
+            locale = turn_reply_locale() or variant_choice_locale(
+                message, session.get("replyLocale") or session.get("language", "en"),
+            )
+            if item is None:
+                reply = box_listing_unknown(locale)
+            else:
+                reply = single_box_reply(item, box_request, locale, lambda text: any(
+                    row["id"] != item["id"] for row in exact_product_mentions(text, box_catalogue)
+                ))
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                              remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
+            return {**metadata, "message": reply, "readOnlyMenu": True}
+
     if (current_state in {"browsing", "clarifying-scope", "quoting-district"}
             and session.get("status") != "completed"
             and not (private_input or private_reply or session.get("aiPaused") or session.get("orderId")
