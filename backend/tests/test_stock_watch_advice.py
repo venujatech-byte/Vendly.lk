@@ -1,5 +1,6 @@
 """Advisory stock-watch questions are distinct from actionable consent."""
 
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -8,6 +9,8 @@ from app import create_app
 from app.services import ai_service, public_catalog_service, public_chat_service as service
 from app.services.stock_watch_advice import WATCH_LIFETIME_DAYS, stock_watch_advice_topic
 from firestore_memory import MemoryFirestore
+from test_meta_read_only_guards import _orders, _reply_text, _state, channel_chat  # noqa: F401
+from test_whatsapp_pilot import pilot  # noqa: F401
 
 
 SESSION = "publicChatSessions/stock-advice"
@@ -125,6 +128,92 @@ def test_hypothetical_stop_does_not_reach_real_order_cancellation_or_consume_wat
     assert db.documents["businesses/lanterns/orders/linked"]["fulfilmentStatus"] == "packed"
 
 
+@pytest.mark.parametrize("question", [
+    "If I tap ‘STOP ALERTS’, will it cancel my order? Just checking.",
+    "Does clicking Stop Alerts cancel my order, or only the alert?",
+    "Would pressing the ‘Stop Alerts’ button cancel my order?",
+    "If I select the Stop Alerts option, does that cancel my order?",
+    "What would tapping the Stop Alerts button do to my order?",
+    "Does the Stop Alerts control cancel my order?",
+])
+def test_question_about_using_stop_alerts_controls_is_not_order_consent(watch_chat, monkeypatch, question):
+    ask, db = watch_chat
+    initial = {
+        **db.documents[SESSION], "state": "completed", "status": "completed",
+        "orderId": "linked", "orderIds": ["linked"],
+        "cart": [{"variantId": "old-variant", "quantity": 2}],
+        "recentTurns": [{"role": "customer", "text": "Fictional earlier conversation",
+                         "aiHistoryVersion": service.AI_HISTORY_VERSION}],
+    }
+    db.put(SESSION, initial)
+    order_key = "businesses/lanterns/orders/linked"
+    db.put(order_key, {**db.documents[order_key], "fulfilmentStatus": "needs-confirmation"})
+    order = deepcopy(db.documents[order_key])
+    versions = db.versions.copy()
+
+    def no_catalogue(*_args, **_kwargs):
+        pytest.fail("An explanation of a chat control should not enter shopping or checkout")
+
+    monkeypatch.setattr(service, "session_catalog", no_catalogue)
+    body = ask(question)
+    current = db.documents[SESSION]
+    assert body["action"] == "conversation" and body["state"] == "completed" and body["readOnlyMenu"]
+    assert "without cancelling an order" in body["message"]
+    assert "Asking about it changes nothing." in body["message"]
+    assert "VD-97731" not in body["message"] and "Alerts are off" not in body["message"]
+    for field in ("orderId", "orderIds", "state", "status", "availabilityWatch", "availabilityOffer",
+                  "cart", "customerDraft", "selectedProductId", "recentTurns"):
+        assert current[field] == initial[field]
+    assert db.documents[order_key] == order
+    assert all(path == SESSION or path.startswith(SESSION + "/messages/")
+               for path, version in db.versions.items() if version != versions.get(path))
+
+
+def test_separate_explicit_cancellation_still_requests_confirmation(watch_chat, monkeypatch):
+    ask, db = watch_chat
+    monkeypatch.setattr(service, "storefront_intent", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(service, "detect_chat_language", lambda *_args, **_kwargs: None)
+    order_key = "businesses/lanterns/orders/linked"
+    db.put(order_key, {**db.documents[order_key], "fulfilmentStatus": "needs-confirmation"})
+    before = deepcopy(db.documents[order_key])
+    db.put(SESSION, {**db.documents[SESSION], "state": "completed", "status": "completed",
+                     "orderId": "linked", "orderIds": ["linked"]})
+    body = ask("If I press Stop Alerts, does that affect my order? Separately, please cancel my order.")
+    assert body["action"] == "confirm-cancel-order" and body["state"] == "confirming-cancel"
+    # The claimant is only offered the established confirmation; no order mutates here.
+    assert db.documents[order_key] == before
+
+
+def test_signed_questions_about_stop_alerts_preserve_menu_then_exact_stop_still_works(channel_chat, monkeypatch):
+    channel, store, sent, receive, path = channel_chat
+    now = datetime.now(timezone.utc)
+    active = {"terms": ["fixture-unavailable"], "businessId": "pilot", "language": "en",
+              "category": "Fixture", "expiresAt": now + timedelta(days=20)}
+    store.put(path, {**store.documents[path], "availabilityWatch": active, "state": "browsing"})
+    sender_path, = (key for key in store.documents if key.startswith(f"{channel}Conversations/") and key.count("/") == 1)
+    menu, expiry = {"fixture-existing": {"text": "Show items"}}, now + timedelta(minutes=10)
+    store.put(sender_path, {**store.documents[sender_path], "menu": menu, "menuExpiresAt": expiry})
+    initial, orders = _state(store, path), _orders(store)
+
+    def no_provider(*_args, **_kwargs):
+        pytest.fail("Reading stock-alert instructions must not use AI or seller contact")
+
+    monkeypatch.setattr(service, "storefront_intent", no_provider)
+    receive("synthetic-button-advice", "Would tapping the Stop Alerts button cancel my order? Just asking.")
+    assert "without cancelling an order" in _reply_text(channel, sent)
+    assert _state(store, path) == initial and _orders(store) == orders
+    assert store.documents[path]["availabilityWatch"] == active
+    assert store.documents[sender_path]["menu"] == menu
+    assert store.documents[sender_path]["menuExpiresAt"] == expiry
+
+    monkeypatch.setattr(service, "storefront_intent", lambda *_args, **_kwargs: {})
+    sent.reset_mock()
+    receive("synthetic-button-consent", "stop alerts")
+    assert "Alerts are off" in _reply_text(channel, sent)
+    assert not store.documents[path].get("availabilityWatch")
+    assert _orders(store) == orders
+
+
 def test_exact_consent_and_stop_commands_are_still_actionable(watch_chat, monkeypatch):
     ask, db = watch_chat
     monkeypatch.setattr(service, "storefront_intent", lambda *_args, **_kwargs: {})
@@ -147,6 +236,8 @@ def test_exact_consent_and_stop_commands_are_still_actionable(watch_chat, monkey
     "If I type stop alerts, will it cancel my order? Please cancel my order anyway.",
     "What is the stock of the blue variant?",
     "Please start my stock watch.",
+    "Does tapping Stop Checkout cancel my order?",
+    "If I tap the screen, what happens to my order?",
     "How much is courier delivery for the smartwatch?",
     "Can you reserve the blue watch?",
 ])

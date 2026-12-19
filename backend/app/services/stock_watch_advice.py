@@ -48,9 +48,13 @@ _ACTUAL_ACTION = re.compile(
     r"|(?:^|[.!?;])\s*(?:also\s+)?(?:cancel my order|stop alerts now|notify me now|unsubscribe me)\b"
 )
 _STOP = re.compile(r"\bstop alerts\b")
+# A buyer can ask about the actual label before choosing to use it. Keep
+# this separate from the standalone control and from a later order action.
+_STOP_LABEL = r"(?:the (?:(?:words|command|button|control|option) )?)?['\"]?stop alerts\b"
 _STOP_HYPOTHETICAL = re.compile(
-    r"\b(?:if i (?:type|send|say|use|write) (?:the (?:words|command) )?['\"]?stop alerts"
-    r"|(?:what happens|what does|will|does) (?:sending |typing )?['\"]?stop alerts"
+    rf"\b(?:if i (?:type|send|say|use|write|tap|click(?: on)?|press|select) {_STOP_LABEL}"
+    rf"|(?:what happens|what (?:does|will|would)|does|will|would) "
+    rf"(?:(?:sending|typing|tapping|clicking(?: on)?|pressing|selecting) )?{_STOP_LABEL}"
     r"|how (?:can|do) i stop alerts|stop alerts['\"]? kiyala (?:type|send) karoth)\b"
     r"|stop alerts['‘’\"]? කියලා (?:type|send|එව්වොත්)"
     r"|stop alerts['‘’\"]? என்று (?:அனுப்பினால்|தட்டச்சு செய்தால்)"
