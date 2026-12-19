@@ -138,6 +138,12 @@ def district_first_kg_price(courier, district_key):
     )
 
 
+def available_waybill_sequence(courier):
+    """Return the next usable configured number, including zero if configured."""
+    sequence = courier.get("nextWaybillSequence", courier.get("waybillStart", 1))
+    return sequence if sequence <= courier.get("waybillEnd", 999999) else None
+
+
 def calculate_delivery_fee(courier, total_weight_grams, district):
     """First-kilogram price for the district + (extra kilograms x extra price)."""
     if total_weight_grams <= 0:

@@ -1066,6 +1066,8 @@ def format_reply(response, text, body, storefront, action=None):
     state = response.get("state")
     language = response.get("language", "en")
     product = response.get("product") or {}
+    if response.get("action") == "checkout-delivery-unavailable":
+        return text
     if state == "awaiting-confirmation" and response.get("action") == "confirm-order":
         return _buttons(text, [
             ("Confirm order", {"text": "confirm order"}),

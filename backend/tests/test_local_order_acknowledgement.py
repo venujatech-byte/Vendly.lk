@@ -22,6 +22,10 @@ _ORDER_ID = "committed-fictional-order"
 _SUBTOTAL = 9_007_199_254_740_993
 _DELIVERY = 72_013
 _TOTAL = _SUBTOTAL + _DELIVERY
+_COURIER_ID = "fictional-authorized-rate"
+_COURIER = {"id": _COURIER_ID, "name": "Fictional Courier", "status": "active", "waybillStart": 1,
+            "waybillEnd": 30, "nextWaybillSequence": 1, "firstKgPriceMinor": _DELIVERY,
+            "districtFirstKgPricesMinor": {"colombo": _DELIVERY}, "extraKgPriceMinor": 0}
 _AMOUNTS = ("LKR 90,071,992,547,409.93", "LKR 720.13", "LKR 90,071,992,548,130.06")
 _BANK = {"bankName": "Fictional Willow Bank", "accountName": "Fixture Only Vendor", "accountNumber": "000064337"}
 _PERSON = "Fictional Juniper Person"
@@ -46,7 +50,7 @@ def _draft(method, *, explicit=False):
         "name": _PERSON, "phoneNumber": "0700000123", "deliveryNote": _PRIVATE_NOTE,
         "address": {"line1": "42 Fictional Lane", "city": "Colombo", "district": "Colombo"},
         "paymentMethod": method,
-        "confirmedAmounts": {"subtotalMinor": _SUBTOTAL, "deliveryFeeMinor": _DELIVERY},
+        "confirmedAmounts": {"subtotalMinor": _SUBTOTAL, "deliveryFeeMinor": _DELIVERY, "courierId": _COURIER_ID},
         "explicitConfirmationRequired": explicit,
     }
 
@@ -69,7 +73,7 @@ def _fake_commit(*, fail=None):
                        "unitPriceMinor": _SUBTOTAL, "lineTotalMinor": _SUBTOTAL}],
         }
         assert validated["confirmed_amounts"] == _draft(method)["confirmedAmounts"]
-        assert payload["items"] == _CART
+        assert payload["items"] == _CART and payload["courierId"] == _COURIER_ID
         database.collection("businesses").document(business_id).collection("orders").document(_ORDER_ID).set(order)
         return order
 
@@ -85,7 +89,7 @@ def _prime_web(replay, locale="ta", method="cod", *, explicit=False):
     case = {"id": "checkout-help-before-confirm", "fixture": "synthetic", "locale": "en",
             "question": "How do I place an order?", "intent": "checkout_help",
             "expect": {"outcome": "supported", "facts": [], "mutation": "none"}}
-    fixture = {"business": {"name": "Fictional shop", "bankDetails": _BANK}, "products": [_PRODUCT],
+    fixture = {"business": {"name": "Fictional shop", "bankDetails": _BANK}, "products": [_PRODUCT], "couriers": [_COURIER],
                "sessionState": "awaiting-confirmation", "cart": _CART, "customerDraft": _draft(method, explicit=explicit)}
     assert replay.case(case, fixture)["http"] == 200
     replay.store.put(SESSION_DOC, {**replay.store.documents[SESSION_DOC], "replyLocale": locale,
@@ -139,6 +143,7 @@ def test_real_web_confirmation_uses_committed_minor_units_and_keeps_private_data
 def test_quote_change_or_unapproved_confirmation_does_not_claim_placement_or_create_an_order():
     error = ApiError("checkout_quote_changed", "The quote changed", 409, {
         "subtotalMinor": _SUBTOTAL, "deliveryFeeMinor": _DELIVERY + 1,
+        "courierId": _COURIER_ID, "courierName": _COURIER["name"],
         "unitPricesMinor": {_CART[0]["variantId"]: _SUBTOTAL},
     })
     commit, provider = _fake_commit(fail=error), Mock(return_value=None)
@@ -175,6 +180,7 @@ def test_signed_checkout_keeps_receipt_and_private_payment_controls_without_mode
     app, *_ = pilot
     _enable_provider(app)
     store.put("businesses/pilot", {**store.documents["businesses/pilot"], "bankDetails": _BANK})
+    store.put(f"businesses/pilot/couriers/{_COURIER_ID}", _COURIER)
     store.put(path, {**store.documents[path], "state": "awaiting-confirmation", "status": "active",
                      "replyLocale": "si-Latn", "language": "si", "cart": _CART, "customerDraft": _draft(method)})
     monkeypatch.setattr(public_chat_service, "session_catalog", lambda *_: {

@@ -10,6 +10,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from app.core.errors import ApiError
 from app.core.serialization import serialize_snapshot
 from app.services.courier_service import (
+    available_waybill_sequence,
     calculate_delivery_fee,
     get_courier,
     recommend_couriers,
@@ -460,12 +461,8 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
         sequence = business.get("nextOrderSequence", 1)
         order_prefix = business.get("orderPrefix", "VD")
         order_number = f"{order_prefix}-{sequence:06d}"
-        waybill_sequence = courier_data.get(
-            "nextWaybillSequence",
-            courier_data.get("waybillStart", 1),
-        )
-        waybill_end = courier_data.get("waybillEnd", 999999)
-        if waybill_sequence > waybill_end:
+        waybill_sequence = available_waybill_sequence(courier_data)
+        if waybill_sequence is None:
             raise ApiError(
                 "waybill_range_exhausted",
                 "This courier's waybill range is exhausted. Add a new range before creating the order.",
@@ -544,12 +541,15 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
             + delivery_fee_minor
             + tax_minor
         )
-        # Compare against the customer's quote before committing stock or order writes.
+        # Compare against the customer's quote before committing stock or order
+        # writes. A different courier may require consent even at the same fee.
         if confirmed_amounts is not None:
             current_amounts = {
                 "subtotalMinor": subtotal_minor,
                 "deliveryFeeMinor": delivery_fee_minor,
             }
+            if "courierId" in confirmed_amounts:
+                current_amounts["courierId"] = courier_snapshot.id
             if current_amounts != confirmed_amounts:
                 raise ApiError(
                     "checkout_quote_changed",
@@ -557,6 +557,8 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
                     409,
                     details={
                         **current_amounts,
+                        "courierId": courier_snapshot.id,
+                        "courierName": courier_data.get("name", ""),
                         "unitPricesMinor": {item["variantId"]: item["unitPriceMinor"] for item in items},
                     },
                 )

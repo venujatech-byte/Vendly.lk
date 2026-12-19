@@ -60,6 +60,7 @@ from app.services.conditional_delivery_policy import (
     delivery_policy_locale, delivery_policy_reply, delivery_policy_request,
 )
 from app.services.courier_service import (
+    available_waybill_sequence,
     district_display_name,
     district_first_kg_price,
     find_district_in_text,
@@ -1168,6 +1169,9 @@ def chat_suggestions(action, state, has_items, has_order, shown_count=0):
     `shown_count` is how many products this reply is putting on screen, so a
     list of several can offer to compare them.
     """
+    if action == "checkout-delivery-unavailable":
+        return []
+
     if state == "awaiting-item-quantity":
         return ["qty-1", "qty-2", "qty-3", "skip"]
 
@@ -2763,13 +2767,10 @@ def cheapest_courier_quote(database, business_id, district, weight_grams):
         district,
     )
 
-    if not quotes:
-        return None
-
-    return min(
-        quotes,
-        key=lambda quote: (quote["deliveryFeeMinor"], -quote["score"]),
-    )
+    # A courier can still be active after the last configured waybill was
+    # assigned. Don't display or pick an option checkout cannot fulfill.
+    eligible = (quote for quote in quotes if available_waybill_sequence(quote["courier"]) is not None)
+    return min(eligible, key=lambda quote: (quote["deliveryFeeMinor"], -quote["score"]), default=None)
 
 
 def delivery_quote(database, business_id, district, weight_grams):
@@ -5515,6 +5516,16 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 return respond("This store currently accepts cash on delivery. Reply 'cash on delivery' to continue.",
                                "choose-payment", next_state="choosing-payment")
 
+        address = customer_draft["address"]
+        quote = delivery_quote(
+            database, session["businessId"], address["district"], cart_weight_grams(cart_summary),
+        )
+        if not quote:
+            return respond(
+                "Delivery isn’t available right now, so no order was placed. Please try again later.",
+                "checkout-delivery-unavailable", preserve_checkout=True,
+            )
+
         customer_draft["paymentChoice"] = chosen
         if chosen == "bank-half":
             customer_draft["depositChoice"] = "part"
@@ -5528,35 +5539,20 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             + (f" ({item["size"]})" if item["size"] else "")
             for item in cart_summary
         )
-        address = customer_draft["address"]
         subtotal_minor = sum(item["lineTotalMinor"] for item in cart_summary)
-        # Quote the same courier the order will use, so the customer confirms
-        # the total they were shown instead of an unknown delivery fee.
-        quote = delivery_quote(
-            database,
-            session["businessId"],
-            address["district"],
-            cart_weight_grams(cart_summary),
-        )
-
-        # Save the same amounts shown to the customer for the order transaction.
+        # The customer approves both the price and the named courier.
         customer_draft["confirmedAmounts"] = {
             "subtotalMinor": subtotal_minor,
-            "deliveryFeeMinor": quote["deliveryFeeMinor"] if quote else 0,
+            "deliveryFeeMinor": quote["deliveryFeeMinor"],
+            "courierId": quote["courierId"],
         }
-        if quote:
-            totals_text = (
-                f"Items: LKR {subtotal_minor / 100:,.2f}\nDelivery to "
-                "VENDLY_PRIVATE_DISTRICT by "
-                f"{quote['courierName']}: LKR {quote['deliveryFeeMinor'] / 100:,.2f}\n"
-                f"Total: LKR "
-                f"{(subtotal_minor + quote['deliveryFeeMinor']) / 100:,.2f}"
-            )
-        else:
-            totals_text = (
-                f"Items: LKR {subtotal_minor / 100:,.2f}\n"
-                "The delivery fee will be confirmed by the seller."
-            )
+        totals_text = (
+            f"Items: LKR {subtotal_minor / 100:,.2f}\nDelivery to "
+            "VENDLY_PRIVATE_DISTRICT by "
+            f"{quote['courierName']}: LKR {quote['deliveryFeeMinor'] / 100:,.2f}\n"
+            f"Total: LKR "
+            f"{(subtotal_minor + quote['deliveryFeeMinor']) / 100:,.2f}"
+        )
 
         contact = f"{customer_draft['name']}, {customer_draft['phoneNumber']}"
         if customer_draft.get("secondaryPhoneNumber"):
@@ -5564,9 +5560,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         private_values = {
             "VENDLY_PRIVATE_CONTACT": contact,
             "VENDLY_PRIVATE_ADDRESS": f"{address['line1']}, {address['city']}, {address['district']}",
+            "VENDLY_PRIVATE_DISTRICT": quote["district"],
         }
-        if quote:
-            private_values["VENDLY_PRIVATE_DISTRICT"] = quote["district"]
         if customer_draft.get("deliveryNote"):
             private_values["VENDLY_PRIVATE_NOTE"] = customer_draft["deliveryNote"]
         # Preserve section breaks when the surrounding text is translated.
@@ -6543,7 +6538,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                         "paymentMethod": chat_payment_method(customer_draft),
                         "depositChoice": customer_draft.get("depositChoice", ""),
                     },
-                    confirmed_amounts=customer_draft.get("confirmedAmounts") or {},
+                    # Legacy drafts omitted the shown courier. Re-quote once
+                    # rather than silently committing to an unknown carrier.
+                    confirmed_amounts={"courierId": "", **(customer_draft.get("confirmedAmounts") or {})},
                 )
             except ApiError as error:
                 if error.code == "checkout_quote_changed":
@@ -6553,20 +6550,32 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     customer_draft["confirmedAmounts"] = {
                         "subtotalMinor": subtotal,
                         "deliveryFeeMinor": delivery,
+                        "courierId": amounts.get("courierId", ""),
                     }
+                    customer_draft["explicitConfirmationRequired"] = True
+                    courier_label = f"Courier: {amounts['courierName']}\n" if amounts.get("courierName") else ""
                     # Use the transaction's prices in the storefront confirmation card.
                     for line in cart_summary:
                         price = amounts["unitPricesMinor"][line["variantId"]]
                         line["unitPriceMinor"] = price
                         line["lineTotalMinor"] = price * line["quantity"]
                     return respond(
-                        "Please confirm the latest order total.\n"
+                        "Please confirm the latest delivery and order total.\n"
                         f"Items: {money_text(subtotal)}\n"
                         f"Delivery: {money_text(delivery)}\n"
+                        f"{courier_label}"
                         f"Total: {money_text(subtotal + delivery)}\n\n"
                         "Reply 'confirm order' to submit, or 'change order' to edit.",
                         "confirm-order",
                         next_state="awaiting-confirmation",
+                    )
+                if error.code in {"courier_required", "courier_not_found", "invalid_courier",
+                                  "waybill_range_exhausted"}:
+                    return respond(
+                        "I couldn’t confirm a delivery option. No order was placed. "
+                        "When delivery is available, reply 'confirm order' to try placing it again, "
+                        "or 'change order' to edit.",
+                        "checkout-delivery-unavailable", preserve_checkout=True,
                     )
                 # Someone else can still take the last unit between the summary
                 # and the transaction. The raw message names an SKU the customer
@@ -8231,16 +8240,6 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
 
     # Validate required details before matching a phone; a missing phone must never list all customers.
     customer_contact = validate_customer({**customer_payload, "email": email_val})
-    existing_customers = list_customers(
-        database, session["businessId"], phone=customer_contact["normalizedPhone"],
-    )
-    if existing_customers:
-        customer = existing_customers[0]
-    else:
-        cust_create_payload = dict(customer_payload)
-        if email_val:
-            cust_create_payload["email"] = email_val
-        customer = create_customer(database, session["businessId"], cust_create_payload)
     try:
         delivery_note = optional_text(payload.get("deliveryNote"), 500)
         payment_method = optional_text(payload.get("paymentMethod"), 40) or "cod"
@@ -8271,7 +8270,7 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
     courier_id = payload.get("courierId", "")
 
     if not courier_id:
-        district = (customer_payload.get("address") or {}).get("district", "")
+        district = customer_contact["address"]["district"]
         cart_summary = summarize_chat_cart(
             normalize_chat_cart(payload.get("items")) or [],
             session_catalog(database, session)["products"],
@@ -8282,7 +8281,22 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
             district,
             cart_weight_grams(cart_summary),
         )
-        courier_id = quote["courier"].get("id", "") if quote else ""
+        if not quote:
+            # Don't let the seller/dashboard fallback pick a known exhausted
+            # courier, or create a new guest contact when delivery can't proceed.
+            raise ApiError("courier_required", "Delivery isn’t available right now. No order was placed.", 422)
+        courier_id = quote["courier"]["id"]
+
+    existing_customers = list_customers(
+        database, session["businessId"], phone=customer_contact["normalizedPhone"],
+    )
+    if existing_customers:
+        customer = existing_customers[0]
+    else:
+        cust_create_payload = dict(customer_payload)
+        if email_val:
+            cust_create_payload["email"] = email_val
+        customer = create_customer(database, session["businessId"], cust_create_payload)
 
     order_payload = {
         "customerId": customer["id"],
@@ -8338,6 +8352,10 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
     except ApiError as error:
         if error.code == "insufficient_stock":
             raise ApiError(error.code, "The requested quantity is unavailable. Try a smaller quantity.", 409) from error
+        if error.code in {"courier_not_found", "invalid_courier", "waybill_range_exhausted"}:
+            raise ApiError(
+                error.code, "That delivery option isn’t available. No order was placed.", error.status_code,
+            ) from error
         raise
     customer_summary = {
         "customerId": customer["id"],
