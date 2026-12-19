@@ -131,6 +131,7 @@ from app.services.review_service import (
     write_order_review,
 )
 from app.services.refund_policy_reply import refund_policy_language, refund_policy_reply, refund_policy_topic
+from app.services.public_custom_colour_returns import custom_colour_return_question, custom_colour_return_reply
 from app.services.public_defect_reporting import (
     defective_reporting_fact, defective_reporting_locale, defective_reporting_reply,
 )
@@ -4392,6 +4393,26 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             source = (policy_catalogue["business"].get("storefrontPolicyAnswers") or {}).get("returns")
             locale = turn_reply_locale() or reporting_locale
             reply = defective_reporting_reply(defective_reporting_fact(source), locale)
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                              remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
+            return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or receipt_draft or parcel_estimate or existing_order_number
+                     or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))
+            and (custom_question := custom_colour_return_question(message))):
+        custom_catalogue = money_catalog or session_catalog(database, session)
+        items = custom_catalogue["products"]
+        listings = custom_question.listings(items)
+        if listings or not custom_question.is_category(catalogue_categories(items)):
+            terms = (custom_catalogue["business"].get("storefrontPolicyAnswers") or {}).get("returns")
+            locale = turn_reply_locale() or custom_question.locale
+            reply = custom_colour_return_reply(listings, terms, locale)
             metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
             save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
                               remember_for_ai=False)
