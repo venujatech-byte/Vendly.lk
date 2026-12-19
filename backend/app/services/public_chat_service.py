@@ -207,6 +207,7 @@ from app.services.shown_price_rank import (
     has_current_rank_only, named_price_categories, rank_member_count, shown_price_direction,
     shown_price_locale, shown_price_reply,
 )
+from app.services.shopping_stock_count import stock_count_locale, stock_count_reply
 from app.services.shopper_language import (
     coarse_language, isolated_reply_locale, language_selection as language_selection, parse_reply_request,
     requested_language, set_turn_reply_locale, turn_reply_locale,
@@ -3837,6 +3838,20 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
                               session=session, remember_for_ai=False)
             return {"message": reply, **metadata, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or parcel_estimate or receipt_draft
+                     or session.get("orderId") or session.get("orderIds") or order_number_in_message(message)
+                     or whatsapp_button or whatsapp_product_id
+                     or payload.get("overviewProductId") or payload.get("productCode") or explicit_payment_purchase(message)
+                     or is_cancel_order_request(message)) and (count_locale := stock_count_locale(message))):
+        # Count questions do not need the catalogue, offer state or model.
+        locale = turn_reply_locale() or count_locale
+        reply = stock_count_reply(locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message, session=session, remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
+        return {"message": reply, **metadata, "readOnlyMenu": True}
 
     if (current_state == "browsing" and session.get("status") != "completed"
             and not (session.get("aiPaused") or private_input or private_reply or parcel_estimate or receipt_draft
