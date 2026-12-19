@@ -98,6 +98,15 @@ function closedChatPaymentOrder(metadata) {
 // switches the microphone and the spoken reply to Sinhala too.
 // Older cached cards may still carry the previous availability field.
 const isAvailable = (item) => item?.inStock ?? ((item?.availableStock ?? 0) > 0);
+// A public variant price can disprove the base display, but its summary
+// may be stale and is not a replacement quote.
+function hasPublicOptionPriceDisagreement(product) {
+  return isAvailable(product) && Number.isSafeInteger(product.sellingPriceMinor) &&
+    (product.variants || []).some((variant) =>
+      isAvailable(variant) && Number.isSafeInteger(variant.sellingPriceMinor) &&
+      variant.sellingPriceMinor > 0 && variant.sellingPriceMinor !== product.sellingPriceMinor,
+    );
+}
 const availabilityText = (item) => isAvailable(item) ? "In stock" : "Out of stock";
 const MAX_CART_QUANTITY = 99;
 
@@ -2757,6 +2766,7 @@ function ProductDetailModal({
   onClose,
 }) {
   const text = storefrontText(chatLanguage);
+  const priceDisagrees = hasPublicOptionPriceDisagreement(product);
   const mediaUrls = productMediaUrls(product);
   const [activeImage, setActiveImage] = useState(mediaUrls[0] || "");
   const firstVariant = product.variants?.[0];
@@ -2782,7 +2792,7 @@ function ProductDetailModal({
     : 0;
 
   const specs = [
-    [text.specPrice, money(product.sellingPriceMinor)],
+    !priceDisagrees && [text.specPrice, money(product.sellingPriceMinor)],
     product.brand && [text.specBrand, product.brand],
     product.categoryName && [text.specCategory, product.categoryName],
     product.warrantyPeriodMonths > 0 && [
@@ -2854,8 +2864,8 @@ function ProductDetailModal({
           <h2>{product.name}</h2>
 
           <div className="storefront-product-modal__price">
-            <strong>{money(product.sellingPriceMinor)}</strong>
-            {product.compareAtPriceMinor > product.sellingPriceMinor && (
+            <strong>{priceDisagrees ? text.priceNotShown : money(product.sellingPriceMinor)}</strong>
+            {!priceDisagrees && product.compareAtPriceMinor > product.sellingPriceMinor && (
               <small>{money(product.compareAtPriceMinor)}</small>
             )}
           </div>
@@ -2973,7 +2983,8 @@ function ProductCard({
     variantImageUrl(firstVariant) ||
     publicMediaUrl(product.media?.[0]);
 
-  const hasDiscount =
+  const priceDisagrees = hasPublicOptionPriceDisagreement(product);
+  const hasDiscount = !priceDisagrees &&
     Number(product.compareAtPriceMinor) > Number(product.sellingPriceMinor);
   const discountPercent = hasDiscount
     ? Math.round(
@@ -3049,7 +3060,7 @@ function ProductCard({
 
         <div className="storefront-product-card__pricing">
           <strong className="storefront-product-card__price">
-            {money(product.sellingPriceMinor)}
+            {priceDisagrees ? text.priceNotShown : money(product.sellingPriceMinor)}
           </strong>
           {hasDiscount && (
             <small className="storefront-product-card__compare-price">
