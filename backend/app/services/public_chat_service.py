@@ -119,6 +119,7 @@ from app.services.local_order_status import (
 )
 from app.services.public_order_payment_read import asks_order_payment_status, order_payment_message
 from app.services.text import optional_text, required_text, word_characters
+from app.services.public_seller_contact import seller_contact_information_reply, seller_contact_information_request
 from app.services.review_service import (
     list_public_product_reviews,
     list_public_seller_reviews,
@@ -3614,6 +3615,24 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             set_turn_reply_locale(reply_request.locale)
             if reply_request.question:
                 message = reply_request.question
+    if (current_state in {"browsing", "clarifying-scope", "quoting-district", "completed"}
+            and not (session.get("aiPaused") or private_input or private_reply or whatsapp_button
+                     or whatsapp_product_id or payload.get("overviewProductId") or payload.get("productCode"))):
+        if contact := seller_contact_information_request(message):
+            # The customer asked how to reach the seller, not about their
+            # order and not for us to send a notification or arrange a call.
+            published = (database.collection("businesses").document(session["businessId"])
+                         .get(field_paths=("status", "publicPhone", "publicEmail")))
+            fields = published.to_dict() if published.exists else {}
+            locale = turn_reply_locale() or contact[0]
+            reply = seller_contact_information_reply(locale, contact[1], fields if fields.get("status") == "active" else {})
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message,
+                              session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
+
     parcel_estimate = None
     if (current_state in {"browsing", "quoting-district"} and session.get("status") != "completed"
             and not (private_reply or private_input or session.get("orderId") or
