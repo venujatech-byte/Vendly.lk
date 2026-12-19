@@ -143,6 +143,9 @@ from app.services.shop_voucher_minimum import (
     published_minimum, voucher_minimum_question, voucher_minimum_reply, voucher_reply_locale,
 )
 from app.services.shopping_split_names import split_name_reference
+from app.services.shopping_device_runtime import (
+    device_locale, device_model_reference, device_model_unknown, device_question, device_reply, device_slot_unknown,
+)
 from app.services.shopping_specific_facts import (
     answer_specific_fact, is_pre_purchase_technical_question, requested_specific_fact,
 )
@@ -3960,6 +3963,50 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             if reply := voucher_minimum_reply(terms, message, locale):
                 # Save the ordinary transcript and inbox preview, not shopping
                 # memory, cart, draft, or a quote computed from buyer figures.
+                metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+                save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                                  remember_for_ai=False)
+                save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                                  remember_for_ai=False)
+                return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or receipt_draft or parcel_estimate or existing_order_number
+                     or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))):
+        if device_request := device_question(message):
+            device_catalogue = session_catalog(database, session)["products"]
+            named = exact_product_mentions(message, device_catalogue)
+            binding = [(product, device_model_reference(message, product)) for product in named]
+            named_devices = [product for product, (positive, _) in binding if positive]
+            excluded_devices = {product["id"] for product, (_, denied) in binding if denied}
+            locale = turn_reply_locale() or device_locale(
+                message, session.get("replyLocale") or session.get("language", "en"),
+            )
+            target = None
+            slot_unknown = device_request.ambiguous_slot
+            if device_request.slot is not None and not slot_unknown:
+                raw_ids = session.get("lastShownProductIds") or []
+                # Removed items retain their original raw slot. A previous
+                # selection or a compacted list cannot stand in for it.
+                index = device_request.slot
+                matches = products_by_ids(device_catalogue, raw_ids[index:index + 1]) if isinstance(raw_ids, list) else []
+                if (matches and matches[0]["id"] not in excluded_devices
+                        and (not named_devices or len(named_devices) == 1 and named_devices[0]["id"] == matches[0]["id"])):
+                    target = matches[0]
+                else:
+                    slot_unknown = True
+            elif not slot_unknown and len(named_devices) == 1:
+                target = named_devices[0]
+            ambiguous_model = not target and bool(excluded_devices or len(named_devices) > 1)
+            if target or slot_unknown or ambiguous_model:
+                if target:
+                    reply = device_reply(target, device_request, locale, lambda line: any(
+                        product["id"] != target["id"] for product in exact_product_mentions(line, device_catalogue)
+                    ))
+                else:
+                    reply = device_slot_unknown(locale) if slot_unknown else device_model_unknown(locale)
                 metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
                 save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
                                   remember_for_ai=False)
