@@ -47,3 +47,33 @@ def test_payment_policy_uses_exact_published_terms_or_says_unknown(public_storef
 ])
 def test_checkout_choices_product_questions_and_other_intents_are_not_payment_policy(message):
     assert not is_payment_methods_question(message)
+
+
+@pytest.mark.parametrize("prompt,language", [
+    ("Is COD the same in Colombo and Jaffna, or do I need to prepay?", "en"),
+    ("Colombo saha Jaffna dekema COD ekama da, kohenda prepay ona?", "si"),
+    ("ජාෆ්නාට ඇණවුම එවන්න කලින් deposit ගෙවන්න ඕනද?", "si"),
+    ("யாழ்ப்பாணத்துக்கு முன்பணம் தேவையா?", "ta"),
+    ("Cedar Buds ganna issella advance deposit ekak aniwaryada, preorder ekata witharada?", "si"),
+    ("Wela Commute order ekak danna kalin advance salli danna ona kiyala seller condition ekak thiyenawada?", "si"),
+    ("Do I need to pay a deposit before ordering?", "en"),
+])
+def test_deposit_or_two_district_cod_enquiries_keep_the_sellers_actual_terms(public_storefront, prompt, language):
+    send, chat = public_storefront
+    case = next(case for case in CORPUS["scenarios"] if case["id"] == "cod-location-scope")
+    reply = send(case, prompt)
+    policy = CORPUS["shops"][case["shop"]]["storefront"]["policyAnswers"]["paymentMethods"]
+    assert reply["action"] == "conversation" and reply["language"] == language
+    assert reply["message"].endswith(policy)
+    if "ekama" in prompt:
+        assert reply["message"].startswith("Payment gana shop eken")
+    assert not chat.session["customerDraft"] and not chat.cart and not chat.session.get("orderId")
+
+
+def test_unpublished_prepayment_policy_is_not_a_cod_or_deposit_guarantee(public_storefront):
+    send, chat = public_storefront
+    case = next(case for case in CORPUS["scenarios"] if case["id"] == "cod-undisclosed")
+    reply = send(case, "Do I need to pay a deposit before ordering?")
+    assert "hasn’t listed" in reply["message"]
+    assert "cash on delivery only" not in reply["message"].casefold()
+    assert not chat.session["customerDraft"] and not chat.cart and not chat.session.get("orderId")

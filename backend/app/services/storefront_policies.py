@@ -50,8 +50,35 @@ _PAYMENT_METHOD_QUESTION = re.compile(
 )
 
 
+_LINKED_PAYMENT_TEXT = re.compile(
+    r"\b(?:my order|order number|track(?:ing)?|receipt|waybill|payment status|remaining balance)\b|ඇණවුම් අංකය|ஆர்டர் எண்",
+    re.I,
+)
+_COD_MENTION = re.compile(r"\b(?:cod|cash on delivery|pay (?:on delivery|when (?:it|the item) arrives))\b", re.I)
+_COD_QUESTION_CUE = re.compile(
+    r"[?？]|\b(?:where|which|both|same|available|availability|support|requires?|prepay|prepaid|"
+    r"ekama|kohenda|puluwanda|karannada|tiyenawada|thiyenawada|tiyenwda|nadda|ona da)\b"
+    r"|හරිද|එකමද|තියෙනවද|පුළුවන්ද|ගන්න පුළුවන්ද|இருக்கா|கிடைக்குமா|செலுத்தலாமா|அதே",
+    re.I,
+)
+_DEPOSIT_POLICY_QUESTION = re.compile(
+    r"\b(?:deposit|advance(?: payment)?|prepay)\b.{0,55}\b(?:aniwaryada|aniwa|witharada|danna ona|one da|ona da|required)\b"
+    r"|\b(?:do i (?:need|have) to (?:pay|make) (?:an? |the )?(?:deposit|advance)|"
+    r"(?:is|do you need|do you take|do you require) (?:a |an |the )?(?:deposit|advance payment)|"
+    r"(?:deposit|advance(?: payment)?|prepay|prepaid|upfront) (?:mandatory|required|optional|kiyada|ona|one da|"
+    r"kohenda|kochchara|puluwanda|thiyenawada|danma))\b"
+    r"|\b(?:do i have to|do i need to|can i) (?:pay (?:in advance|upfront)|prepay)\b"
+    r"|(?:advance|deposit|prepay).{0,35}(?:කලින් ඕනද|ගෙවන්න ඕනද|අනිවාර්ය|முன்பணம்|தேவையா|கட்டாயமா)"
+    r"|ගෙදරට ආවම.{0,25}ගෙවන්න පුළුවන්ද|முன்பணம்.{0,25}(?:தேவையா|கட்டாயமா)",
+    re.I,
+)
+
+
 def is_payment_methods_question(message):
-    return bool(_PAYMENT_METHOD_QUESTION.search(message))
+    if _LINKED_PAYMENT_TEXT.search(message):
+        return False
+    return bool(_PAYMENT_METHOD_QUESTION.search(message) or _DEPOSIT_POLICY_QUESTION.search(message)
+                or (_COD_MENTION.search(message) and _COD_QUESTION_CUE.search(message)))
 
 
 def match_store_policy_question(message):

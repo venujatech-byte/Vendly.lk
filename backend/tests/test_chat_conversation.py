@@ -936,13 +936,16 @@ def test_asking_to_pay_by_transfer_sends_the_account_and_records_the_intent(chat
     assert chat.session["customerDraft"]["paymentMethod"] == "deposit"
 
 
-def test_a_seller_with_no_bank_details_says_cash_on_delivery_only(chat):
-    chat.bank = {}
+@pytest.mark.parametrize("details", [{}, {"bankName": "Test Bank"}])
+def test_missing_or_incomplete_bank_details_do_not_imply_cod_only(chat, details):
+    chat.bank = details
 
     reply = chat.say("can I do a bank transfer?")
 
-    # Never send a half-empty account block.
-    assert "cash on delivery only" in reply["message"]
+    # Never send a half-empty account block or guess the seller's payment restrictions.
+    assert "don’t have the shop’s bank details" in reply["message"]
+    assert "cash on delivery only" not in reply["message"].casefold()
+    assert "Test Bank" not in reply["message"]
     assert chat.session["customerDraft"].get("paymentMethod") is None
 
 

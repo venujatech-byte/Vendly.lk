@@ -3742,6 +3742,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     # provider call was just attempted and which business it was for.
     sync_ai_failure_notification(database, session["businessId"], ai_status())
     detected_language = ai_intent.get("language")
+    if explicit_payment_policy and re.search(r"\b(?:ekama|kohenda|karanna|ona|nadda|tiyenwda|thiyenwda|aniwaryada|witharada|issella)\b", lowered_message):
+        detected_language = "si"
     if local_followup:
         detected_language = "si" if re.search(r"\b(?:mita|meeta|mekata|fastma|deken|mokenda)\b", lowered_message) else "en"
     shopping_words = set()
@@ -5442,7 +5444,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             return respond("Choose bank transfer at checkout. Vendly will then send your private payment link.",
                            "show-bank-details", next_state=current_state)
         details = (
-            "" if is_meta_chat
+            "" if is_meta_chat or not bank.get("accountNumber")
             else bank_details_message(bank, catalog["business"].get("name", "the seller"))
         )
 
@@ -5455,12 +5457,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 customer_draft["depositChoice"] = stated
             return respond(details, "show-bank-details", next_state=current_state)
 
-        return respond(
-            "This seller takes cash on delivery only, so there is nothing to "
-            "pay in advance. You pay the courier when your order arrives.",
-            "show-order-info",
-            next_state=current_state,
-        )
+        # Missing bank credentials don't establish a seller-wide COD policy.
+        # Quote any published policy verbatim, without inventing restrictions.
+        reply_locale = shopping_reply_language(language, message)
+        text = conversation_text("bank-transfer-not-listed", reply_locale)
+        if policy := policy_answers.get("paymentMethods"):
+            text += f"\n\n{policy}"
+        return respond(text, "show-order-info", next_state=current_state, is_translated=True)
 
     if wants_to_cancel and session.get("orderId"):
         order_to_cancel = latest_order_for_session(database, session)

@@ -190,6 +190,11 @@ CONVERSATION_TEXT = {
         "ගෙවීම් ගැන කඩෙන් දාලා තියෙන්නේ මෙහෙමයි:",
         "பணம் செலுத்துவது பற்றி கடை கொடுத்துள்ள தகவல் இதோ:",
     ),
+    "bank-transfer-not-listed": (
+        "I don’t have the shop’s bank details for this checkout. Please check with the seller before transferring money.",
+        "මේ checkout එකට කඩේ bank details දාලා නැහැ. සල්ලි යවන්න කලින් sellerගෙන් අහලා බලන්න.",
+        "இந்த ஆர்டருக்கான கடையின் வங்கி விவரங்கள் என்னிடம் இல்லை. பணம் அனுப்புவதற்கு முன் கடையிடம் கேட்டுப் பாருங்கள்.",
+    ),
     "payment-policy-unknown": (
         "The shop hasn’t listed its payment options. Please check with the seller before ordering.",
         "ගෙවන්න පුළුවන් විදි කඩෙන් දාලා නැහැ. Order කරන්න කලින් කඩෙන් අහලා බලන්න.",
@@ -308,6 +313,7 @@ ROMANIZED_SHOP_TEXT = {
     "listing-stock-not-listed": "{product} eke stock eka confirm karala na.",
     "listing-price-not-listed": "{product} eke price eka dala na. Seller gen ahala balanna.",
     "payment-policy": "Payment gana shop eken dala thiyenne mehemai:",
+    "bank-transfer-not-listed": "Me checkout ekata shop eke bank details dala na. Salli yawanna kalin seller gen ahala balanna.",
     "payment-policy-unknown": "Payment karanna puluwan widi shop eken dala na. Order karanna kalin ahala balanna.",
     "stock-invite": "'notify me' kiyanna. Dawas 30k athulatha ayeth message kalama balannam.",
     "stock-saved": "Dawas 30kata save kala. Ayeth message kalama balannam. Nawathanna 'stop alerts' kiyanna.",
