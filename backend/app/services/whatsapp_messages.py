@@ -444,7 +444,7 @@ ROMANIZED_SHOP_TEXT = {
     "listing-which-card": "Koi eka ganada ahanne? Model eke nama hari list eke number eka hari kiyannako.",
     "shown-item-unavailable": "Kalin pennapu e card eka dan naha. Wena koi eka balannada?",
     "listing-colour-alternatives": "Dan me shop eke {options} stock thiyenawa.",
-    "listing-option-unavailable": "{product} option eka dan ganna ba.",
+    "listing-option-unavailable": "{product} option eka dan ganna ba; stock na.",
     "listing-stock-not-listed": "{product} eke stock eka confirm karala na.",
     "listing-price-not-listed": "{product} eke price eka dala na. Seller gen ahala balanna.",
     "payment-policy": "Payment gana shop eken dala thiyenne mehemai:",

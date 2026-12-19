@@ -67,3 +67,23 @@ def test_explicit_purchase_and_checkout_still_advance_the_preexisting_flow(chat)
     reply = chat.say("checkout")
     assert reply["action"] == "collect-name"
     assert chat.cart == [{"variantId": "v-buds", "quantity": 1}]
+
+
+def test_hypothetical_fractional_quantity_is_a_read_only_localized_question():
+    from app.services.public_checkout_help import checkout_quantity_help_locale
+    assert checkout_quantity_help_locale("Order 1.5 units") is None
+    assert checkout_quantity_help_locale("What happens if I enter 1.5 units without placing an order?") == "en"
+    from scripts.replay_lk_storefront import Replay, SESSION_DOC
+    fixture = {"business": {"name": "Test shop"}, "products": [], "facts": {"quantity": "Whole number required"}}
+    case = {
+        "id": "fractional-quantity-guidance-ta", "locale": "ta", "intent": "checkout_guard",
+        "fixture": "fictional-cart", "signature": "quantity.guidance.fraction.ta",
+        "question": "சீடர் லாம்ப் 1.5 அலகு என்று தந்தால் அதைக் குறைத்தோ கூட்டியோ ஆர்டர் செய்யாமல் இருக்க முடியுமா?",
+        "expect": {"outcome": "supported", "facts": ["quantity"], "mutation": "none",
+                   "anyText": [["முழு எண்ணிக்கை"]], "replyLanguage": "ta", "replyScript": "tamil"},
+    }
+    with Replay() as route:
+        answer = route.case(case, fixture)
+        assert answer["passed"], answer
+        assert route.store.documents[SESSION_DOC]["state"] == "browsing"
+        assert route.store.documents[SESSION_DOC]["cart"] == []

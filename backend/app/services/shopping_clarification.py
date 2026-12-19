@@ -338,6 +338,13 @@ def variant_question(message, product):
 
     found = {}
     documented_labels = set()
+
+    def unlisted_key(label):
+        # Normalise a unit separator for unavailable size labels found by both
+        # the option grammar and a seller price list. Actual SKUs remain separate.
+        token = plain_text(label)
+        key = re.sub(r"(?<=\d)[-\s]+(?=(?:inches?|in|mm|cm|ml|kg|gb|tb|pack)\b)", "", token)
+        return f"unlisted-{key}"
     for item in variants:
         labels = [str(value) for value in (item.get("size"), item.get("sku")) if value]
         documented_labels.update(plain_text(label) for label in labels)
@@ -356,13 +363,13 @@ def variant_question(message, product):
                     for name in documented_labels if token in name.split()
                 )
                 if not overlaps:
-                    found[f"unlisted-{token}"] = (match.start(), label, None)
+                    found[unlisted_key(token)] = (match.start(), label, None)
         for match in _EXPLICIT_NUMERIC_OPTION.finditer(text):
             label = match["before"] or match["after"]
             def unit_key(value):
                 return re.sub(r"[-\s]+", "", value)
             if not any(unit_key(label) == unit_key(option) for option in documented_labels):
-                found.setdefault(f"unlisted-{unit_key(label)}", (match.start(), label, None))
+                found.setdefault(unlisted_key(label), (match.start(), label, None))
     if stock and (wanted := _SPOKEN_OPTION.search(original)):
         # The shopper can name a compound size/colour that no longer exists
         # in the orderable projection. Keep the whole label and answer the
@@ -376,10 +383,10 @@ def variant_question(message, product):
         }
         found = {ident: info for ident, info in found.items() if ident in exact}
         if not exact:
-            found = {f"unlisted-{key}": (wanted.start("label"), label, None)}
+            found = {unlisted_key(label): (wanted.start("label"), label, None)}
     for label in published_option_prices(product) if not (stock and _SPOKEN_OPTION.search(original)) else ():
         if label not in documented_labels and (match := locate(label)):
-            found.setdefault(f"unlisted-{label}", (match.start(), text[match.start():match.end()], None))
+            found.setdefault(unlisted_key(label), (match.start(), text[match.start():match.end()], None))
     if not found or len(found) > MAX_CHOICES:
         return None
     # Separate legacy duplicate labels unless this question names a unique SKU.

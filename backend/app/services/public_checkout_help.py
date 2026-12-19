@@ -58,6 +58,39 @@ _SINGLISH_HELP = re.compile(
 )
 
 
+_QUANTITY_FRACTION = re.compile(
+    r"(?<![\w.,])\d{1,7}[.,]\d{1,5}\s*(?:units?|items?|pieces?|qty|ඒකක|අයිටම්|அலகு(?:கள்)?|எண்ணிக்கை)(?=$|[\s.?!,])"
+    r"|(?:quantity|qty|pramanaya|ප්‍රමාණය|எண்ணிக்கை)\s*[:=]?\s*\d{1,7}[.,]\d{1,5}(?![\d.,])",
+    re.I,
+)
+_TAMIL_QUANTITY_HELP = re.compile(r"தந்தால்|குறைத்தோ|கூட்டியோ|முழு எண்|ஆர்டர் செய்யாமல்|ஆர்டர் செய்யாதீர்கள்")
+_SINHALA_QUANTITY_HELP = re.compile(r"දැම්මොත්|ලියුවොත්|ඇණවුම් නොකර|ඇණවුම් කරන්න එපා|වට කරනවද|මුළු ප්‍රමාණය")
+_ROMAN_QUANTITY_HELP = re.compile(r"\b(?:dam[m]?oth|kiwwoth|order karanna epa|round karanwada|sampoorna gananak)\b", re.I)
+
+
+def checkout_quantity_help_locale(message):
+    clean = message.strip().casefold().replace("’", "'")
+    if _EXPLICIT_ACTION.search(clean) or not _QUANTITY_FRACTION.search(clean):
+        return None
+    if _TAMIL_QUANTITY_HELP.search(clean):
+        return "ta"
+    if _SINHALA_QUANTITY_HELP.search(clean):
+        return "si"
+    if _ROMAN_QUANTITY_HELP.search(clean):
+        return "si-Latn"
+    if _EN_HYPOTHETICAL.search(clean) or re.search(r"\b(?:round(?:ed|ing)?|must i use|allow decimals)\b", clean):
+        return "en"
+    return None
+
+
+CHECKOUT_QUANTITY_HELP = {
+    "en": "Use a whole quantity, such as 1 or 2. I haven’t changed your basket or placed an order.",
+    "ta": "1 அல்லது 2 போன்ற முழு எண்ணிக்கை மட்டும். உங்கள் கூடையை மாற்றவில்லை; ஆர்டரும் செய்யவில்லை.",
+    "si": "1 හෝ 2 වගේ මුළු ප්‍රමාණයක් දෙන්න. බාස්කට් එක වෙනස් කළේ නැහැ; ඇණවුමක් දැම්මෙත් නැහැ.",
+    "si-Latn": "1 hari 2 hari wage sampoorna quantity ekak denna. Cart eka wenas kale na; order ekak damme na.",
+}
+
+
 def checkout_help_locale(message):
     """Return a local help locale, or no match when normal shopping should handle it."""
     clean = message.strip().casefold().replace("’", "'")

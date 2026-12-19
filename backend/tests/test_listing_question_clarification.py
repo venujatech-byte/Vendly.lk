@@ -304,3 +304,16 @@ def test_compound_available_option_matches_whole_label_and_remains_read_only(sho
     reply = ask("Lotus Cloud මට ඕන Queen Sand එකෙන්. ඒ option එක දැනට ගන්න තියෙනවද?")
     assert "Queen Sand" in reply["message"] and "stock තියෙනවා" in reply["message"]
     assert "Queen Ash" not in reply["message"] and reply["state"] == "browsing" and not chat.cart
+
+
+def test_unavailable_option_parsed_by_two_evidence_paths_is_not_two_skus(shortlist):
+    ask, chat, products = shortlist
+    products[0] |= {
+        "name": "Tala Desk Fan",
+        "description": "Posted variant prices: 6-inch LKR 5,390.00; 8-inch LKR 5,590.00.",
+        "variants": [{"id": "8-v", "size": "8-inch", "availableStock": 4, "sellingPriceMinor": 559000}],
+    }
+    answer = ask("Tala Desk Fan 6-inch variant eka tiyenwda dan? order karanna kalin balanne")
+    assert answer["action"] == "product-answer" and "6-inch" in answer["message"]
+    assert "stock na" in answer["message"] and "SKU" not in answer["message"]
+    assert answer["state"] == "browsing" and not chat.cart
