@@ -9,6 +9,7 @@ from time import monotonic
 from firebase_admin import auth as firebase_auth, firestore
 from flask import current_app, g, has_request_context
 from google.api_core.exceptions import GoogleAPICallError, RetryError
+from google.protobuf.timestamp_pb2 import Timestamp
 from google.cloud import firestore as google_firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
@@ -136,6 +137,9 @@ from app.services.public_order_payment_read import (
 )
 from app.services.linked_order_read_consent import (
     linked_only_order_status_request, unconfirmed_linked_order_text,
+)
+from app.services.pending_order_verification_consent import (
+    pending_phone_opt_out_locale, pending_phone_opt_out_text,
 )
 from app.services.text import optional_text, required_text, word_characters
 from app.services.public_seller_contact import seller_contact_information_reply, seller_contact_information_request
@@ -3616,6 +3620,37 @@ def validate_checkout_button(session, payload):
     return revision
 
 
+def _phone_check_snapshot_version(snapshot):
+    serialize = getattr(getattr(snapshot, "update_time", None), "timestamp_pb", None)
+    # Native Firestore timestamps can use either SDK class. Python datetime
+    # equality ignores their sub-microsecond version precision.
+    stamp = serialize() if callable(serialize) else None
+    return (stamp.seconds, stamp.nanos) if isinstance(stamp, Timestamp) else None
+
+
+def stop_pending_phone_check(database, session_id, provided_token, expected_number, expected_version):
+    """Clear only the currently authorized pending check, not an order or quote."""
+    @firestore.transactional
+    def stop(transaction):
+        snapshot, current = authorize_public_chat_session(database, session_id, provided_token, transaction=transaction)
+        if current.get("state") != "verifying-order" or current.get("pendingOrderNumber") != expected_number:
+            return "stale", snapshot.reference, current
+        if current.get("aiPaused") or current.get("checkoutQuote") is not None or current.get("paymentReceiptDraft"):
+            # A contradictory stored state is not permission to drop, restore,
+            # or replace an outstanding checkout or receipt action.
+            return "protected", snapshot.reference, current
+        # A new phone check may have restarted for the very same number.
+        # A transaction retry must not treat that as the observed pending check.
+        if expected_version is None or _phone_check_snapshot_version(snapshot) != expected_version:
+            return "changed", snapshot.reference, current
+        changes = {"state": "browsing", "pendingOrderNumber": "", "orderVerificationAttempts": 0,
+                   "orderVerificationLocale": ""}
+        transaction.update(snapshot.reference, changes)
+        return "stopped", snapshot.reference, {**current, **changes}
+
+    return stop(database.transaction())
+
+
 @isolated_reply_locale
 def answer_public_message(database, session_id, provided_token, payload, *,
                           whatsapp_product_id=None, whatsapp_button=False, channel_stock_queue=False):
@@ -3650,6 +3685,21 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")):
         scope_request = parse_reply_request(message)
         scope_message = scope_request.question or message
+        pending = session.get("pendingOrderNumber")
+        if (session.get("state") == "verifying-order" and isinstance(pending, str)
+                and ORDER_NUMBER_PATTERN.fullmatch(pending)
+                and (phone_locale := pending_phone_opt_out_locale(scope_message))):
+            kind, reference, current = stop_pending_phone_check(
+                database, session_id, provided_token, pending, _phone_check_snapshot_version(session_snapshot),
+            )
+            locale = scope_request.locale or phone_locale
+            reply = pending_phone_opt_out_text(kind, locale)
+            metadata = {"action": "conversation", "state": current.get("state", "browsing"),
+                        "language": coarse_language(locale)}
+            save_chat_message(reference, "customer", message, session=current, remember_for_ai=False)
+            save_chat_message(reference, "assistant", reply, metadata, session=current, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
+
         if linked_consent := linked_only_order_status_request(scope_message):
             state = session.get("state")
             checkout_draft = session.get("customerDraft")
