@@ -206,7 +206,10 @@ from app.services.branch_pickup_reply import branch_pickup_locale, branch_pickup
 from app.services.pickup_revalidation_reply import pickup_revalidation_question, public_pickup_revalidation_reply
 from app.services.maintenance_scope_reply import maintenance_scope_question, maintenance_scope_reply
 from app.services.rental_quote_policy_reply import public_rental_quote_reply, rental_quote_hold_question
-from app.services.shop_pickup_feasibility import pickup_feasibility_text, pickup_reply_locale, pickup_request_kind
+from app.services.shop_pickup_feasibility import (
+    pickup_confirmation_notice_locale, pickup_confirmation_notice_reply, pickup_feasibility_text,
+    pickup_reply_locale, pickup_request_kind,
+)
 from app.services.shown_price_rank import (
     has_current_rank_only, named_price_categories, rank_member_count, shown_price_direction,
     shown_price_locale, shown_price_reply,
@@ -3744,6 +3747,22 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                               session=session, remember_for_ai=False)
             return {**metadata, "message": reply, "cart": session.get("cart", []), "product": None, "products": [],
                     "readOnlyCheckoutHelp": True}
+
+        if (session.get("state", "browsing") in {"browsing", "completed"}
+                and not (private_input or receipt_draft or payload.get("productCode")
+                         or session.get("checkoutQuote") is not None or checkout_revision is not None)
+                and (notice_locale := pickup_confirmation_notice_locale(help_prompt))):
+            # This question is about the meaning of two notifications, not
+            # the individual order. Do not fetch readiness, open a seller
+            # request, replace a signed menu, or admit the turn to AI history.
+            locale = help_request.locale or notice_locale
+            reply = pickup_confirmation_notice_reply(locale)
+            metadata = {"action": "conversation", "state": session.get("state", "browsing"),
+                        "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", message, session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
 
     if (session.get("state") in {"completed", "browsing"} and session.get("orderId")
             and not (session.get("aiPaused") or receipt_amount_pending or whatsapp_button or whatsapp_product_id

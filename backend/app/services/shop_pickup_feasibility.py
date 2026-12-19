@@ -118,6 +118,72 @@ _WORDING = {
 }
 
 
+# A customer reporting receipt of an order confirmation is not asserting
+# pickup readiness. Only the complete, first-party confirmation/no-notice
+# contrast and simple visit question is this intent. An appended side effect,
+# order reference, branch, or payment question must keep its own path.
+_NOTICE_SEPARATOR = r"(?:[,.;] ?| )"
+_READY_NOTICE_EN = r"(?:ready[ -]to[ -]collect|ready[ -]for[ -]pickup|pickup[ -]ready) (?:message|text|notice|notification)"
+_ORDER_CONFIRMED_EN = (r"(?:(?:my |the )?order confirmation (?:came|arrived)|"
+                       r"i (?:got|received|have) (?:my |the |an )?order confirmation)")
+_VISIT_EN = (r"(?:can|could|should|may) i (?:(?:come|go|head over)(?: (?:to|by) (?:the )?"
+             r"(?:shop|pickup counter|counter))?|collect my order|pick up my order)(?: now)?")
+_NOTICE_PATTERNS = {
+    "en": (
+        rf"{_ORDER_CONFIRMED_EN}{_NOTICE_SEPARATOR}(?:but )?(?:no|i (?:haven't|have not|didn't|did not)"
+        rf" (?:get|got|receive|received|had)) (?:a |the |any )?{_READY_NOTICE_EN}(?: yet)?"
+        rf"{_NOTICE_SEPARATOR}{_VISIT_EN}",
+        rf"{_ORDER_CONFIRMED_EN}{_NOTICE_SEPARATOR}{_VISIT_EN} without (?:a |the )?{_READY_NOTICE_EN}",
+    ),
+    "si": (
+        rf"(?:order එක confirm (?:වුණා|වුනා|උනා)|order confirmation එක (?:ලැබුණා|ලැබුනා|ආවා))"
+        rf"{_NOTICE_SEPARATOR}(?:ඒත්|නමුත්) pickup එකට ready කියලා (?:message එකක්|පණිවිඩයක්)"
+        rf" (?:ආවේ|ආවෙ|ලැබුණේ) (?:නෑ|නැහැ){_NOTICE_SEPARATOR}(?:දැන් )?(?:(?:කවුන්ටරයට|කඩේට) )?"
+        rf"එන්න පුළුවන්ද",
+        rf"order confirmation එක (?:ලැබුණා|ලැබුනා|ආවා){_NOTICE_SEPARATOR}"
+        rf"(?:ready-to-collect|pickup ready) (?:message එක|පණිවිඩය) (?:නැතුවත්|නැතුව)"
+        rf" (?:counter එකට|කවුන්ටරයට|කඩේට) එන්න පුළුවන්ද",
+    ),
+    "si-Latn": (
+        rf"(?:order eka confirm (?:una|wuna|wunaa)|order confirmation eka (?:awa|aawa|labuna))"
+        rf"{_NOTICE_SEPARATOR}(?:eth|aeth|namuth) pickup ekata ready kiyala (?:message|msg) ekak"
+        rf" (?:awe|aave|awa|labune) (?:na|naa|ne){_NOTICE_SEPARATOR}(?:dan )?"
+        rf"(?:(?:counter ekata|shop ekata) )?enna puluwan ?da",
+        rf"order confirmation eka (?:awa|aawa|labuna){_NOTICE_SEPARATOR}"
+        rf"(?:ready-to-collect|pickup ready) (?:message|msg) eka (?:nathuwath|nathuwa|nethuwa)"
+        rf" (?:counter ekata|shop ekata) enna puluwan ?da",
+    ),
+    "ta": (
+        rf"ஆர்டர் உறுதியான செய்தி வந்தது{_NOTICE_SEPARATOR}(?:ஆனால்|ஆனா)"
+        rf" (?:பொருள் )?பெறத் தயார் என்ற செய்தி (?:இன்னும் )?வரவில்லை{_NOTICE_SEPARATOR}"
+        rf"(?:இப்போது )?(?:(?:கவுண்டருக்கு|கடைக்கு) )?வரலாமா",
+        rf"ஆர்டர் உறுதியான செய்தி வந்தது{_NOTICE_SEPARATOR}(?:பொருள் )?பெறத் தயார் என்ற செய்தி"
+        rf" இல்லாமல் (?:இப்போது )?(?:கவுண்டருக்கு|கடைக்கு) வரலாமா",
+    ),
+}
+_NOTICE_PATTERNS = {locale: tuple(map(re.compile, patterns)) for locale, patterns in _NOTICE_PATTERNS.items()}
+_NOTICE_DASHES = str.maketrans("’‐‑‒–—", "'-----")
+_NOTICE_REPLY = {
+    "en": "An order confirmation alone doesn’t mean your order is ready to collect. Check for a pickup-ready message or confirm with the seller before you go.",
+    "si": "Order එක confirm වුණා කියලා pickup එකට සූදානම් කියන්න බැහැ. යන්න කලින් pickup message එක බලන්න, නැත්නම් කඩෙන් තහවුරු කරගන්න.",
+    "si-Latn": "Order eka confirm una kiyala pickup ekata ready kiyanna ba. Pickup message eka balanna. Eka nathnam yanna kalin shop eken confirm karaganna.",
+    "ta": "ஆர்டர் உறுதியான செய்தி மட்டும் பொருள் பெறத் தயாராகிவிட்டது என்று அர்த்தமில்லை. கிளம்பும் முன் பொருளைப் பெறலாம் என்ற செய்தியைப் பாருங்கள் அல்லது கடையிடம் உறுதி செய்யுங்கள்.",
+}
+
+
+def pickup_confirmation_notice_locale(message):
+    if not isinstance(message, str) or len(message) > 225:
+        return None
+    text = " ".join(unicodedata.normalize("NFC", message).translate(_NOTICE_DASHES).casefold().split())
+    text = text.rstrip(" .!?？")
+    return next((locale for locale, patterns in _NOTICE_PATTERNS.items()
+                 if any(pattern.fullmatch(text) for pattern in patterns)), None)
+
+
+def pickup_confirmation_notice_reply(locale):
+    return _NOTICE_REPLY[locale]
+
+
 def pickup_request_kind(message, *, allow_counter_collection=True):
     text = unicodedata.normalize("NFC", message)
     if is_cod_collection_question(text):
