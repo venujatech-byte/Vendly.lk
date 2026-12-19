@@ -13,6 +13,9 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from app.core.errors import ApiError
 from app.services.cache_revision_service import mark_cache_changed
+from app.services.stock_watch_advice import (
+    WATCH_LIFETIME_DAYS, stock_watch_advice_locale, stock_watch_advice_text, stock_watch_advice_topic,
+)
 from app.core.firebase import get_rtdb_reference
 from app.services import realtime_access_service
 from app.core.serialization import serialize_snapshot
@@ -3626,6 +3629,26 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                      payload.get("overviewProductId") or whatsapp_button or whatsapp_product_id or
                      is_cancel_order_request(message))):
         parcel_estimate = parcel_estimate_request(message)
+    if (current_state in {"browsing", "clarifying-scope", "quoting-district", "completed"}
+            and not (session.get("aiPaused") or private_input or private_reply or whatsapp_button
+                     or whatsapp_product_id or payload.get("overviewProductId") or parcel_estimate
+                     or order_number_in_message(message))):
+        if (watch_topic := stock_watch_advice_topic(message)) and (
+            watch_topic == "stop" or not is_cancel_order_request(message)
+        ):
+            # Do not enter the offer/consent path or consume an existing watch.
+            # This reply doesn't load products, change an order or call a provider.
+            locale = turn_reply_locale() or stock_watch_advice_locale(
+                message, session.get("replyLocale") or session.get("language", "en")
+            )
+            reply = stock_watch_advice_text(watch_topic, locale)
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message,
+                              session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
+
     is_meta_chat = session.get("channel") in META_CHAT_CHANNELS
     transfer_question = bank_transfer_question(message)
     existing_order_number = order_number_in_message(message)
@@ -4626,7 +4649,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     offer = session.get("availabilityOffer")
     if lowered_message == "notify me" and current_state == "browsing" and offer:
         if offer["expiresAt"] > datetime.now(timezone.utc):
-            watch = {**offer, "expiresAt": datetime.now(timezone.utc) + timedelta(days=30)}
+            watch = {**offer, "expiresAt": datetime.now(timezone.utc) + timedelta(days=WATCH_LIFETIME_DAYS)}
             session_snapshot.reference.update({"availabilityOffer": None, "availabilityWatch": watch})
             return respond(conversation_text("stock-saved", offer["language"]), "conversation", is_translated=True)
     if offer:
