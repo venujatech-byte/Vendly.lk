@@ -104,6 +104,7 @@ from app.services.shopping_clarification import (
     scoped_listing_price, variant_detail_text, variant_question,
 )
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
+from app.services.shopping_private_history import is_legacy_private_payment_text
 from app.services.shopping_split_names import split_name_reference
 from app.services.shopping_specific_facts import (
     answer_specific_fact, is_pre_purchase_technical_question, requested_specific_fact,
@@ -3140,7 +3141,7 @@ AI_HISTORY_VERSION = 1
 
 
 def remembered_turns(session):
-    """The recent conversation, oldest first, for the model to read."""
+    """Versioned rolling conversation turns, before making a provider copy."""
     # Older workers can append checkout details without the new per-turn marker.
     return [
         turn for turn in (session.get("recentTurns") or [])
@@ -3428,6 +3429,19 @@ def _answer_chat_receipt_amount(database, session_reference, session, draft, mes
 _PRIVATE_CHAT_TEXT = re.compile(r"@|\bVD-[\w-]+|(?:\d[ +().-]*){8}", re.I)
 
 
+def model_conversation_history(session):
+    """Screen the full stored text before truncating the provider copy."""
+    safe = []
+    for turn in remembered_turns(session):
+        role, text = turn.get("role"), turn.get("text")
+        if (role not in {"customer", "assistant", "seller"} or not isinstance(text, str)
+                or _PRIVATE_CHAT_TEXT.search(text) or is_legacy_private_payment_text(text)):
+            continue
+        # Do not copy arbitrary fields from a historical record into a prompt.
+        safe.append({"role": role, "text": text[:200], "aiHistoryVersion": AI_HISTORY_VERSION})
+    return safe[-6:]
+
+
 @isolated_reply_locale
 def answer_public_message(database, session_id, provided_token, payload, *,
                           whatsapp_product_id=None, whatsapp_button=False):
@@ -3543,11 +3557,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
         g.whatsapp_shopping = whatsapp_shopping
         g.whatsapp_ai_deadline = monotonic() + 18 if shopping_ai_enabled else None
-    # Compact only the provider copy. Keep the full window for session writes.
-    conversation_history = [
-        {**turn, "text": turn["text"][:200]} for turn in remembered_turns(session)
-        if not _PRIVATE_CHAT_TEXT.search(turn.get("text", ""))
-    ][-6:]
+    conversation_history = model_conversation_history(session)
     save_chat_message(
         session_snapshot.reference,
         "customer",
