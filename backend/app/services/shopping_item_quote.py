@@ -3,7 +3,9 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
+from app.services.shopping_clarification import listing_topic, plain_text, single_default_price
 from app.services.shopping_item_money import listing_row_currency_matches
+from app.services.shopping_split_names import split_name_reference
 
 _SHIPPING = r"(?:delivery|shipping|courier|postage|parcel\s+charge|ඩිලිවරි|டெலிவரி)"
 _COST = r"(?:\s+(?:fees?|charges?|costs?))?"
@@ -39,6 +41,14 @@ _QUANTITY = (
 )
 _OPTION_NAME = re.compile(r"\b(?:variant|options?|sizes?|colou?rs?)\b", re.I)
 _OPTION_NEGATION = re.compile(r"\b(?:not|except|instead of|neme|nemei|nemeyi)\b|නෙවෙයි|வேண்டாம்", re.I)
+
+# Resolve the original card elsewhere. For an implicit Standard price, the
+# entire remaining wording must still be one clean price-only question.
+_ORDINAL_CARD = re.compile(
+    r"\b(?:(?:first|second|third|fourth|[1-9]\d?(?:st|nd|rd|th)) (?:card|item|one)|card #?[1-9]\d?)"
+    r"(?: (?:on|in|from) (?:(?:this|the|that) )?(?:(?:earlier|previous|current|latest) )?list"
+    r"| you (?:just )?showed(?: me)?)?\b",
+)
 
 
 @dataclass(frozen=True)
@@ -117,15 +127,57 @@ def _money_text(value):
     return f"LKR {rupees:,}.{cents:02d}"
 
 
-def item_quote_text(product, question, quantity_limit, *, currency="LKR"):
+def _legacy_standard_option(product, wording, bound_reference):
+    """Price only one complete request for the already resolved Standard row."""
+    if not single_default_price(product) or product.get("status", "active") != "active":
+        return None, None
+    row, = product["variants"]
+    if row.get("status", "active") != "active":
+        return None, None
+    if bound_reference == "split":
+        split = split_name_reference(wording, (product,))
+        phrase = split.phrase if split else None
+    else:
+        ordinal = _ORDINAL_CARD.search(plain_text(wording))
+        phrase = ordinal[0] if ordinal else None
+    if not phrase:
+        return None, None
+
+    # Mask the bound title/list slot first: a product title can itself contain
+    # "Standard" or the SKU. Strip only this row's exact selectors afterwards.
+    text, marker = plain_text(wording), "vendlyquoteditem"
+    if marker in text:
+        return None, None
+    text, found = re.subn(r"(?<!\w)" + re.escape(plain_text(phrase)) + r"(?!\w)", marker, text)
+    if found != 1:
+        return None, None
+    selectors = [r"(?:standard(?: (?:option|variant|size))?|(?:option|variant|size) standard)"]
+    sku = row.get("sku")
+    if isinstance(sku, str) and sku.strip():
+        selectors.append(r"(?:sku\s*[:#]?\s*)?" + re.escape(plain_text(sku)))
+    text, named = re.subn(r"(?<!\w)(?:" + "|".join(selectors) + r")(?!\w)", " ", text)
+    if listing_topic(text.strip(" ,;:"), marker, item_price=True)[0] != "price":
+        return None, None  # Unknown or conflicting size, shade, SKU, or purchase wording.
+    if not named and any(record.get(field) for record in (product, row)
+                         for field in ("colourName", "colorName", "colourHex")):
+        return None, None
+    return row, row.get("size") if named else None
+
+
+def item_quote_text(product, question, quantity_limit, *, currency="LKR", bound_reference=None):
     """Return (translation key, grounded values); never create cart/order state."""
     if product is None:
         return "item-quote-product", {}
     wording = _strip_labels(question.wording, (product["name"], product.get("shortCode")))
-    option = _quote_option(product, wording)
+    variants = product.get("variants") or []
+    if (bound_reference in {"ordinal", "split"} and not product.get("hasSizes") and len(variants) == 1
+            and plain_text(variants[0].get("size") or "") == "standard"):
+        option, label = _legacy_standard_option(product, question.wording, bound_reference)
+    else:
+        option = _quote_option(product, wording)
+        label = option.get("size") if option is not None and option is not product else None
     if option is None:
         return "item-quote-option", {"product": product["name"]}
-    label = option.get("size") if option is not product else None
     product_name = f"{product['name']} · {label}" if label else product["name"]
     wording = _strip_labels(wording, (label, option.get("sku")))
     quantities = {match["count"] for pattern in _QUANTITY for match in pattern.finditer(wording)}

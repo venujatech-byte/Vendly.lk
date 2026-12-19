@@ -4963,14 +4963,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     if item_quote and not listing_repair:
         candidates = exact_product_mentions(item_quote.wording, products)
+        bound_reference = None
         if not candidates and (ordinal_listing or split_listing):
             candidates = [direct_listing]
+            bound_reference = "ordinal" if ordinal_listing else "split"
         if not candidates and re.match(r"(?:meka|meke|this(?: one| item)?)\b", item_quote.wording.lstrip(), re.I):
             selected = session.get("selectedProductId") or session.get("productId")
             candidates = [item for item in products if item["id"] == selected]
         item = candidates[0] if len(candidates) == 1 else None
         reply_key, reply_values = item_quote_text(
             item, item_quote, CHAT_LINE_QUANTITY_LIMIT, currency=catalogue_price_currency(business, item),
+            bound_reference=bound_reference,
         )
         reply_locale = preferred_locale or item_quote.locale
         language = coarse_language(reply_locale)
