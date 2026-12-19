@@ -85,6 +85,7 @@ from app.services.courier_service import (
     recommend_couriers,
 )
 from app.services.delivery_fee_prerequisites import fee_prerequisite_question, fee_prerequisite_reply
+from app.services.frame_tabletop_stand import frame_stand_question, frame_stand_reply
 from app.services.operations_service import sync_ai_failure_notification
 from app.services.numbers import non_negative_integer
 from app.services.shopping_parcel_estimate import (
@@ -4626,6 +4627,28 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                               remember_for_ai=False)
             save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
                               session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") == "active"
+            and not (session.get("aiPaused") or session.get("orderId") or session.get("orderIds")
+                     or session.get("checkoutQuote") or receipt_draft or parcel_estimate or existing_order_number
+                     or private_input or private_reply or payment_purchase or whatsapp_button or whatsapp_product_id
+                     or payload.get("overviewProductId") or payload.get("productCode"))
+            and (stand_question := frame_stand_question(message))):
+        catalogue = money_catalog or session_catalog(database, session)
+        target = stand_question.target(catalogue["products"], session)
+        if target or stand_question.is_frame_reference():
+            # A question about an included or separately sold stand is not a
+            # request to buy the frame or choose a previously selected option.
+            locale = turn_reply_locale() or stand_question.locale
+            reply = frame_stand_reply(
+                target, locale, refers_to_current_frame=stand_question.refers_to_current_frame,
+            )
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                              remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
             return {"message": reply, **metadata, "readOnlyMenu": True}
 
     conversation_history = model_conversation_history(session)
