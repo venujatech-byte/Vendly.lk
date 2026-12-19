@@ -80,6 +80,7 @@ from app.services.public_catalog_service import (
     get_public_store,
     public_product,
 )
+from app.services.public_order_payment_read import asks_order_payment_status, order_payment_message
 from app.services.text import optional_text, required_text, word_characters
 from app.services.review_service import (
     list_public_product_reviews,
@@ -586,6 +587,30 @@ def order_information_message(order):
         )
     parts.append("Ask me about this order, or say 'another order' to shop again.")
     return " ".join(parts)
+
+
+def linked_order_payment_reply(database, reference, session, message):
+    # The session already passed the normal token/verified-owner check. Only
+    # its recorded order IDs are read; a supplied reference cannot expand them.
+    numbers = {match.group(1).replace(" ", "-").upper() for match in ORDER_NUMBER_PATTERN.finditer(message)}
+    order = None
+    if len(numbers) == 1:
+        order = session_order_by_number(database, session, next(iter(numbers)))
+    elif not numbers:
+        snapshot = (database.collection("businesses").document(session["businessId"])
+                    .collection("orders").document(session["orderId"]).get())
+        if snapshot.exists:
+            order = snapshot.to_dict()
+
+    language = conversation_language(message, session.get("language", "en"), allow_ai=False)
+    reply_language = shopping_reply_language(language, message)
+    reply = order_payment_message(order, reply_language)
+    metadata = {"action": "show-order-info", "language": language, "state": session["state"]}
+    # Keep these private turns visible in the authorized chat only, not in the
+    # reusable provider context. Do not change cart, checkout, or order state.
+    save_chat_message(reference, "customer", message, session=session, remember_for_ai=False)
+    save_chat_message(reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
+    return {**metadata, "message": reply, "product": None, "products": [], "cart": session.get("cart", [])}
 
 
 def customer_order_edit_message(business, order_number):
@@ -3464,6 +3489,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         raise ApiError("validation_error", str(error), 422) from error
 
     receipt_draft = session.get("paymentReceiptDraft")
+    if (session.get("state") == "completed" and session.get("orderId") and not session.get("aiPaused")
+            and not (whatsapp_button or whatsapp_product_id or is_cancel_order_request(message))
+            and asks_order_payment_status(message)):
+        return linked_order_payment_reply(database, session_snapshot.reference, session, message)
     if (receipt_draft and session.get("state") == "completed" and receipt_draft["orderId"] == session.get("orderId")
             and not is_cancel_order_request(message) and not is_order_enquiry(message)):
         return _answer_chat_receipt_amount(database, session_snapshot.reference, session, receipt_draft, message)
