@@ -168,6 +168,7 @@ from app.services.shopping_variant_choice import (
     matching_variant_sku, matching_variant_sku_pair, variant_choice_locale, variant_choice_reply,
     variant_identity_prompt, variant_listing_prompt, variant_request,
 )
+from app.services.branch_pickup_reply import branch_pickup_locale, branch_pickup_question, branch_pickup_reply
 from app.services.shop_pickup_feasibility import pickup_feasibility_text, pickup_reply_locale, pickup_request_kind
 from app.services.shown_price_rank import (
     has_current_rank_only, named_price_categories, rank_member_count, shown_price_direction,
@@ -3776,6 +3777,28 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                    and not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id
                             or payload.get("overviewProductId") or is_cancel_order_request(message))
                    else None)
+    if (current_state in {"browsing", "clarifying-scope", "quoting-district"}
+            and session.get("status") != "completed" and pickup_kind not in {"action", "ready", "carrier"}
+            and not (session.get("aiPaused") or transfer_question or policy_question or private_input or private_reply
+                     or existing_order_number or receipt_draft or parcel_estimate or session.get("orderId")
+                     or session.get("orderIds") or whatsapp_button or whatsapp_product_id
+                     or payload.get("overviewProductId") or payload.get("productCode")
+                     or is_cancel_order_request(message))
+            and (branch_axes := branch_pickup_question(message))):
+        # Ask about the named public branch only. Do not show the shop's
+        # general map/address or load anything from a customer's order.
+        terms = (session_catalog(database, session)["business"].get("storefrontPolicyAnswers") or {}).get("openingHours")
+        locale = turn_reply_locale() or branch_pickup_locale(
+            message, session.get("replyLocale") or session.get("language", "en"),
+        )
+        reply = branch_pickup_reply(message, branch_axes, terms, locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message,
+                          session=session, remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                          session=session, remember_for_ai=False)
+        return {"message": reply, **metadata, "readOnlyMenu": True}
+
     if pickup_kind and (pickup_kind != "information" or not (transfer_question or policy_question)):
         # The counter is sometimes just the setting for a payment-policy
         # question. Keep that on its established, separate read-only route.
