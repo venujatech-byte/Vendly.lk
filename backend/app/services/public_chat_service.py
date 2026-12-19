@@ -66,6 +66,9 @@ from app.services.courier_service import (
 )
 from app.services.operations_service import sync_ai_failure_notification
 from app.services.numbers import non_negative_integer
+from app.services.shopping_parcel_estimate import (
+    MAX_ESTIMATE_KG, parcel_estimate_request, parcel_fee_label, parcel_weight_label,
+)
 from app.services.order_service import (
     can_report_chat_transfer,
     add_items_to_order,
@@ -3541,6 +3544,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     current_state = session.get("state", "browsing")
     private_reply = current_state in PRIVATE_REPLY_STATES or current_state.startswith("editing-draft-")
     private_input = bool(_PRIVATE_CHAT_TEXT.search(message))
+    parcel_estimate = None
+    if (current_state in {"browsing", "quoting-district"} and session.get("status") != "completed"
+            and not (private_reply or private_input or session.get("orderId") or
+                     payload.get("overviewProductId") or whatsapp_button or whatsapp_product_id or
+                     is_cancel_order_request(message))):
+        parcel_estimate = parcel_estimate_request(message)
     is_meta_chat = session.get("channel") in META_CHAT_CHANNELS
     whatsapp_webhook = is_meta_chat and has_request_context() and getattr(g, "whatsapp_pilot", False)
     shopping_ai_enabled = whatsapp_webhook and (
@@ -3572,7 +3581,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         "customer",
         message,
         session=session,
-        remember_for_ai=not (private_reply or private_input),
+        remember_for_ai=not (private_reply or private_input or parcel_estimate),
     )
 
     if session.get("aiPaused", False):
@@ -3591,6 +3600,33 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "state": session.get("state", "browsing"),
             "aiPaused": True,
         }
+    if parcel_estimate:
+        # The supplied weight and any named district belong only to this
+        # advisory message, not the current basket, saved address, checkout
+        # or the provider's conversation memory.
+        locale = parcel_estimate.locale
+        action = "show-delivery-quote"
+        if parcel_estimate.weight_grams is None:
+            reply = conversation_text("parcel-estimate-weight", locale, limit=MAX_ESTIMATE_KG)
+        elif parcel_estimate.district is None:
+            reply = conversation_text("parcel-estimate-district", locale,
+                                      weight=parcel_weight_label(parcel_estimate.weight_grams))
+        else:
+            district = district_display_name(parcel_estimate.district)
+            quote = delivery_quote(database, session["businessId"], district, parcel_estimate.weight_grams)
+            amount = quote.get("deliveryFeeMinor") if quote else None
+            if type(amount) is not int or amount < 0:
+                reply = conversation_text("parcel-estimate-unavailable", locale, district=district)
+            else:
+                reply = conversation_text("parcel-estimate-amount", locale, district=district,
+                                          weight=parcel_weight_label(parcel_estimate.weight_grams),
+                                          amount=parcel_fee_label(amount))
+        language = "si" if locale == "si-Latn" else locale
+        metadata = {"action": action, "state": current_state, "language": language}
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                          session=session, remember_for_ai=False)
+        return {"message": reply, **metadata}
+
     started = monotonic()
     usage = {"calls": 0, "failed": 0, "tokens": 0, "microUSD": 0, "unpriced": 0}
     if has_request_context():

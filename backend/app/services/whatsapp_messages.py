@@ -357,6 +357,29 @@ CONVERSATION_TEXT = {
     "collecting-delivery-note": ("Send a delivery note or type 'skip'.",
                                  "Delivery note එකක් තියෙනවා නම් එවන්න. නැත්නම් 'skip' කියලා එවන්න.",
                                  "டெலிவரிக் குறிப்பை அனுப்புங்கள் அல்லது 'skip' என அனுப்புங்கள்."),
+    "parcel-estimate-weight": (
+        "What packed weight should I assume? Send one weight from 1 g to {limit} kg, precise to a whole gram.",
+        "ඇසුරුමත් එක්ක කොච්චර බරක් කියලා හිතන්නද? ග්‍රෑම් 1ත් කිලෝ {limit}ත් අතර එක බරක් සම්පූර්ණ ග්‍රෑම්වලින් එවන්න.",
+        "பொதியுடன் எவ்வளவு எடையாக எடுத்துக்கொள்ள வேண்டும்? 1 கிராம் முதல் {limit} கிலோ வரை ஓர் எடையை முழு கிராம்களில் அனுப்புங்கள்.",
+    ),
+    "parcel-estimate-district": (
+        "Which one district should I price for an assumed {weight} parcel? Send the district and weight together.",
+        "{weight} කියලා හිතුවොත් ගාස්තුව බලන්න ඕන මොන දිස්ත්‍රික්කයටද? එක දිස්ත්‍රික්කයක් බරත් එක්ක එවන්න.",
+        "{weight} பொதிக்கு எந்த ஒரு மாவட்டத்திற்கான கட்டணத்தைப் பார்க்க வேண்டும்? மாவட்டத்தையும் எடையையும் சேர்த்து அனுப்புங்கள்.",
+    ),
+    "parcel-estimate-unavailable": (
+        "I can’t confirm a courier rate for {district}, so I can’t give a delivery estimate.",
+        "{district} සඳහා courier ගාස්තුව තහවුරු කරන්න බැහැ. ඒ නිසා delivery ඇස්තමේන්තුවක් දෙන්න බැහැ.",
+        "{district} பகுதிக்கான கூரியர் கட்டணத்தை உறுதிப்படுத்த முடியவில்லை. அதனால் டெலிவரி மதிப்பீட்டைத் தர முடியாது.",
+    ),
+    "parcel-estimate-amount": (
+        "Assuming a {weight} packed parcel, estimated delivery to {district} is {amount}. "
+        "Checkout uses the shop’s recorded parcel weight, so the final fee may differ.",
+        "ඇසුරුමත් එක්ක {weight} කියලා හිතුවොත්, {district} සඳහා delivery ඇස්තමේන්තුව {amount}. "
+        "Checkout එකේදී කඩෙන් සටහන් කළ බර යොදන නිසා අවසාන ගාස්තුව වෙනස් වෙන්න පුළුවන්.",
+        "பொதியுடன் {weight} என்று எடுத்துக்கொண்டால், {district} டெலிவரி மதிப்பீடு {amount}. "
+        "கடை பதிவு செய்த எடையே checkout-இல் பயன்படுத்தப்படும்; இறுதிக் கட்டணம் மாறலாம்.",
+    ),
     "choosing-payment": ("How would you like to pay?", "කොහොමද ගෙවන්න කැමති?", "எப்படி பணம் செலுத்த விரும்புகிறீர்கள்?"),
 }
 
@@ -438,6 +461,10 @@ ROMANIZED_SHOP_TEXT = {
     "out-of-stock": "{product} eka dan stock na.",
     "price": "{product} eka {amount}.",
     "price-from": "{product} eka {amount} idan thiyenawa.",
+    "parcel-estimate-weight": "Pack karapu bara kochcharada kiyala hithannada? 1 g idan {limit} kg wenakan ekama weight ekak ewanna.",
+    "parcel-estimate-district": "{weight} kiyala hithuwoth mona district ekatada? Ekama district ekai parcel weight ekai ekata ewanna.",
+    "parcel-estimate-unavailable": "{district} walata courier charge eka confirm karanna ba. Delivery estimate ekak kiyanna ba.",
+    "parcel-estimate-amount": "Pack karapu parcel eka {weight} kiyala hithuwoth, {district} walata delivery estimate eka {amount}. Checkout eke shop eken dala thiyena weight eka use karana nisa final fee eka wenas wenna puluwan.",
     "warranty": "Listing eke masa {months}ka warranty ekak sadahan wela thiyenawa.",
 }
 
