@@ -81,6 +81,7 @@ from app.services.courier_service import (
     normalize_district,
     recommend_couriers,
 )
+from app.services.delivery_fee_prerequisites import fee_prerequisite_question, fee_prerequisite_reply
 from app.services.operations_service import sync_ai_failure_notification
 from app.services.numbers import non_negative_integer
 from app.services.shopping_parcel_estimate import (
@@ -4587,6 +4588,26 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
                           remember_for_ai=False)
         return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") == "active"
+            and not (session.get("aiPaused") or session.get("orderId") or session.get("orderIds")
+                     or session.get("checkoutQuote") or receipt_draft or parcel_estimate or existing_order_number
+                     or private_input or private_reply or payment_purchase or whatsapp_button or whatsapp_product_id
+                     or payload.get("overviewProductId") or payload.get("productCode")
+                     or is_delivery_time_question(message))
+            and (prerequisite := fee_prerequisite_question(message))):
+        catalogue = money_catalog or session_catalog(database, session)
+        if prerequisite.matches_catalogue(catalogue["products"]):
+            # Explain what an estimate needs; don't start a pending quote that
+            # could use a previously selected item as its weight/price basis.
+            locale = turn_reply_locale() or prerequisite.locale
+            reply = fee_prerequisite_reply(locale)
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                              remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
 
     conversation_history = model_conversation_history(session)
     save_chat_message(
