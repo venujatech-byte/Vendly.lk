@@ -72,6 +72,7 @@ def test_explicit_purchase_and_checkout_still_advance_the_preexisting_flow(chat)
 def test_hypothetical_fractional_quantity_is_a_read_only_localized_question():
     from app.services.public_checkout_help import checkout_quantity_help_locale
     assert checkout_quantity_help_locale("Order 1.5 units") is None
+    assert checkout_quantity_help_locale("If I order 1,500 items, what is the quote?") is None
     assert checkout_quantity_help_locale("What happens if I enter 1.5 units without placing an order?") == "en"
     from scripts.replay_lk_storefront import Replay, SESSION_DOC
     fixture = {"business": {"name": "Test shop"}, "products": [], "facts": {"quantity": "Whole number required"}}
@@ -87,3 +88,12 @@ def test_hypothetical_fractional_quantity_is_a_read_only_localized_question():
         assert answer["passed"], answer
         assert route.store.documents[SESSION_DOC]["state"] == "browsing"
         assert route.store.documents[SESSION_DOC]["cart"] == []
+
+
+
+def test_checkout_help_follows_a_reply_language_without_swallowing_cart_commands(chat):
+    reply = chat.say("Reply in Tamil: Explain the checkout steps without placing an order.")
+    assert reply["readOnlyCheckoutHelp"] and reply["language"] == "ta"
+    assert "இறுதி ஒப்புதல்" in reply["message"] and not chat.cart
+    reply = chat.say("Reply in Tamil: Please add one GM2 Pro Earbuds to my cart. Explain the checkout steps.")
+    assert not reply.get("readOnlyCheckoutHelp")

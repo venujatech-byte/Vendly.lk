@@ -3470,10 +3470,13 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         raise ApiError("validation_error", str(error), 422) from error
 
     if not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")):
-        quantity_help = checkout_quantity_help_locale(message)
-        if help_locale := (quantity_help or checkout_help_locale(message)):
+        help_request = parse_reply_request(message)
+        help_prompt = help_request.question or message
+        quantity_help = checkout_quantity_help_locale(help_prompt)
+        if detected_help_locale := (quantity_help or checkout_help_locale(help_prompt)):
             # A request to explain checkout is not permission to accept form
             # details, reconcile a submitted basket or advance a draft.
+            help_locale = help_request.locale or detected_help_locale
             reply = (CHECKOUT_QUANTITY_HELP if quantity_help else CHECKOUT_HELP)[help_locale]
             language = "si" if help_locale == "si-Latn" else help_locale
             metadata = {"action": "conversation", "state": session.get("state", "browsing"), "language": language}

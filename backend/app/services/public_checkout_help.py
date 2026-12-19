@@ -58,9 +58,13 @@ _SINGLISH_HELP = re.compile(
 )
 
 
+# A comma followed by 3 digits can be normal grouping in a bulk quantity.
+# Do not tell shoppers that "1,500 items" are a fractional count.
+_FRACTIONAL_COUNT = r"\d{1,7}(?:\.\d{1,5}|,\d{1,2})(?![\d.,])"
 _QUANTITY_FRACTION = re.compile(
-    r"(?<![\w.,])\d{1,7}[.,]\d{1,5}\s*(?:units?|items?|pieces?|qty|ඒකක|අයිටම්|அலகு(?:கள்)?|எண்ணிக்கை)(?=$|[\s.?!,])"
-    r"|(?:quantity|qty|pramanaya|ප්‍රමාණය|எண்ணிக்கை)\s*[:=]?\s*\d{1,7}[.,]\d{1,5}(?![\d.,])",
+    r"(?<![\w.,])" + _FRACTIONAL_COUNT
+    + r"\s*(?:units?|items?|pieces?|qty|ඒකක|අයිටම්|அலகு(?:கள்)?|எண்ணிக்கை)(?=$|[\s.?!,])"
+    + r"|(?:quantity|qty|pramanaya|ප්‍රමාණය|எண்ணிக்கை)\s*[:=]?\s*" + _FRACTIONAL_COUNT,
     re.I,
 )
 _TAMIL_QUANTITY_HELP = re.compile(r"தந்தால்|குறைத்தோ|கூட்டியோ|முழு எண்|ஆர்டர் செய்யாமல்|ஆர்டர் செய்யாதீர்கள்")
