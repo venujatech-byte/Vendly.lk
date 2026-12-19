@@ -68,8 +68,9 @@ import CustomerAccountModal from "../components/CustomerAccountModal";
 import StorefrontInstructionsModal from "../components/StorefrontInstructionsModal";
 import { useAuth } from "../context/authContextValue";
 import {
-  activeCheckoutQuote, chatSessionStorageKey, chatCartFromSummary, checkoutButtonOptions,
-  checkoutMessageFields, sameChatReply,
+  chatSessionStorageKey, chatCartFromSummary, checkoutBasketKey, checkoutBasketMatches, checkoutButtonOptions,
+  checkoutCartIsSupplied, checkoutHistoryCard, checkoutMessageFields, checkoutQuoteControls, checkoutScope,
+  checkoutSessionIsRestored, pendingChatPostIsCurrent, sameChatReply,
 } from "../services/storefrontChat";
 import { useChatSessionRecovery } from "../hooks/useChatSessionRecovery";
 import { claimPublicChatSession } from "../services/publicService";
@@ -230,10 +231,32 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   const [session, setSession] = useState(null);
   // Persist renewed credentials under the same account/store key without clearing history.
   const sessionStorageKey = chatSessionStorageKey(storeCode, activeProductCode, user, business?.id);
-  const runChatRequest = useChatSessionRecovery(session, user, sessionStorageKey, (renewed) => {
+  const browserCheckoutScope = checkoutScope(sessionStorageKey, session);
+  const checkoutScopeRef = useRef(browserCheckoutScope);
+  checkoutScopeRef.current = browserCheckoutScope;
+  const chatRoute = JSON.stringify([sessionStorageKey, linkType, storeCode, activeProductCode]);
+  const chatRouteRef = useRef(chatRoute);
+  chatRouteRef.current = chatRoute;
+  const checkoutRead = useRef(0);
+  const pendingChatPost = useRef(null);
+  function isCurrentChatPost(post) {
+    return pendingChatPostIsCurrent(post, pendingChatPost.current, chatRouteRef.current, checkoutScopeRef.current);
+  }
+  const [checkoutAuthority, setCheckoutAuthority] = useState(null);
+  const [checkoutRecoveryScope, setCheckoutRecoveryScope] = useState("");
+  const liveCheckoutAuthority = checkoutAuthority?.scope === browserCheckoutScope ? checkoutAuthority : null;
+  function acceptChatRenewal(renewed) {
+    if (chatRouteRef.current !== chatRoute || session?.sessionId !== renewed.sessionId) return;
+    const post = pendingChatPost.current;
+    if (isCurrentChatPost(post) && post.sessionId === renewed.sessionId) {
+      // The recovery hook already verified this is the same authorized chat.
+      post.scopes.add(checkoutScope(sessionStorageKey, renewed));
+    }
     localStorage.setItem(sessionStorageKey, JSON.stringify(renewed));
-    setSession(renewed);
-  });
+    setSession((current) => chatRouteRef.current === chatRoute && current?.sessionId === renewed.sessionId
+      ? renewed : current);
+  }
+  const runChatRequest = useChatSessionRecovery(session, user, chatRoute, acceptChatRenewal);
   // Wait for server ownership metadata before attaching the private chat listener.
   const [realtimeChatKey, setRealtimeChatKey] = useState("");
   const [messages, setMessages] = useState([]);
@@ -258,8 +281,15 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   // took the whole page down the moment it opened.
   const text = storefrontText(chatLanguage);
   const [cart, setCart] = useState([]);
+  const browserCartRef = useRef(cart);
+  browserCartRef.current = cart;
   // Untouched shared carts stay on the server until the customer edits them locally.
   const cartEditedRef = useRef(false);
+  const cartEditVersion = useRef(0);
+  function markBrowserCartEdited() {
+    cartEditedRef.current = true;
+    cartEditVersion.current += 1;
+  }
   const [customer, setCustomer] = useState(EMPTY_CUSTOMER);
   const [activeView, setActiveView] = useState(getInitialView);
   const [theme, setTheme] = useState(getInitialTheme);
@@ -462,6 +492,105 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
     }
   }, [user]);
 
+  function retireChatPost() {
+    const post = pendingChatPost.current;
+    pendingChatPost.current = null;
+    if (post && !post.done) setIsSending(false);
+  }
+
+  useEffect(() => {
+    const post = pendingChatPost.current;
+    if (post && !isCurrentChatPost(post)) retireChatPost();
+  }, [chatRoute, browserCheckoutScope]);
+
+  useEffect(() => () => {
+    // In-flight completions must not speak or update after unmount.
+    pendingChatPost.current = null;
+    checkoutRead.current += 1;
+  }, []);
+
+  async function refreshCheckoutQuote(snapshot, { report = false } = {}) {
+    if (!snapshot?.sessionId || !snapshot.sessionToken || chatRouteRef.current !== chatRoute) return;
+    const initialScope = checkoutScope(sessionStorageKey, snapshot);
+    try {
+      // Account/store changes can render briefly with the previous session.
+      // Do not use a token restored from another storage context.
+      const saved = JSON.parse(localStorage.getItem(sessionStorageKey) || "null");
+      if (initialScope !== checkoutScopeRef.current
+          || !checkoutSessionIsRestored(sessionStorageKey, snapshot, saved)) return;
+    } catch {
+      return;
+    }
+    const operation = ++checkoutRead.current;
+    try {
+      const { active, history } = await runChatRequest(snapshot, async (usable) => ({
+        active: usable,
+        history: await getPublicChatMessages(usable.sessionId, usable.sessionToken, { limit: 25, checkout: true }),
+      }));
+      const scope = checkoutScope(sessionStorageKey, active);
+      const isCurrentRead = () => checkoutRead.current === operation
+        && checkoutScopeRef.current === scope && chatRouteRef.current === chatRoute;
+      if (!isCurrentRead()) return;
+      const status = history.checkout;
+      const revision = status?.quoteRevision || null;
+      const basket = status?.basket || null;
+      setCheckoutAuthority((prior) => isCurrentRead() ? { scope, revision, basket } : prior);
+      if (status?.state) {
+        setSession((current) => isCurrentRead() && checkoutScope(sessionStorageKey, current) === scope
+          ? { ...current, state: status.state } : current);
+      }
+      const matchingCard = checkoutHistoryCard(history);
+      const cachedCard = (messagesCacheRef.current.get(active.sessionId) || []).findLast((message) =>
+        revision && message.role === "assistant" && message.action === "confirm-order"
+          && message.checkoutQuoteRevision === revision);
+      if (matchingCard || cachedCard) {
+        const shownItems = matchingCard?.cartSummary || cachedCard?.cartSummary;
+        if (!cartEditedRef.current && Array.isArray(shownItems)) {
+          setCart((previous) => isCurrentRead() && !cartEditedRef.current
+            ? chatCartFromSummary(shownItems, previous, products) : previous);
+        }
+        setMessages((previous) => {
+          if (!isCurrentRead()) return previous;
+          const matched = previous.findLastIndex((message) => revision && message.checkoutQuoteRevision === revision);
+          const card = { ...matchingCard, ...cachedCard, checkoutQuoteRejected: false };
+          const next = matched >= 0
+            ? previous.map((message, index) => index === matched
+              ? { ...card, ...message, checkoutQuoteRejected: false } : message)
+            : [...previous, card];
+          messagesCacheRef.current.set(active.sessionId, next);
+          saveMessagesToSession(active.sessionId, next);
+          return next;
+        });
+      }
+      if (history.hasMore) setHasMoreMessages((value) => isCurrentRead() ? true : value);
+      if (report) {
+        setCheckoutRecoveryScope((prior) => isCurrentRead() ? (matchingCard || cachedCard ? "" : scope) : prior);
+        const editsDiffer = revision && cartEditedRef.current && !checkoutBasketMatches(browserCartRef.current, basket);
+        let message = "There’s no current checkout quote to confirm. This refresh didn’t place an order.";
+        if (editsDiffer) {
+          message = "Your edits are still here. They don’t match the saved quote, and this refresh didn’t place an order.";
+        } else if (matchingCard || cachedCard) {
+          message = "Latest checkout quote loaded. Review it before confirming. This refresh didn’t place an order.";
+        } else if (status?.state === "completed") {
+          message = "This checkout is already complete. This refresh didn’t place another order.";
+        } else if (revision) {
+          message = "The current quote is not in the latest messages. Load older history to review it.";
+        }
+        setErrorMessage((prior) => isCurrentRead() ? message : prior);
+      }
+    } catch {
+      if (report && checkoutRead.current === operation && checkoutScopeRef.current === initialScope
+          && chatRouteRef.current === chatRoute) {
+        setCheckoutRecoveryScope(initialScope);
+        setErrorMessage("I couldn’t load the latest quote. Try loading it again to check before placing an order.");
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (browserCheckoutScope) void refreshCheckoutQuote(session);
+  }, [browserCheckoutScope]);
+
   async function loadOlderChatMessages() {
     if (!session?.sessionId || !session?.sessionToken || isLoadingOlderMessages) return;
     setIsLoadingOlderMessages(true);
@@ -478,6 +607,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         text: message.message,
         action: message.metadata?.action,
         ...checkoutMessageFields(message.metadata),
+        cartSummary: message.metadata?.cartSummary,
         imageUrl: message.metadata?.imageUrl,
         privateAttachment: message.metadata?.privateAttachment,
         paymentRequest: message.metadata?.paymentRequest,
@@ -765,13 +895,14 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   }, [theme]);
 
   useEffect(() => {
-    const { orderId, sessionId, state } = session || {};
-    if (!orderId) return;
+    const { orderId, sessionId, sessionToken, state } = session || {};
+    if (!sessionId || !state) return;
 
-    // Restore the active payment form when the customer reloads this chat.
+    // A first guest checkout has no orderId yet. Keep its state, but never
+    // promote a persisted card to live authority before the server read.
     try {
       const saved = JSON.parse(localStorage.getItem(sessionStorageKey) || "null");
-      if (saved?.sessionId === sessionId) {
+      if (saved?.sessionId === sessionId && saved.sessionToken === sessionToken) {
         localStorage.setItem(sessionStorageKey, JSON.stringify({ ...saved, state, orderId }));
       }
     } catch {
@@ -953,7 +1084,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   function addToCart(product, variant) {
     if (!isAvailable(variant)) return;
 
-    cartEditedRef.current = true;
+    markBrowserCartEdited();
     setCart((current) => {
       const existing = current.find((item) => item.variantId === variant.id);
 
@@ -984,7 +1115,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   }
 
   function updateCartQuantity(variantId, amount) {
-    cartEditedRef.current = true;
+    markBrowserCartEdited();
     setCart((current) =>
       current
         .map((item) => {
@@ -999,16 +1130,18 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
     );
   }
 
-  async function ensureChatSession() {
-    if (session?.sessionId && session?.sessionToken) return session;
+  async function ensureChatSession(accept = () => true) {
+    if (session?.sessionId && session?.sessionToken) return accept(session) ? session : null;
     const newSession = await createPublicChatSession({
       storeCode: linkType === "store" ? storeCode : undefined,
       productCode: activeProductCode || undefined,
       language: savedChatLanguage(),
     });
-    setSession(newSession);
+    if (!accept(newSession)) return null;
+    setSession((current) => accept(newSession) ? newSession : current);
     if (newSession.sharedConversation && newSession.cartSummary && !cartEditedRef.current) {
-      setCart((current) => chatCartFromSummary(newSession.cartSummary, current, products));
+      setCart((current) => accept(newSession) && !cartEditedRef.current
+        ? chatCartFromSummary(newSession.cartSummary, current, products) : current);
     }
     const sessionKey = chatSessionStorageKey(storeCode, activeProductCode, user, business?.id);
     localStorage.setItem(sessionKey, JSON.stringify(newSession));
@@ -1062,10 +1195,45 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
     }
   }
 
+  function restoreCheckoutBasket(card) {
+    if (checkoutScopeRef.current !== browserCheckoutScope || chatRouteRef.current !== chatRoute) return;
+    const { quote, canRestore } = checkoutQuoteControls(
+      messages, session?.state, liveCheckoutAuthority?.revision, liveCheckoutAuthority?.basket,
+      browserCartRef.current, cartEditedRef.current,
+    );
+    if (!canRestore || card !== quote) return;
+    // The buyer explicitly chose to replace local edits, not to submit.
+    markBrowserCartEdited();
+    setCart((current) => checkoutScopeRef.current === browserCheckoutScope && chatRouteRef.current === chatRoute
+      ? chatCartFromSummary(card.cartSummary, current, products) : current);
+    setErrorMessage("");
+  }
+
   async function requestChatMessage(cleanMessage, overviewProductId, options = {}) {
-    if (!cleanMessage || isSending) return;
+    if (!cleanMessage || isSending || checkoutScopeRef.current !== browserCheckoutScope
+        || chatRouteRef.current !== chatRoute) return;
+    if (options.checkoutQuoteRevision && (
+      checkoutScopeRef.current !== browserCheckoutScope
+      || liveCheckoutAuthority?.revision !== options.checkoutQuoteRevision
+      || (cartEditedRef.current && !checkoutBasketMatches(browserCartRef.current, liveCheckoutAuthority.basket))
+    )) return;
+    const post = {
+      route: chatRoute, sessionId: session?.sessionId,
+      scopes: new Set([browserCheckoutScope]), done: false,
+    };
+    pendingChatPost.current = post;
+    ++checkoutRead.current;
+    let usedSession = null;
+    let sentCartVersion = cartEditVersion.current;
+    function acceptSession(active) {
+      if (!isCurrentChatPost(post) || (post.sessionId && post.sessionId !== active.sessionId)) return false;
+      post.sessionId = active.sessionId;
+      post.scopes.add(checkoutScope(sessionStorageKey, active));
+      return true;
+    }
 
     setMessages((current) => {
+      if (!isCurrentChatPost(post)) return current;
       const updated = [
         ...current,
         { role: "customer", text: cleanMessage },
@@ -1076,67 +1244,84 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
       }
       return updated;
     });
-    setMessageText("");
-    setIsSending(true);
-    setErrorMessage("");
+    setMessageText((current) => isCurrentChatPost(post) ? "" : current);
+    setIsSending((current) => isCurrentChatPost(post) ? true : current);
+    setErrorMessage((current) => isCurrentChatPost(post) ? "" : current);
 
     try {
-      const activeSession = await ensureChatSession();
+      const activeSession = await ensureChatSession(acceptSession);
+      if (!activeSession || !isCurrentChatPost(post)) return;
+      usedSession = activeSession;
       const userEmail = (!user?.isAnonymous && user?.email) ? user.email : "";
       const currentEmail = customer.email || userEmail || "";
-      const response = await runChatRequest(activeSession, (active) => sendPublicChatMessage(
-        active.sessionId,
-        active.sessionToken,
-        cleanMessage,
-        {
+      const response = await runChatRequest(activeSession, (active) => {
+        if (!isCurrentChatPost(post) || !post.scopes.has(checkoutScope(sessionStorageKey, active))) return null;
+        usedSession = active;
+        const pendingCart = browserCartRef.current;
+        if (options.checkoutQuoteRevision && cartEditedRef.current
+          && !checkoutBasketMatches(pendingCart, liveCheckoutAuthority?.basket)) return null;
+        sentCartVersion = cartEditVersion.current;
+        const sendCart = checkoutCartIsSupplied(
+          Boolean(options.checkoutQuoteRevision), active.sharedConversation, cartEditedRef.current,
+        );
+        return sendPublicChatMessage(active.sessionId, active.sessionToken, cleanMessage, {
           overviewProductId,
           ...(options.checkoutQuoteRevision ? { checkoutQuoteRevision: options.checkoutQuoteRevision } : {}),
-          ...(!activeSession.sharedConversation || cartEditedRef.current ? {
-            cart: cart.map((item) => ({ variantId: item.variantId, quantity: item.quantity })),
-          } : {}),
+          ...(sendCart ? { cart: pendingCart.map((item) => ({ variantId: item.variantId, quantity: item.quantity })) } : {}),
           productCode: activeProductCode || undefined,
           customerEmail: currentEmail,
-          customer: {
-            ...customer,
-            email: currentEmail,
-          },
-        },
-      ));
+          customer: { ...customer, email: currentEmail },
+        });
+      });
+
+      const responseScope = checkoutScope(sessionStorageKey, usedSession);
+      if (!response || !isCurrentChatPost(post) || !post.scopes.has(responseScope)) return;
+      ++checkoutRead.current;
+      if (response.checkoutQuoteRevision) {
+        setCheckoutAuthority((prior) => isCurrentChatPost(post) ? {
+          scope: responseScope, revision: response.checkoutQuoteRevision,
+          basket: checkoutBasketKey(response.cart || response.cartSummary),
+        } : prior);
+      } else if (response.checkoutQuoteInvalidated || response.state !== "awaiting-confirmation") {
+        setCheckoutAuthority((prior) => isCurrentChatPost(post) ? { scope: responseScope, revision: null } : prior);
+      }
+      setCheckoutRecoveryScope((prior) => isCurrentChatPost(post) ? "" : prior);
 
       if (response.customerDraft) {
-        setCustomer((current) => ({
+        setCustomer((current) => isCurrentChatPost(post) ? ({
           ...current,
           ...response.customerDraft,
           address: {
             ...current.address,
             ...response.customerDraft.address,
           },
-        }));
+        }) : current);
       }
 
+      const canApplyCart = () => isCurrentChatPost(post) && cartEditVersion.current === sentCartVersion;
       if (response.order) {
-        setConfirmedOrder(response.order);
-        setCart([]);
+        setConfirmedOrder((current) => isCurrentChatPost(post) ? response.order : current);
+        setCart((current) => canApplyCart() ? [] : current);
       } else if (response.cartSummary) {
-        // The chat can add items itself now ("mata GM2 pro dekak ona"), so the
-        // server's cart wins. Without this the added line stays invisible and
-        // the next message uploads the stale local cart over the top of it.
-        setCart((current) => chatCartFromSummary(response.cartSummary, current, products));
+        // Adopt the server's basket only if the buyer hasn't edited it since sending.
+        setCart((current) => canApplyCart()
+          ? chatCartFromSummary(response.cartSummary, current, products) : current);
       }
 
-      setSession((current) => ({
-        ...current,
-        state: response.state,
-        orderId: response.order?.id || current?.orderId,
-      }));
+      setSession((current) => (
+        isCurrentChatPost(post) && current?.sessionId === post.sessionId
+          && post.scopes.has(checkoutScope(sessionStorageKey, current))
+          ? { ...current, state: response.state, orderId: response.order?.id || current.orderId } : current
+      ));
       // The backend decided which language this conversation is in, including
       // for romanised Sinhala the browser cannot detect. Follow it.
       if (CHAT_LANGUAGE_TO_VOICE[response.language]) {
-        setChatLanguage(response.language);
-        setVoiceLanguage(CHAT_LANGUAGE_TO_VOICE[response.language]);
+        setChatLanguage((current) => isCurrentChatPost(post) ? response.language : current);
+        setVoiceLanguage((current) => isCurrentChatPost(post) ? CHAT_LANGUAGE_TO_VOICE[response.language] : current);
       }
       if (response.message) {
         setMessages((current) => {
+          if (!isCurrentChatPost(post)) return current;
           const list = current || [];
           const assistantMsg = {
             role: "assistant",
@@ -1172,24 +1357,33 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             updated = [...list, assistantMsg];
           }
 
-          if (activeSession?.sessionId) {
-            messagesCacheRef.current.set(activeSession.sessionId, updated);
-            saveMessagesToSession(activeSession.sessionId, updated);
+          if (post.sessionId) {
+            messagesCacheRef.current.set(post.sessionId, updated);
+            saveMessagesToSession(post.sessionId, updated);
           }
           return updated;
         });
         speakAssistantReply(response.message);
       }
     } catch (error) {
+      if (!isCurrentChatPost(post)) return;
       if (error.code === "checkout_quote_stale" && options.checkoutQuoteRevision) {
-        setMessages((previous) => previous.map((message) => (
+        const scope = checkoutScope(sessionStorageKey, usedSession);
+        if (!scope || !post.scopes.has(scope)) return;
+        setCheckoutAuthority((prior) => isCurrentChatPost(post) ? { scope, revision: null } : prior);
+        setMessages((previous) => isCurrentChatPost(post) ? previous.map((message) => (
           message.checkoutQuoteRevision === options.checkoutQuoteRevision
             ? { ...message, checkoutQuoteRejected: true } : message
-        )));
+        )) : previous);
+        setErrorMessage((prior) => isCurrentChatPost(post) ? error.message : prior);
+        setCheckoutRecoveryScope((prior) => isCurrentChatPost(post) ? scope : prior);
+        await refreshCheckoutQuote(usedSession, { report: true });
+      } else {
+        setErrorMessage((prior) => isCurrentChatPost(post) ? error.message : prior);
       }
-      setErrorMessage(error.message);
     } finally {
-      setIsSending(false);
+      post.done = true;
+      if (isCurrentChatPost(post)) setIsSending((current) => isCurrentChatPost(post) ? false : current);
     }
   }
 
@@ -1473,11 +1667,16 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
 
   async function handleResumeChat(chat) {
     if (!chat?.id) return;
+    if (session?.sessionId !== chat.id) retireChatPost();
     setIsAccountOpen(false);
     changeView("chatbot");
     try {
       setIsLoading(true);
       const resumedSession = await resumePublicChatSession(chat.id);
+      if (session?.sessionId !== resumedSession.sessionId) {
+        cartEditedRef.current = false;
+        setCart(chatCartFromSummary(resumedSession.cartSummary || [], [], products));
+      }
       setSession(resumedSession);
       const sessionKey = chatSessionStorageKey(storeCode, activeProductCode, user, business?.id);
       localStorage.setItem(sessionKey, JSON.stringify(resumedSession));
@@ -1493,6 +1692,7 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         text: message.message,
         action: message.metadata?.action,
         ...checkoutMessageFields(message.metadata),
+        cartSummary: message.metadata?.cartSummary,
         imageUrl: message.metadata?.imageUrl,
         privateAttachment: message.metadata?.privateAttachment,
         paymentRequest: message.metadata?.paymentRequest,
@@ -1835,6 +2035,12 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
         {errorMessage && (
           <div className="storefront-error" role="alert">
             <span>{errorMessage}</span>
+            {checkoutRecoveryScope && checkoutRecoveryScope === browserCheckoutScope && (
+              <button type="button" className="storefront-error-refresh" disabled={isSending}
+                onClick={() => refreshCheckoutQuote(session, { report: true })}>
+                Load latest quote
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setErrorMessage("")}
@@ -1893,6 +2099,11 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             cart={cart}
             customer={customer}
             chatState={session?.state || "browsing"}
+            checkoutQuoteRevision={liveCheckoutAuthority?.revision}
+            checkoutQuoteBasket={liveCheckoutAuthority?.basket}
+            cartEdited={cartEditedRef.current}
+            onReviewEditedBasket={() => setIsDraftOpen(true)}
+            onRestoreCheckoutBasket={restoreCheckoutBasket}
             chatOrderId={session?.orderId}
             chatLanguage={chatLanguage}
             messages={messages}
@@ -1922,11 +2133,10 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             onAddFromChat={addFromChat}
             onDecreaseItem={(variantId) => updateCartQuantity(variantId, -1)}
             onIncreaseItem={(variantId) => updateCartQuantity(variantId, 1)}
-            onRemoveItem={(variantId) =>
-              setCart((current) =>
-                current.filter((item) => item.variantId !== variantId),
-              )
-            }
+            onRemoveItem={(variantId) => {
+              markBrowserCartEdited();
+              setCart((current) => current.filter((item) => item.variantId !== variantId));
+            }}
             isDraftOpen={isDraftOpen}
             onCloseDraft={() => setIsDraftOpen(false)}
             onOpenCheckout={() => setIsCheckoutOpen(true)}
@@ -3319,6 +3529,11 @@ function ChatbotView({
   cart,
   customer,
   chatState,
+  checkoutQuoteRevision,
+  checkoutQuoteBasket,
+  cartEdited,
+  onReviewEditedBasket,
+  onRestoreCheckoutBasket,
   chatOrderId,
   chatLanguage,
   messages,
@@ -3355,7 +3570,9 @@ function ChatbotView({
   const text = storefrontText(chatLanguage);
   const listRef = useRef(null);
   const [isAwayFromLatest, setIsAwayFromLatest] = useState(false);
-  const currentQuote = activeCheckoutQuote(messages, chatState);
+  const { quote, actionable: currentQuote, mismatch, canRestore } = checkoutQuoteControls(
+    messages, chatState, checkoutQuoteRevision, checkoutQuoteBasket, cart, cartEdited,
+  );
   function sendQuoteAction(command, message) {
     if (!currentQuote || message !== currentQuote) return;
     return onQuickMessage(command, undefined, checkoutButtonOptions(command, message));
@@ -3691,7 +3908,8 @@ function ChatbotView({
                 {message.role === "assistant" &&
                   message.action === "confirm-order" && (
                     <div className="storefront-chat-confirmation">
-                      <strong>{message === currentQuote ? "Confirm order before submission" : "Previous checkout summary"}</strong>
+                      <strong>{message === currentQuote ? "Confirm order before submission"
+                        : message === quote ? "Saved checkout quote" : "Previous checkout summary"}</strong>
                       <ChatCartLines
                         lines={message.cartSummary || []}
                         chatLanguage={chatLanguage}
@@ -3709,6 +3927,21 @@ function ChatbotView({
                             .join(", ")}
                         </span>
                       </div>
+                      {message === quote && mismatch && (
+                        <div>
+                          <p>Your edits don’t match this saved quote. Reviewing or restoring the basket won’t place an order.</p>
+                          <div className="storefront-chat-confirmation__actions">
+                            <button type="button" disabled={isSending} onClick={onReviewEditedBasket}>
+                              Review my edited basket
+                            </button>
+                            {canRestore && (
+                              <button type="button" disabled={isSending} onClick={() => onRestoreCheckoutBasket(message)}>
+                                Replace my edits with the saved basket
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                       {message === currentQuote && (
                         <div className="storefront-chat-confirmation__actions">
                           <button

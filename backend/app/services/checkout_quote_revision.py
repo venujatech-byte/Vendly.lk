@@ -27,8 +27,7 @@ def new_checkout_quote(cart):
 def stale_checkout_quote():
     return ApiError(
         "checkout_quote_stale",
-        "That checkout card is no longer current. Review the latest quote, "
-        "or reply 'change order' to review checkout again.",
+        "That checkout card is no longer current. Load the latest quote to review it without placing an order.",
         409,
     )
 

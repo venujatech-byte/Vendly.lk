@@ -25,7 +25,7 @@ def assert_stale(client, store, revision, message="confirm order", **kwargs):
     before = deepcopy(store.documents)
     code, error = say(client, message, checkoutQuoteRevision=revision, **kwargs)
     assert (code, error["error"]["code"]) == (409, "checkout_quote_stale")
-    assert "latest quote" in error["error"]["message"]
+    assert "Load the latest quote" in error["error"]["message"]
     assert store.documents == before
 
 

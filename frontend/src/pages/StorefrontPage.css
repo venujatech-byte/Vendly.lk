@@ -422,6 +422,12 @@
   cursor: pointer;
 }
 
+.storefront-error .storefront-error-refresh {
+  flex: 0 0 auto;
+  color: inherit;
+  text-decoration: underline;
+}
+
 .storefront-page {
   width: min(1180px, calc(100% - 46px));
   margin: 0 auto;

@@ -51,8 +51,40 @@ export function checkoutMessageFields(source = {}) {
   };
 }
 
-export function activeCheckoutQuote(messages, state) {
-  if (state !== "awaiting-confirmation") return null;
+export function checkoutScope(key, session) {
+  return session?.sessionId && session?.sessionToken
+    ? JSON.stringify([key, session.sessionId, session.sessionToken])
+    : "";
+}
+
+export function pendingChatPostIsCurrent(post, livePost, route, scope) {
+  return Boolean(post && post === livePost && post.route === route && post.scopes.has(scope));
+}
+
+export function checkoutSessionIsRestored(key, active, saved) {
+  const scope = checkoutScope(key, active);
+  return Boolean(scope) && scope === checkoutScope(key, saved);
+}
+
+export function checkoutCartIsSupplied(versioned, shared, edited) {
+  return versioned ? edited : !shared || edited;
+}
+
+export function checkoutHistoryCard(history) {
+  const revision = history?.checkout?.quoteRevision;
+  if (!revision || history.checkout.state !== "awaiting-confirmation") return null;
+  const row = (history.messages || []).findLast((message) =>
+    message.role === "assistant" && message.metadata?.action === "confirm-order"
+      && message.metadata.checkoutQuoteRevision === revision);
+  return row ? {
+    id: row.id, role: row.role, text: row.message, action: row.metadata.action,
+    createdAt: row.createdAt, cartSummary: row.metadata.cartSummary,
+    ...checkoutMessageFields(row.metadata),
+  } : null;
+}
+
+export function activeCheckoutQuote(messages, state, revision) {
+  if (state !== "awaiting-confirmation" || !revision) return null;
   const invalidated = new Set();
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
@@ -65,10 +97,42 @@ export function activeCheckoutQuote(messages, state) {
       || ["checkout-delivery-unavailable", "order-confirmed"].includes(message.action)
       || (message.state && message.state !== "awaiting-confirmation")) return null;
     if (message.action === "confirm-order" && message.checkoutQuoteRevision) {
-      return message.checkoutQuoteRejected || invalidated.has(message.checkoutQuoteRevision) ? null : message;
+      return message.checkoutQuoteRevision !== revision || message.checkoutQuoteRejected
+        || invalidated.has(message.checkoutQuoteRevision) ? null : message;
     }
   }
   return null;
+}
+
+export function checkoutBasketKey(lines) {
+  if (!Array.isArray(lines)) return null;
+  const entries = new Map();
+  for (const line of lines) {
+    const { variantId, quantity } = line || {};
+    if (typeof variantId !== "string" || !variantId || !Number.isSafeInteger(quantity) || quantity <= 0) return null;
+    const total = (entries.get(variantId) || 0) + quantity;
+    if (total > 999) return null;
+    entries.set(variantId, total);
+  }
+  return Object.fromEntries(entries);
+}
+
+export function checkoutBasketMatches(lines, saved) {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return false;
+  const wanted = checkoutBasketKey(lines);
+  return Boolean(wanted) && Object.keys(wanted).length === Object.keys(saved).length
+    && Object.entries(wanted).every(([id, quantity]) => Object.hasOwn(saved, id) && saved[id] === quantity);
+}
+
+export function checkoutQuoteControls(messages, state, revision, basket, cart, edited) {
+  const quote = activeCheckoutQuote(messages, state, revision);
+  const mismatch = Boolean(quote && edited && !checkoutBasketMatches(cart, basket));
+  return {
+    quote,
+    actionable: mismatch ? null : quote,
+    mismatch,
+    canRestore: mismatch && checkoutBasketMatches(quote.cartSummary, basket),
+  };
 }
 
 export function checkoutButtonOptions(action, message) {

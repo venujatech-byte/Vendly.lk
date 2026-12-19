@@ -4,7 +4,8 @@ import { test } from "node:test";
 
 import {
   activeCheckoutQuote, chatSessionStorageKey, chatCartFromSummary,
-  checkoutButtonOptions, checkoutMessageFields, sameChatReply,
+  checkoutButtonOptions, checkoutCartIsSupplied, checkoutHistoryCard, checkoutMessageFields,
+  checkoutScope, checkoutSessionIsRestored, sameChatReply,
 } from "./storefrontChat.js";
 
 // Product links share registered-customer storage only within the same verified store/account.
@@ -84,10 +85,10 @@ test("only the last authoritative quote remains actionable through a neutral che
     olderQuoteCard, newerQuoteCard,
     { role: "assistant", action: "show-cart", state: "awaiting-confirmation", text: "Your cart…" },
   ];
-  assert.strictEqual(activeCheckoutQuote(messages, "awaiting-confirmation"), newerQuoteCard);
-  assert.notStrictEqual(activeCheckoutQuote(messages, "awaiting-confirmation"), olderQuoteCard);
-  assert.strictEqual(activeCheckoutQuote(messages, "completed"), null);
-  assert.strictEqual(activeCheckoutQuote(messages, "browsing"), null);
+  assert.strictEqual(activeCheckoutQuote(messages, "awaiting-confirmation", newerQuoteCard.checkoutQuoteRevision), newerQuoteCard);
+  assert.notStrictEqual(activeCheckoutQuote(messages, "awaiting-confirmation", newerQuoteCard.checkoutQuoteRevision), olderQuoteCard);
+  assert.strictEqual(activeCheckoutQuote(messages, "completed", newerQuoteCard.checkoutQuoteRevision), null);
+  assert.strictEqual(activeCheckoutQuote(messages, "browsing", newerQuoteCard.checkoutQuoteRevision), null);
   assert.notEqual(sameChatReply(olderQuoteCard, newerQuoteCard), true, "do not deduplicate same-price carrier cards");
   assert.equal(sameChatReply(newerQuoteCard, { ...newerQuoteCard, text: "Same card with rich display" }), true);
 });
@@ -100,10 +101,11 @@ test("unavailable, invalidated, rejected and completed replies do not resurrect 
     { role: "assistant", action: "collect-name", state: "collecting-name" },
     { ...newerQuoteCard, checkoutQuoteRejected: true },
   ]) {
-    assert.strictEqual(activeCheckoutQuote([olderQuoteCard, invalidating], "awaiting-confirmation"), null);
+    assert.strictEqual(activeCheckoutQuote([olderQuoteCard, invalidating], "awaiting-confirmation",
+      invalidating.checkoutQuoteRevision || olderQuoteCard.checkoutQuoteRevision), null);
   }
   const { checkoutQuoteRevision, ...historical } = olderQuoteCard;
-  assert.strictEqual(activeCheckoutQuote([historical], "awaiting-confirmation"), null);
+  assert.strictEqual(activeCheckoutQuote([historical], "awaiting-confirmation", olderQuoteCard.checkoutQuoteRevision), null);
   assert.deepEqual(checkoutMessageFields(null), {});
   assert.deepEqual(checkoutMessageFields(newerQuoteCard), {
     state: "awaiting-confirmation", checkoutQuoteRevision: "fixture-current",
@@ -134,9 +136,60 @@ test("repeated unavailable text does not overwrite another quote's invalidation"
     ...oldInvalidation, invalidatedCheckoutQuoteRevision: newerQuoteCard.checkoutQuoteRevision,
   };
   assert.equal(sameChatReply(oldInvalidation, newInvalidation), false);
-  assert.equal(activeCheckoutQuote([olderQuoteCard, newerQuoteCard, newInvalidation], "awaiting-confirmation"), null);
+  assert.equal(activeCheckoutQuote([olderQuoteCard, newerQuoteCard, newInvalidation], "awaiting-confirmation",
+    newerQuoteCard.checkoutQuoteRevision), null);
   assert.strictEqual(
-    activeCheckoutQuote([olderQuoteCard, newerQuoteCard, oldInvalidation], "awaiting-confirmation"),
+    activeCheckoutQuote([olderQuoteCard, newerQuoteCard, oldInvalidation], "awaiting-confirmation",
+      newerQuoteCard.checkoutQuoteRevision),
     newerQuoteCard,
   );
+});
+
+test("an anonymous first-checkout reload needs a fresh authorized read, then omits its untouched empty cart", async () => {
+  const brandNewGuestContext = { sessionId: "guest-conversation", sessionToken: "guest-proof" };
+  assert.equal(activeCheckoutQuote([newerQuoteCard], "awaiting-confirmation", null), null,
+    "a copied cached quote is not a current grant");
+  const read = {
+    checkout: { state: "awaiting-confirmation", quoteRevision: newerQuoteCard.checkoutQuoteRevision },
+    messages: [olderQuoteCard, newerQuoteCard].map((message, id) => ({
+      id, role: "assistant", message: message.text, metadata: { ...message, cartSummary: [{ quantity: 1 }] },
+    })),
+  };
+  const card = checkoutHistoryCard(read);
+  assert.equal(card.checkoutQuoteRevision, newerQuoteCard.checkoutQuoteRevision);
+  assert.equal(activeCheckoutQuote([card], read.checkout.state, read.checkout.quoteRevision), card);
+  assert.notEqual(checkoutScope("same-store", brandNewGuestContext),
+    checkoutScope("same-store", { ...brandNewGuestContext, sessionToken: "rotated-other-proof" }));
+  assert.notEqual(checkoutScope("same-store", brandNewGuestContext),
+    checkoutScope("different-store", brandNewGuestContext));
+  assert.equal(checkoutSessionIsRestored("same-store", brandNewGuestContext, brandNewGuestContext), true);
+  assert.equal(checkoutSessionIsRestored("other-store", brandNewGuestContext, null), false);
+  assert.equal(checkoutSessionIsRestored("same-store", brandNewGuestContext,
+    { ...brandNewGuestContext, sessionToken: "different-token" }), false);
+
+  const start = calls.length;
+  await getPublicChatMessages(brandNewGuestContext.sessionId, brandNewGuestContext.sessionToken, { checkout: true });
+  assert.equal(calls[start].path, "/public/chat/sessions/guest-conversation/messages?limit=10&checkout=1");
+  assert.ok(!calls[start].options.method || calls[start].options.method === "GET");
+  assert.equal(calls[start].options.body, undefined, "a review must not request a checkout write");
+  const submitOptions = checkoutButtonOptions("confirm order", card);
+  const clean = checkoutCartIsSupplied(true, false, false) ? { cart: [] } : {};
+  await sendPublicChatMessage(brandNewGuestContext.sessionId, brandNewGuestContext.sessionToken,
+    "confirm order", { ...submitOptions, ...clean });
+  assert.equal(Object.hasOwn(calls[start + 1].options.body, "cart"), false);
+  const edited = checkoutCartIsSupplied(true, false, true) ? { cart: [] } : {};
+  await sendPublicChatMessage(brandNewGuestContext.sessionId, brandNewGuestContext.sessionToken,
+    "confirm order", { ...submitOptions, ...edited });
+  assert.deepEqual(calls[start + 2].options.body.cart, []);
+  assert.equal(checkoutCartIsSupplied(false, false, false), true, "legacy sender retains cart semantics");
+});
+
+test("a read-only refresh cannot give a completed, missing, or mismatched card new authority", () => {
+  const stored = [{ id: "old", role: "assistant", message: olderQuoteCard.text, metadata: olderQuoteCard }];
+  for (const checkout of [
+    { state: "completed", quoteRevision: olderQuoteCard.checkoutQuoteRevision },
+    { state: "awaiting-confirmation", quoteRevision: null },
+    { state: "awaiting-confirmation", quoteRevision: newerQuoteCard.checkoutQuoteRevision },
+  ]) assert.equal(checkoutHistoryCard({ checkout, messages: stored }), null);
+  assert.equal(activeCheckoutQuote([olderQuoteCard], "awaiting-confirmation", newerQuoteCard.checkoutQuoteRevision), null);
 });

@@ -3150,7 +3150,8 @@ def authorize_public_chat_session(
     return snapshot, session
 
 
-def get_public_chat_messages(database, session_id, provided_token, limit=10, before=None, since=None):
+def get_public_chat_messages(database, session_id, provided_token, limit=10, before=None, since=None,
+                             *, include_checkout=False):
     """Return one customer's own chat messages after token verification."""
     snapshot, _session = authorize_public_chat_session(
         database,
@@ -3158,6 +3159,21 @@ def get_public_chat_messages(database, session_id, provided_token, limit=10, bef
         provided_token,
         allow_closed=True,
     )
+    checkout_view = {}
+    if include_checkout:
+        quote = stored_checkout_quote(_session)
+        revision = None
+        if quote:
+            try:
+                require_checkout_quote(_session, quote["revision"])
+            except ApiError:
+                pass  # Closed, unavailable or otherwise no longer authoritative.
+            else:
+                revision = quote["revision"]
+        checkout_view["checkout"] = {
+            "state": _session.get("state", "browsing"), "quoteRevision": revision,
+            "basket": quote["cart"] if revision else None,
+        }
     session_updated_at = _session.get("updatedAt")
     session_updated_iso = session_updated_at.isoformat() if session_updated_at else ""
     if since and session_updated_iso and since == session_updated_iso and not before:
@@ -3167,6 +3183,7 @@ def get_public_chat_messages(database, session_id, provided_token, limit=10, bef
             "hasMore": False,
             "changed": False,
             "updatedAt": session_updated_iso,
+            **checkout_view,
         }
 
     # Share bounded history paging and the existing Firestore fallback with the seller inbox.
@@ -3177,6 +3194,7 @@ def get_public_chat_messages(database, session_id, provided_token, limit=10, bef
         "hasMore": has_more,
         "changed": True,
         "updatedAt": session_updated_iso,
+        **checkout_view,
     }
 
 
@@ -4446,6 +4464,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "language": language,
             **quote_metadata,
         }
+        if quote:
+            # Restore the shown items, not live prices or a second copy of contact details.
+            msg_metadata["cartSummary"] = cart_summary
         if product:
             msg_metadata["product"] = product
         if response_products:

@@ -61,10 +61,11 @@ export function sendPublicChatMessage(sessionId, sessionToken, message, orderDra
   });
 }
 
-export function getPublicChatMessages(sessionId, sessionToken, { before = "", since = "", limit = 10 } = {}) {
+export function getPublicChatMessages(sessionId, sessionToken, { before = "", since = "", limit = 10, checkout = false } = {}) {
   const params = new URLSearchParams({ limit: String(limit) });
   if (before) params.set("before", before);
   if (since) params.set("since", since);
+  if (checkout) params.set("checkout", "1");
   return apiRequest(`/public/chat/sessions/${sessionId}/messages?${params}`, {
     headers: { "X-Chat-Session-Token": sessionToken },
     // Verified owners can read a shared chat after another device rotates its token.

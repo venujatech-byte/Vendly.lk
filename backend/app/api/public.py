@@ -115,6 +115,7 @@ def public_chat_messages(session_id):
         limit=min(max(request.args.get("limit", 20, type=int), 1), 50),
         before=request.args.get("before"),
         since=request.args.get("since"),
+        **({"include_checkout": True} if request.args.get("checkout") == "1" else {}),
     )
     return _private_json(customer_catalogue(messages))
 
