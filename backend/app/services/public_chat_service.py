@@ -128,6 +128,7 @@ from app.services.review_service import (
 )
 from app.services.refund_policy_reply import refund_policy_language, refund_policy_reply, refund_policy_topic
 from app.services.return_policy_reply import is_return_window_question, return_policy_locale, return_policy_text
+from app.services.shipping_transport_reply import shipping_transport_ask, shipping_transport_locale, shipping_transport_reply
 from app.services.shopping_box_inclusion import (
     box_listing_reference, box_listing_unknown, single_box_reply, single_box_request,
 )
@@ -3695,6 +3696,25 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 message, session.get("replyLocale") or session.get("language", "en")
             )
             reply = stock_watch_advice_text(watch_topic, locale)
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message,
+                              session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or parcel_estimate or receipt_draft
+                     or session.get("orderId") or session.get("orderIds") or whatsapp_button or whatsapp_product_id
+                     or payload.get("overviewProductId") or payload.get("productCode")
+                     or explicit_payment_purchase(message) or is_cancel_order_request(message))
+            and shipping_transport_ask(message)):
+        shop = session_catalog(database, session)
+        named = exact_product_mentions(message, shop["products"])
+        if len(named) == 1:
+            policy = (shop["business"].get("storefrontPolicyAnswers") or {}).get("deliveryAreas")
+            locale = shipping_transport_locale(message, turn_reply_locale())
+            reply = shipping_transport_reply(policy, named[0]["name"], locale)
             metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
             save_chat_message(session_snapshot.reference, "customer", original_message,
                               session=session, remember_for_ai=False)
