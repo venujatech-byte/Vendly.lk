@@ -3632,7 +3632,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     policy_question = not existing_order_number and (
         is_payment_methods_question(message) or match_store_policy_question(message.casefold()) == "paymentMethods"
     )
-    pickup_kind = (pickup_request_kind(message)
+    pickup_kind = (pickup_request_kind(
+                       message,
+                       # The colloquial counter form is public feasibility only.
+                       allow_counter_collection=not (private_input or private_reply or existing_order_number
+                                                     or session.get("orderId") or session.get("orderIds")),
+                   )
                    if current_state in {"browsing", "quoting-district", "clarifying-scope", "completed"}
                    and not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id
                             or payload.get("overviewProductId") or is_cancel_order_request(message))

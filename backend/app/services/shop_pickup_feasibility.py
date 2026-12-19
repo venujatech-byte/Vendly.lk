@@ -17,6 +17,27 @@ _PICKUP = re.compile(
     r"|நேரில(?:்)?\s+(?:வந்து|பெற்றுக்\s*கொள்ள)|கடை(?:யில்|க்கு)\s+வந்து",
     re.I,
 )
+# "Counter eken ... ganna puluwanda?" is a shopper collecting an item
+# only with explicit shop/pickup framing or a named counter plus item/day.
+# A bare "ganna" can mean receiving cash, a refund, or a verification code.
+_SI_LATN_COUNTER_COLLECTION = re.compile(
+    r"\b(?:(?P<shop>(?:shop|store)(?:\s+eke)?|pickup)"
+    r"|(?!(?:the|a|any|this|that|me|e|at|from|nearest|front|service)\s)[a-z][a-z'-]{1,31}(?:\s+service)?)"
+    r"\s+counter\s+eken"
+    r"(?P<detail>(?:\s+(?:(?:(?:this|next)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+    r"|ada|heta|anidda|senasurada|irida|hawasa|udeta|meka|badu|(?:(?:me|e)\s+)?(?:item|box|product)\s+eka)){0,3})"
+    r"\s+ganna\s+puluwan\s*da\b",
+    re.I,
+)
+_COUNTER_OTHER_TRANSACTION = re.compile(
+    r"\b(?:refund\w*|return|exchange|warranty|cash|cod|salli|payment|pay|gewann\w*|receipt|"
+    r"otp|verif\w*|track(?:ing)?|waybill|order|checkout|parcel number)\b"
+    r"|මුදල්|ආපසු|ආපහු|ඇණවුම්|பணம்|திருப்பி|ஆர்டர்", re.I,
+)
+_NON_SHOP_COUNTER = re.compile(
+    r"\b(?:courier|carrier|bank|atm|post office)(?:\s+(?:eke|branch|depot|pickup)){0,3}\s+counter\s+eken\b",
+    re.I,
+)
 _COLLECT = re.compile(r"\b(?:can|could|may|where|when|is)\b[^?!.;]{0,65}\bcollect(?:ed|ion)?\b", re.I)
 _COUNTER = re.compile(r"\b(?:shop|store|counter|in person)\b", re.I)
 _CARRIER_COLLECTS = re.compile(
@@ -97,19 +118,25 @@ _WORDING = {
 }
 
 
-def pickup_request_kind(message):
+def pickup_request_kind(message, *, allow_counter_collection=True):
     text = unicodedata.normalize("NFC", message)
     if is_cod_collection_question(text):
         return None
     if _HANDOFF.search(text):  # Leave seller-contact consent to its own route.
         return None
+    counter_collection = None
     if not (_PICKUP.search(text) or (_COLLECT.search(text) and _COUNTER.search(text))):
-        return None
+        if (not allow_counter_collection or _COUNTER_OTHER_TRANSACTION.search(text)
+                or _NON_SHOP_COUNTER.search(text)):
+            return None
+        counter_collection = _SI_LATN_COUNTER_COLLECTION.search(text)
+        if not counter_collection or not (counter_collection["shop"] or counter_collection["detail"]):
+            return None
     if _ACTION.search(_DECLINES_ACTION.sub(" ", text)):
         return "action"
     if _READY.search(text):
         return "ready"
-    if not _QUESTION.search(text):
+    if not (counter_collection or _QUESTION.search(text)):
         return None
     # "Instead of paying the courier fee" is not a second question. An
     # independently stated ordinary delivery-price question retains its route.
@@ -124,7 +151,7 @@ def pickup_reply_locale(message, fallback):
         return "si"
     if re.search(r"[\u0b80-\u0bff]", message):
         return "ta"
-    if _SINGLISH.search(message):
+    if _SINGLISH.search(message) or _SI_LATN_COUNTER_COLLECTION.search(message):
         return "si-Latn"
     return fallback if fallback in _WORDING else "en"
 
