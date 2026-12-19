@@ -15,7 +15,7 @@ _COTTON_AMOUNT = re.compile(
 _BOX = re.compile(
     r"\b(?:in the box|box contents|what(?:'s| is) included|what (?:do i|will i) get|"
     r"packet eke monawada|box eke monawada|box eke (?:thiyenne|enne)|comes? with)\b"
-    r"|box එකේ මොනවද|පෙට්ටියේ මොනවද|එක්ක එනවද|பெட்டியில் என்ன|பெட்டியில் .*வருமா|கூட வருமா",
+    r"|box එකේ මොනවද|පෙට්ටියේ මොනවද|එක්ක එනවද|ඇතුළත්ද|பெட்டியில் என்ன|பெட்டியில் .*வருமா|கூட வருமா",
     re.I,
 )
 _CONTENTS_LABEL = re.compile(
@@ -33,6 +33,8 @@ _PARTS = (
     (r"\bremote(?: control)?\b|රිමෝට්|ரிமோட்", "remote"),
     (r"\b(?:manual|instructions)\b|උපදෙස්|கையேடு", "manual"),
     (r"\blid\b|පියන|மூடி", "lid"),
+    (r"\b(?:number lock|combination lock|lock)\b|අගුල|பூட்டு", "lock"),
+    (r"\b(?:ice pack|gel pack)\b|අයිස් පැක්|ஐஸ் பேக்", "ice pack"),
 )
 _PARTS_CHECKS = re.compile(
     r"\b(?:is|are|does|do|included|comes? with|with it|ekka|ennawada|denawada|thiyenawada)\b"
@@ -47,8 +49,8 @@ _BUYING = re.compile(r"\b(?:order|buy)\s+\d|ඇණවුම් කරන්න|�
 
 
 _TECH_TERMS = re.compile(
-    r"\b(?:chargers?|adapt(?:er|or)s?|ports?|connectors?|compatible|compatibility)\b"
-    r"|චාජර්|ඇඩැප්ටර|සම්බන්ධක|ගැළපෙනවද|ගැලපෙනවද|சார்ஜர்|அடாப்டர்|பொருந்துமா|இணைப்பான்",
+    r"\b(?:chargers?|adapt(?:er|or)s?|ports?|connectors?|batter(?:y|ies)|locks?|ice pack|crease[- ]proof|ironing|iron(?:ing)?|compatible|compatibility)\b"
+    r"|චාජර්|ඇඩැප්ටර|සම්බන්ධක|බැටරි|අගුල|ir[o]?n කරගන්න|ගැළපෙනවද|ගැලපෙනවද|சார்ஜர்|அடாப்டர்|பொருந்துமா|இணைப்பான்",
     re.I,
 )
 _TECH_QUESTION = re.compile(
@@ -80,7 +82,11 @@ def is_pre_purchase_technical_question(question):
 
 def requested_specific_fact(question):
     question = unicodedata.normalize("NFC", question).replace("’", "'")
-    if _OTHER.search(question) or _BUYING.search(question):
+    included_in_price = bool(re.search(
+        r"\b(?:included in the price|part of the price)\b|මිලට ඇතුළත්ද|விலையில் சேருமா",
+        question, re.I,
+    ))
+    if (_OTHER.search(question) and not included_in_price) or _BUYING.search(question):
         return None
     if _COTTON.search(question) and _COMPOSITION.search(question):
         return ("cotton", None)

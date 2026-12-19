@@ -235,6 +235,12 @@ _COMMON_VARIANT_COLOURS = {
     "blue": "Blue", "red": "Red", "green": "Green", "brown": "Brown", "cream": "Cream",
     "orange": "Orange", "pink": "Pink", "purple": "Purple", "navy": "Navy", "yellow": "Yellow", "beige": "Beige",
 }
+_WHOLE_OPTION = r"[A-Za-z0-9][A-Za-z0-9\-–./]*(?:\s+[A-Za-z0-9][A-Za-z0-9\-–./]*){0,4}"
+_SPOKEN_OPTION = re.compile(
+    r"(?:මට\s+ඕන(?:ේ)?|මට\s+අවශ්‍ය|mata\s+(?:ona|one))\s+"
+    r"(?P<label>" + _WHOLE_OPTION + r")\s*(?:එකෙන්|එකේ\s+option|eken|eke\s+option)(?=[\s.?!,]|$)",
+    re.I,
+)
 _EXPLICIT_NUMERIC_OPTION = re.compile(
     r"(?<!\w)(?P<before>\d{1,4}(?:\.\d{1,2})?[- ]?(?:inches|inch|mm|cm|ml|kg|gb|tb|pack))"
     r"(?=\s+(?:variant|option|size|version)\b)"
@@ -357,7 +363,21 @@ def variant_question(message, product):
                 return re.sub(r"[-\s]+", "", value)
             if not any(unit_key(label) == unit_key(option) for option in documented_labels):
                 found.setdefault(f"unlisted-{unit_key(label)}", (match.start(), label, None))
-    for label in published_option_prices(product):
+    if stock and (wanted := _SPOKEN_OPTION.search(original)):
+        # The shopper can name a compound size/colour that no longer exists
+        # in the orderable projection. Keep the whole label and answer the
+        # availability enquiry; do not let a partial match pick a nearby SKU.
+        label = wanted["label"]
+        key = plain_text(label)
+        exact = {
+            item["id"] for item in variants if any(
+                plain_text(value) == key for value in (item.get("size") or "", item.get("sku") or "")
+            )
+        }
+        found = {ident: info for ident, info in found.items() if ident in exact}
+        if not exact:
+            found = {f"unlisted-{key}": (wanted.start("label"), label, None)}
+    for label in published_option_prices(product) if not (stock and _SPOKEN_OPTION.search(original)) else ():
         if label not in documented_labels and (match := locate(label)):
             found.setdefault(f"unlisted-{label}", (match.start(), text[match.start():match.end()], None))
     if not found or len(found) > MAX_CHOICES:

@@ -281,3 +281,26 @@ def test_unavailable_colour_can_name_an_actual_alternative_without_substituting_
     assert expected in answer["message"] and "Red" in answer["message"]
     assert "Brown" not in answer["message"] and "LKR" not in answer["message"]
     assert not chat.cart and not chat.session.get("pendingVariantId")
+
+
+@pytest.mark.parametrize("option", ["Lemon", "XL", "S 50–54 cm", "EU 41", "Single Ivory", "350 mL Clear"])
+def test_compound_unlisted_options_get_read_only_unavailability_reply(shortlist, option):
+    ask, chat, products = shortlist
+    products[1]["name"] = "Galle Stride"
+    products[1]["variants"][0]["size"] = "700 mL Clear"  # Related token must not substitute this SKU.
+    products[1]["variants"][1]["size"] = "EU 40"
+    reply = ask(f"Galle Stride මට ඕන {option} එකෙන්. ඒ option එක දැනට ගන්න තියෙනවද?")
+    assert reply["action"] == "product-answer" and reply["state"] == "browsing"
+    assert option in reply["message"] and "දැනට ගන්න බැහැ" in reply["message"]
+    assert "EU 40" not in reply["message"] and "700 mL" not in reply["message"]
+    assert not chat.cart and not chat.session.get("pendingVariantId")
+
+
+def test_compound_available_option_matches_whole_label_and_remains_read_only(shortlist):
+    ask, chat, products = shortlist
+    products[1]["name"] = "Lotus Cloud"
+    products[1]["variants"][0]["size"] = "Queen Ash"
+    products[1]["variants"][1]["size"] = "Queen Sand"
+    reply = ask("Lotus Cloud මට ඕන Queen Sand එකෙන්. ඒ option එක දැනට ගන්න තියෙනවද?")
+    assert "Queen Sand" in reply["message"] and "stock තියෙනවා" in reply["message"]
+    assert "Queen Ash" not in reply["message"] and reply["state"] == "browsing" and not chat.cart

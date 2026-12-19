@@ -89,3 +89,20 @@ def test_connector_question_preserves_product_requirement_without_claiming_fit(l
 def test_positive_cart_command_is_not_reclassified_as_technical_help():
     from app.services.shopping_specific_facts import is_pre_purchase_technical_question
     assert not is_pre_purchase_technical_question("Please add the USB-C charger to my cart. Is it compatible?")
+
+
+@pytest.mark.parametrize("question,description,grounded", [
+    ("පිටිපස්සේ light එකට battery එක වෙනම ගන්න ඕනද?", "The rear light battery is sold separately.", "battery"),
+    ("single queen එක unpack කළාම iron කරගන්න ඕනද crease-proof ද?", "Queen cotton blend in Sage.", None),
+    ("Cane Lunch Cooler එකේ ice pack එකත් මිලට ඇතුළත්ද, වෙනම ගන්න ඕනද?",
+     "In the box: cooler and divider. Ice pack sold separately.", "Ice pack sold separately"),
+])
+def test_accessory_or_condition_questions_do_not_start_purchase(listing, question, description, grounded):
+    ask, product, chat = listing
+    if "Cooler" in question:
+        product["name"] = "Cane Lunch Cooler"
+    product["description"] = description
+    reply = ask(question)
+    assert reply["state"] == "browsing" and not chat.cart and not chat.session.get("pendingVariantId")
+    if grounded:
+        assert grounded in reply["message"]
