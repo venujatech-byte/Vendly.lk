@@ -131,6 +131,9 @@ from app.services.public_order_payment_read import (
     asks_order_payment_status, order_payment_message, order_payment_method_locale,
     order_payment_method_message, payment_verification_locale,
 )
+from app.services.linked_order_read_consent import (
+    linked_only_order_status_request, unconfirmed_linked_order_text,
+)
 from app.services.text import optional_text, required_text, word_characters
 from app.services.public_seller_contact import seller_contact_information_reply, seller_contact_information_request
 from app.services.public_shop_hours import ordinary_shop_hours_locale, public_shop_hours_reply
@@ -3640,6 +3643,38 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")):
         scope_request = parse_reply_request(message)
         scope_message = scope_request.question or message
+        if linked_consent := linked_only_order_status_request(scope_message):
+            state = session.get("state")
+            checkout_draft = session.get("customerDraft")
+            receipt = session.get("paymentReceiptDraft")
+            active_checkout = state == "awaiting-confirmation" and (
+                session.get("checkoutQuote") or
+                isinstance(checkout_draft, dict) and checkout_draft.get("confirmedAmounts")
+            )
+            active_receipt = (state == "completed" and session.get("orderId") and isinstance(receipt, dict)
+                              and receipt.get("orderId") == session["orderId"])
+            can_read = (state in {"browsing", "completed"} and not receipt
+                        and session.get("checkoutQuote") is None)
+            if (session.get("status") in {"active", "completed"} and (can_read or active_checkout or active_receipt)
+                    and "checkoutQuoteRevision" not in payload):
+                detected_locale, order_number = linked_consent
+                locale = scope_request.locale or detected_locale
+                if can_read and (session.get("orderId") or session.get("orderIds")):
+                    # This helper only checks order IDs authorized by this chat.
+                    status_reply = linked_order_status_reply(
+                        database, session_snapshot.reference, session, message, order_number, preferred=locale,
+                    )
+                    if status_reply is not None:
+                        return {**status_reply, "readOnlyMenu": True}
+                # A pending quote/receipt must not be replaced by verification
+                # or an order summary. Keep its state and current controls.
+                reply = unconfirmed_linked_order_text(locale)
+                metadata = {"action": "conversation", "state": state, "language": coarse_language(locale)}
+                save_chat_message(session_snapshot.reference, "customer", message, session=session, remember_for_ai=False)
+                save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                                  session=session, remember_for_ai=False)
+                return {"message": reply, **metadata, "readOnlyMenu": True}
+
         if requests_other_shoppers_order_data(scope_message):
             reply, locale = private_order_scope_text(scope_message, scope_request.locale,
                                                    session.get("replyLocale") or session.get("language", "en"))
