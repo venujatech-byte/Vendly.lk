@@ -142,9 +142,13 @@ def test_unrelated_sinhala_text_does_not_open_a_delivery_or_return_flow(policy_s
     assert not chat.session.get("availabilityWatch") and not chat.session["customerDraft"]
 
 
-def test_ordinary_delivery_fee_despite_warranty_phrase_keeps_its_route(policy_store):
+@pytest.mark.parametrize("question", [
+    "What is the courier fee to ship a warranty replacement?",
+    "How much is the shipping cost for sending a warranty replacement?",
+    "Warranty replacement එක යවන්න courier fee එක කීයද?",
+])
+def test_ordinary_delivery_fee_despite_warranty_phrase_keeps_its_route(policy_store, question):
     ask, _, _, _ = policy_store
-    question = "What is the courier fee to ship a warranty replacement?"
     assert not is_warranty_courier_refund_question(question)
     assert service.is_delivery_fee_question(question)
     result = ask(question)

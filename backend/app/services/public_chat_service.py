@@ -3761,7 +3761,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             and current_state in {"browsing", "quoting-district", "completed"}
             and not (overview_id or whatsapp_button or whatsapp_product_id or linked_product_id
                      or private_input or private_reply or existing_order_number or payment_purchase
-                     or is_cancel_order_request(message) or is_warranty_courier_refund_question(message))):
+                     or is_cancel_order_request(message) or is_warranty_courier_refund_question(message)
+                     or is_delivery_fee_question(message))):
         if warranty_request := warranty_question(message):
             named = exact_product_mentions(message, products)
             if named and warranty_request.kind == "component":
