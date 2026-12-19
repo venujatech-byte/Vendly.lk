@@ -184,6 +184,7 @@ from app.services.shopping_variant_choice import (
 )
 from app.services.branch_pickup_reply import branch_pickup_locale, branch_pickup_question, branch_pickup_reply
 from app.services.pickup_revalidation_reply import pickup_revalidation_question, public_pickup_revalidation_reply
+from app.services.rental_quote_policy_reply import public_rental_quote_reply, rental_quote_hold_question
 from app.services.shop_pickup_feasibility import pickup_feasibility_text, pickup_reply_locale, pickup_request_kind
 from app.services.shown_price_rank import (
     has_current_rank_only, named_price_categories, rank_member_count, shown_price_direction,
@@ -3790,6 +3791,24 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 message, session.get("replyLocale") or session.get("language", "en")
             )
             reply = stock_watch_advice_text(watch_topic, locale)
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message,
+                              session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or parcel_estimate or receipt_draft
+                     or session.get("orderId") or session.get("orderIds") or order_number_in_message(message)
+                     or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or explicit_payment_purchase(message) or is_cancel_order_request(message))
+            and (rental_hold := rental_quote_hold_question(message))):
+        detected, implicit = rental_hold
+        faq = session_catalog(database, session)["business"].get("storefrontFaq")
+        locale = turn_reply_locale() or detected
+        reply = public_rental_quote_reply(faq, implicit=implicit, locale=locale)
+        if reply is not None:
             metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
             save_chat_message(session_snapshot.reference, "customer", original_message,
                               session=session, remember_for_ai=False)
