@@ -8367,13 +8367,16 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
     existing_customers = list_customers(
         database, session["businessId"], phone=customer_contact["normalizedPhone"],
     )
-    if existing_customers:
-        customer = existing_customers[0]
+    register_checkout_customer = not existing_customers
+    if register_checkout_customer:
+        # Allocate an ID only, so rejected or stale checkouts cannot register
+        # the shopper's contact or claim the phone number.
+        new_customer_reference = (
+            database.collection("businesses").document(session["businessId"]).collection("customers").document()
+        )
+        customer = {"id": new_customer_reference.id}
     else:
-        cust_create_payload = dict(customer_payload)
-        if email_val:
-            cust_create_payload["email"] = email_val
-        customer = create_customer(database, session["businessId"], cust_create_payload)
+        customer = existing_customers[0]
 
     order_payload = {
         "customerId": customer["id"],
@@ -8425,10 +8428,19 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
             # This validated server argument cannot be selected through the order request body.
             customer_contact=customer_contact,
             confirmed_amounts=confirmed_amounts,
+            **({"register_checkout_customer": True} if register_checkout_customer else {}),
             **({"checkout_quote_binding": (session_snapshot.reference, checkout_quote_revision)}
                if checkout_quote_revision is not None else {}),
         )
     except ApiError as error:
+        if error.code == "customer_phone_already_exists":
+            # The seller-facing error includes the competing profile ID.
+            # A public retry must not disclose that private record.
+            raise ApiError(
+                "checkout_customer_conflict",
+                "I couldn’t confirm the checkout contact. No order was placed. Please try again.",
+                409,
+            ) from error
         if error.code == "insufficient_stock":
             raise ApiError(error.code, "The requested quantity is unavailable. Try a smaller quantity.", 409) from error
         if error.code in {"courier_not_found", "invalid_courier", "waybill_range_exhausted"}:

@@ -177,6 +177,46 @@ def get_customer(database, business_id, customer_id):
     return serialize_snapshot(snapshot)
 
 
+def new_customer_record(customer):
+    """Use the same initial private profile for seller and checkout creation."""
+    timestamp = firestore.SERVER_TIMESTAMP
+    return {
+        "name": customer["name"],
+        "normalizedPhone": customer["normalizedPhone"],
+        "normalizedSecondaryPhone": customer["normalizedSecondaryPhone"],
+        "email": customer["email"],
+        "addresses": [customer["address"]],
+        "defaultAddress": customer["address"],
+        "tags": ["new-customer"],
+        "privateNotes": "",
+        "completedOrderCount": 0,
+        "returnedOrderCount": 0,
+        "totalSpentMinor": 0,
+        "riskLevel": "low",
+        "status": "active",
+        "createdAt": timestamp,
+        "updatedAt": timestamp,
+    }
+
+
+def require_unused_customer_phone(phone_snapshot):
+    if phone_snapshot.exists:
+        raise ApiError(
+            "customer_phone_already_exists",
+            "A customer with this phone number already exists.",
+            409,
+            {"customerId": phone_snapshot.to_dict().get("customerId")},
+        )
+
+
+def customer_phone_record(customer_id, normalized_phone):
+    return {
+        "customerId": customer_id,
+        "normalizedPhone": normalized_phone,
+        "createdAt": firestore.SERVER_TIMESTAMP,
+    }
+
+
 def create_customer(database, business_id, payload):
     customer = validate_customer(payload)
     business_reference = database.collection("businesses").document(business_id)
@@ -188,45 +228,9 @@ def create_customer(database, business_id, payload):
 
     @google_firestore.transactional
     def create_in_transaction(current_transaction):
-        phone_snapshot = phone_reference.get(transaction=current_transaction)
-
-        if phone_snapshot.exists:
-            raise ApiError(
-                "customer_phone_already_exists",
-                "A customer with this phone number already exists.",
-                409,
-                {"customerId": phone_snapshot.to_dict().get("customerId")},
-            )
-
-        timestamp = firestore.SERVER_TIMESTAMP
-        current_transaction.set(
-            customer_reference,
-            {
-                "name": customer["name"],
-                "normalizedPhone": customer["normalizedPhone"],
-                "normalizedSecondaryPhone": customer["normalizedSecondaryPhone"],
-                "email": customer["email"],
-                "addresses": [customer["address"]],
-                "defaultAddress": customer["address"],
-                "tags": ["new-customer"],
-                "privateNotes": "",
-                "completedOrderCount": 0,
-                "returnedOrderCount": 0,
-                "totalSpentMinor": 0,
-                "riskLevel": "low",
-                "status": "active",
-                "createdAt": timestamp,
-                "updatedAt": timestamp,
-            },
-        )
-        current_transaction.set(
-            phone_reference,
-            {
-                "customerId": customer_reference.id,
-                "normalizedPhone": customer["normalizedPhone"],
-                "createdAt": timestamp,
-            },
-        )
+        require_unused_customer_phone(phone_reference.get(transaction=current_transaction))
+        current_transaction.set(customer_reference, new_customer_record(customer))
+        current_transaction.set(phone_reference, customer_phone_record(customer_reference.id, customer["normalizedPhone"]))
 
         mark_cache_changed(database, business_id, "customers", current_transaction)
 

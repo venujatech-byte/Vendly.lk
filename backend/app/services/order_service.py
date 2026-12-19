@@ -16,7 +16,9 @@ from app.services.courier_service import (
     recommend_couriers,
 )
 from app.services.checkout_quote_revision import require_checkout_quote, stale_checkout_quote
-from app.services.customer_service import get_customer, validate_address
+from app.services.customer_service import (
+    customer_phone_record, get_customer, new_customer_record, require_unused_customer_phone, validate_address,
+)
 from app.services.fraud_service import (
     global_fraud_reference,
     global_fraud_summary,
@@ -344,13 +346,21 @@ def choose_courier(database, business_id, courier_id, weight_grams, district):
 
 
 def create_order(database, business_id, uid, payload, *, customer_contact=None, confirmed_amounts=None,
-                 checkout_quote_binding=None):
+                 checkout_quote_binding=None, register_checkout_customer=False):
     request_data = validate_order_request(payload)
     business_reference = database.collection("businesses").document(business_id)
     customer_reference = business_reference.collection("customers").document(
         request_data["customerId"],
     )
-    customer = get_customer(database, business_id, request_data["customerId"])
+    phone_reference = None
+    if register_checkout_customer:
+        # This opt-in is internal; seller and public JSON payloads cannot set it.
+        if customer_contact is None or not uid.startswith("public-chat:"):
+            raise ValueError("New checkout registration requires a validated checkout contact")
+        customer = new_customer_record(customer_contact)
+        phone_reference = business_reference.collection("phoneRegistry").document(customer["normalizedPhone"])
+    else:
+        customer = get_customer(database, business_id, request_data["customerId"])
 
     try:
         delivery_address = validate_address(
@@ -411,10 +421,17 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
 
         if not business_snapshot.exists:
             raise ApiError("business_not_found", "Business not found.", 404)
-        if not customer_snapshot.exists:
-            raise ApiError("customer_not_found", "Customer not found.", 404)
-        if customer_snapshot.to_dict().get("status") != "active":
-            raise ApiError("customer_blocked", "This customer is not active.", 409)
+        if register_checkout_customer:
+            require_unused_customer_phone(phone_reference.get(transaction=current_transaction))
+            if customer_snapshot.exists:
+                raise ApiError("checkout_customer_conflict", "Please retry this checkout.", 409)
+            customer_data = customer
+        else:
+            if not customer_snapshot.exists:
+                raise ApiError("customer_not_found", "Customer not found.", 404)
+            customer_data = customer_snapshot.to_dict()
+            if customer_data.get("status") != "active":
+                raise ApiError("customer_blocked", "This customer is not active.", 409)
         if not courier_snapshot.exists or courier_snapshot.to_dict().get("status") != "active":
             raise ApiError("invalid_courier", "Choose an active courier.", 422)
 
@@ -461,7 +478,6 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
                 product_snapshots[product_id] = product_snapshot
 
         business = business_snapshot.to_dict()
-        customer_data = customer_snapshot.to_dict()
         courier_data = courier_snapshot.to_dict()
         registry_summary = global_fraud_summary(
             registry_snapshot.to_dict() if registry_snapshot.exists else {},
@@ -791,10 +807,19 @@ def create_order(database, business_id, uid, payload, *, customer_contact=None, 
                         registry_summary["score"],
                     ),
                     "riskLevel": registry_summary["riskLevel"],
-                    "tags": firestore.ArrayUnion(["global-fraud-warning"]),
+                    "tags": ([*customer_data["tags"], "global-fraud-warning"] if register_checkout_customer
+                             else firestore.ArrayUnion(["global-fraud-warning"])),
                 },
             )
-        current_transaction.update(customer_reference, customer_changes)
+        if register_checkout_customer:
+            # The profile, phone reservation and cache publication are staged
+            # only alongside the approved order; a failed quote leaves none.
+            current_transaction.set(customer_reference, {**customer_data, **customer_changes})
+            current_transaction.set(
+                phone_reference, customer_phone_record(customer_reference.id, customer_data["normalizedPhone"]),
+            )
+        else:
+            current_transaction.update(customer_reference, customer_changes)
         mark_cache_changed(database, business_id, "customers", current_transaction)
         current_transaction.update(
             courier_reference,
