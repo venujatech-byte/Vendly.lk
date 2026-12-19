@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 from app.services import public_catalog_service, public_chat_service as chat
-from app.services.public_current_shop_hours import current_shop_hours_request
+from app.services.public_current_shop_hours import current_shop_hours_reply, current_shop_hours_request, recurring_sunday_hours_reply
 from test_guest_checkout_courier_availability import BUSINESS, SESSION_DOC, SHOP, checkout
 from test_meta_category_menu_retry import signed_local
 from test_meta_read_only_guards import _linked_session, _orders, _reply_text, _state, channel_chat
@@ -60,7 +60,6 @@ def test_products_branches_pickup_appointments_checkout_and_regular_hours_do_not
     ("Shop eka open da?", "si-Latn", "Dan shop eka aralada kiyala thahawuru karanna ba."),
     ("இப்போது உங்கள் கடை திறந்திருக்கிறதா?", "ta", "கடை இப்போது திறந்திருக்கிறதா என்பதை உறுதிப்படுத்த முடியவில்லை."),
     ("Is the store open this Sunday?", "en", "I can’t confirm the shop’s hours for that Sunday."),
-    ("Do you open on Sundays?", "en", "I can’t confirm the shop’s Sunday hours."),
     ("What time does your store open on the next Poya holiday?", "en",
      "I can’t confirm the shop’s hours for that Poya holiday."),
 ])
@@ -78,6 +77,57 @@ def test_current_or_dated_turn_never_uses_a_weekly_or_relative_seller_note(
     assert web_answer(client, store, question) == expected
     assert not [call for call in api.call_args_list if call.kwargs["request"].get("mask")]
     blocked.assert_not_called()
+
+
+CONDITIONAL = ("Sunday hours are 08:17–12:43 by appointment booked on Saturday. "
+               "Closed on Poya and public holidays.")
+WEEKDAY_UNKNOWN = "I can’t confirm the shop’s Sunday hours."
+
+
+@pytest.mark.parametrize("alternate", ["", "Sunday 08:17–12:43.", CONDITIONAL])
+def test_recurring_sunday_quotes_unchanged_complete_typed_note(alternate):
+    business = {"status":"active", "storefrontPolicyAnswers":{"openingHours":CONDITIONAL},
+                "storeLocation":{"openingHours":alternate}, "storefrontFaq":"Independent shop background."}
+    for locale in ("en","si","si-Latn","ta"):
+        response = recurring_sunday_hours_reply(business, locale)
+        assert response.endswith(CONDITIONAL)
+        assert (response == CONDITIONAL) == (locale == "en")
+
+
+@pytest.mark.parametrize("note,location,faq", [
+    ("", {"openingHours":"Sunday 08:17–12:43."}, ""),
+    (CONDITIONAL, {"openingHours":"Sunday 09:00–13:00"}, ""),
+    (CONDITIONAL, {"openingHours":"Sunday 08:17–12:43; Monday 09:00–13:00"}, ""),
+    (CONDITIONAL, {"openingHours":"Sunday 8:17–12:43pm"}, ""),
+    (CONDITIONAL, {"openingHours":"Sunday 08:17–12:43. Visit our other branch."}, ""),
+    (CONDITIONAL, {"isOnlineOnly":True}, ""),
+    (CONDITIONAL, [], ""),
+    (CONDITIONAL, {}, "The showroom does not open on Sundays; the old note is no longer current."),
+    (CONDITIONAL, {}, "අලුත් නව ස්ථානය ගැන විස්තර"),
+    (CONDITIONAL, {}, "இந்தக் கடை இடமாற்றம் செய்யப்பட்டுள்ளது."),
+    (CONDITIONAL+" I’ve reserved one for you.", {}, ""),
+    (CONDITIONAL+" The seller will call you tomorrow.", {}, ""),
+    (CONDITIONAL+" Please email fixture-order@example.test now.", {}, ""),
+    (CONDITIONAL+" Account number: 123456789", {}, ""),
+    (CONDITIONAL+" [ANSWERED]", {}, ""),
+    ("Sunday 27 December, 09:37–12:42 only for the launch event.", {}, ""),
+    ("Weekdays 07:17–18:23. Saturday 09:06–12:13.", {}, ""),
+    ("Sunday 26 December 2021: 09:37–12:42, launch event only.", {}, ""),
+    ("Sunday 09:37–12:42, launch event only.", {}, ""),
+    ("Closed Sunday 26 December 2021 for occasional staff training.", {}, ""),
+    ("Sunday 2026-12-27: 09:37–12:42, launch event only.", {}, ""),
+    ("This Sunday only: 08:17–12:43 by appointment.", {}, ""),
+    ("Open right now: 08:17–12:43.", {}, ""),
+    ("Open tomorrow: 08:17–12:43.", {}, ""),
+    ("අද කඩේ විවෘතයි 08:17–12:43.", {}, ""),
+    ("இந்த ஞாயிற்றுக்கிழமை மட்டும் 08:17–12:43.", {}, ""),
+    (CONDITIONAL+" Ask at +94 77—123—4567.", {}, ""),
+    (CONDITIONAL+" Unbounded"*80, {}, ""),
+])
+def test_recurring_sunday_abstains_on_conflict_or_unsafe_source(note,location,faq):
+    business={"status":"active", "storefrontPolicyAnswers":{"openingHours":note},
+              "storeLocation":location,"storefrontFaq":faq}
+    assert recurring_sunday_hours_reply(business,"en")==WEEKDAY_UNKNOWN
 
 
 @pytest.mark.parametrize("policy,location", [
@@ -158,7 +208,7 @@ def test_signed_linked_receipt_keeps_its_existing_private_amount_prompt(channel_
     assert _state(store,path)==before and _orders(store)==orders
 
 
-def test_authorized_faq_edit_conflicting_with_legacy_poya_hours_neither_claims_nor_reads_either(pilot,monkeypatch):
+def _authorized_hours_store(pilot,monkeypatch):
     app,store,sent=pilot
     client=app.test_client()
     business="businesses/pilot"
@@ -174,7 +224,11 @@ def test_authorized_faq_edit_conflicting_with_legacy_poya_hours_neither_claims_n
         monkeypatch.setattr(path,lambda:store.client)
     monkeypatch.setattr(chat,"get_public_store",public_catalog_service.get_public_store)
     monkeypatch.setattr(public_catalog_service,"_STORE_CACHE",{})
-    url="/api/v1/businesses/pilot/public-contact"
+    return client, store, sent, business, code, owner, "/api/v1/businesses/pilot/public-contact"
+
+
+def test_authorized_faq_edit_conflicting_with_legacy_poya_hours_neither_claims_nor_reads_either(pilot,monkeypatch):
+    client,store,sent,business,code,owner,url = _authorized_hours_store(pilot, monkeypatch)
     assert client.patch(url,headers=owner,json={"storefrontPolicyAnswers":{"openingHours":POYA}}).status_code==200
     faq="Our physical shop opens 10:00–14:00 on every Poya day. These hours replace the old Poya closure notice."
     assert client.patch(url,headers=owner,json={"storefrontFaq":faq}).status_code==200
@@ -198,3 +252,79 @@ def test_authorized_faq_edit_conflicting_with_legacy_poya_hours_neither_claims_n
                    for call in api.call_args_list for path in call.kwargs["request"]["documents"])
     sent.assert_not_called()
     blocked.assert_not_called()
+
+
+
+@pytest.mark.parametrize("change", [
+    {"storeLocation":{"openingHours":"Sunday 09:10–12:43"}},
+    {"storeLocation":{"openingHours":"Sunday 08:17–12:43.", "isOnlineOnly":True}},
+    {"storefrontFaq":"The showroom does not open on Sundays; this supersedes our old Sunday hours."},
+    {"storefrontPolicyAnswers":{"openingHours":"Next Sunday only: 08:17–12:43 by appointment."}},
+    {"storefrontPolicyAnswers":{"openingHours":"Sunday 27 December, 09:37–12:42 only for the launch event."}},
+    {"storefrontPolicyAnswers":{"openingHours":"Sunday 26 December 2021: 09:37–12:42, launch event only."}},
+    {"storefrontPolicyAnswers":{"openingHours":"Sunday 27/12, 09:37–12:42."}},
+    {"storefrontPolicyAnswers":{"openingHours":"Sunday 27.12.2021, 09:37–12:42."}},
+    {"storefrontPolicyAnswers":{"openingHours":"Sunday 2021.12.27, 09:37–12:42."}},
+    {"storefrontPolicyAnswers":{"openingHours":"Weekdays 07:17–18:23. Saturday 09:06–12:13."}},
+    {"storefrontPolicyAnswers":{"openingHours":CONDITIONAL+" Ask at +94 77—123—4567."}},
+])
+def test_warm_catalogue_cannot_override_current_conflicting_public_sunday_terms(pilot,monkeypatch,change):
+    client,store,sent,business,code,owner,url = _authorized_hours_store(pilot, monkeypatch)
+    assert client.patch(url,headers=owner,json={
+        "storefrontPolicyAnswers":{"openingHours":CONDITIONAL},
+        "storeLocation":{"openingHours":"Sunday 08:17–12:43."},
+    }).status_code==200
+    created=client.post("/api/v1/public/chat/sessions",json={"storeCode":code}).get_json()
+    path=f"publicChatSessions/{created['sessionId']}"
+    messages=f"/api/v1/public/chat/sessions/{created['sessionId']}/messages"
+    token={"X-Chat-Session-Token":created["sessionToken"]}
+    before=protected(store,path)
+    model=Mock(side_effect=AssertionError("Sunday policy must be read locally"))
+    monkeypatch.setattr("app.services.ai_service.request_ai_text",model)
+    for expected in (CONDITIONAL,WEEKDAY_UNKNOWN):
+        body=client.post(messages,headers=token,json={"message":"Are you open on Sundays?"})
+        assert body.status_code==200 and body.headers["Cache-Control"]=="no-store"
+        assert body.get_json()["message"]==expected and body.get_json()["readOnlyMenu"] is True
+        assert protected(store,path)==before
+        if expected==CONDITIONAL:
+            assert client.patch(url,headers=owner,json=change).status_code==200
+            if "storeLocation" in change:
+                assert public_catalog_service._STORE_CACHE[code][1]["business"]["storeLocation"]["openingHours"]=="Sunday 08:17–12:43."
+    model.assert_not_called()
+    sent.assert_not_called()
+
+
+
+@pytest.mark.parametrize("question,locale", [
+    ("ඉරිදා කඩේ අරිනවද?", "si"),
+    ("Irida shop eka open da?", "si-Latn"),
+    ("ஞாயிற்றுக்கிழமை உங்கள் கடை திறக்குமா?", "ta"),
+])
+def test_weekday_note_cannot_answer_a_recurring_sunday_question(pilot,monkeypatch,question,locale):
+    client,store,sent,_business,code,owner,url = _authorized_hours_store(pilot, monkeypatch)
+    note="Weekdays 09:00–17:00."
+    assert client.patch(url,headers=owner,json={
+        "storefrontPolicyAnswers":{"openingHours":note},
+    }).status_code==200
+    created=client.post("/api/v1/public/chat/sessions",json={"storeCode":code}).get_json()
+    model=Mock(side_effect=AssertionError("Sunday policy must be read locally"))
+    monkeypatch.setattr("app.services.ai_service.request_ai_text",model)
+    reply=client.post(f"/api/v1/public/chat/sessions/{created['sessionId']}/messages",
+                      headers={"X-Chat-Session-Token":created["sessionToken"]},json={"message":question})
+    assert reply.status_code==200 and reply.get_json()["readOnlyMenu"]
+    assert reply.get_json()["message"]==current_shop_hours_reply("sunday", locale)
+    model.assert_not_called()
+    sent.assert_not_called()
+
+
+
+@pytest.mark.parametrize("source", [
+    CONDITIONAL+" Closed 26 December 2021 for maintenance.",
+    "Sundays 08:17–12:43 by appointment. Exception: Closed Sunday 26 December 2021 for maintenance.",
+    "Closed Sundays.",
+    "Daily 08:17–12:43.",
+    "Sunday 09:37–12:42 by appointment arranged 1/2 hr ahead.",
+    "Sunday 09:37–12:42. Closed Sunday 27/12.",
+])
+def test_ordinary_policy_keeps_a_separate_explicit_dated_closure_without_inference(source):
+    assert recurring_sunday_hours_reply({"storefrontPolicyAnswers":{"openingHours":source}},"en")==source

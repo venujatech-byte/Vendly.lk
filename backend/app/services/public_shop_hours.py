@@ -116,6 +116,26 @@ def _regular_schedule(value):
     return (original, result) if any(result.values()) else None
 
 
+_BARE_SUNDAY = re.compile(rf"sundays?(?:\s*:\s*|\s+){_HOURS}[.]?")
+_LEADING_SUNDAY = re.compile(rf"sundays?(?: hours are(?: from)?)?(?:\s*:\s*|\s+){_HOURS}(?=\s|[.;]|$)")
+
+
+def bare_sunday_window_agrees(location, policy):
+    """An identical bare window is not a replacement for the seller’s conditions."""
+    def normalize(value):
+        return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+    if not _BARE_SUNDAY.fullmatch(normalize(location)):
+        return False
+    typed = normalize(policy)
+    match = _LEADING_SUNDAY.match(typed)
+    if not match or re.search(r"\bsundays?\b", typed[match.end():]):
+        return False
+    bare = _regular_schedule(location)
+    primary = _regular_schedule(f"Sunday {match['start']}–{match['end']}")
+    return bool(bare and primary and bare[1] == primary[1])
+
+
 _SELLER_FIELDS = ("status", "shortCode", "storefrontPolicyAnswers.openingHours",
                   "storeLocation.openingHours", "storeLocation.isOnlineOnly")
 _LINK_FIELDS = ("status", "type", "businessId")

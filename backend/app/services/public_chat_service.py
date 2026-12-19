@@ -144,7 +144,9 @@ from app.services.pending_order_verification_consent import (
 from app.services.text import optional_text, required_text, word_characters
 from app.services.public_seller_contact import seller_contact_information_reply, seller_contact_information_request
 from app.services.public_shop_hours import ordinary_shop_hours_locale, public_shop_hours_reply
-from app.services.public_current_shop_hours import current_shop_hours_reply, current_shop_hours_request
+from app.services.public_current_shop_hours import (
+    current_shop_hours_reply, current_shop_hours_request, recurring_sunday_hours_reply,
+)
 from app.services.review_service import (
     list_public_product_reviews,
     list_public_seller_reviews,
@@ -2827,11 +2829,19 @@ def session_catalog(database, session):
         database.collection("businesses").document(session["businessId"]).get()
     )
     business = business_snapshot.to_dict()
+    if not business:
+        raise ApiError("store_not_found", "This Vendly store is unavailable.", 404)
     catalog = get_public_store(database, business.get("shortCode"))
     if catalog["business"].get("id") != session["businessId"]:
         raise ApiError("chat_store_changed", "Please reopen this shop to continue.", 409)
+    fresh_location = business.get("storeLocation")
+    if isinstance(fresh_location, dict):
+        fresh_location = {key: fresh_location[key] for key in ("openingHours", "isOnlineOnly") if key in fresh_location}
     return {
         **catalog,
+        # Only recurring hours consumes this internal current business view.
+        # Catalogue location can be cached even after a seller policy edit.
+        "_hoursAuthority": {"status": business.get("status"), "storeLocation": fresh_location},
         "business": {
             **catalog["business"],
             "chatStyle": business.get("chatStyle", "friendly"),
@@ -4150,7 +4160,19 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         locale = turn_reply_locale() or (
             stored if question_locale == "en" and stored in {"en", "si", "si-Latn", "ta"} else question_locale
         )
-        reply = current_shop_hours_reply(scope, locale)
+        if scope == "sunday":
+            try:
+                catalog = session_catalog(database, session)
+                shop = {**catalog["business"], **catalog.get("_hoursAuthority", {})}
+            except ApiError as error:
+                if error.status_code not in {404, 409}:
+                    raise
+                shop = None
+            except (GoogleAPICallError, RetryError):
+                shop = None
+            reply = recurring_sunday_hours_reply(shop, locale)
+        else:
+            reply = current_shop_hours_reply(scope, locale)
         metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
         save_chat_message(session_snapshot.reference, "customer", original_message,
                           session=session, remember_for_ai=False)
