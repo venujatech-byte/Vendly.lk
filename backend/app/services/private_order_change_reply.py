@@ -64,6 +64,7 @@ _TEXT = {
         "blocked": "I couldn’t change {order} here. Please contact the seller.",
         "blocked-cancel": "I couldn’t cancel {order} here. Please contact the seller.",
         "no-action": "I haven’t changed the order or sent a request to the seller.",
+        "merge-below-paid": "I couldn’t add those items. Your original order hasn’t changed. Please check with the seller before changing it.",
         "queued": "I added your request to the seller’s inbox.",
         "seller-phone": "Seller’s published phone: {phone}.",
         "total": "Order total: {amount}.", "courier": "Courier: {name}.", "waybill": "Waybill number: {reference}.",
@@ -77,6 +78,7 @@ _TEXT = {
         "blocked": "{order} මෙතැනින් වෙනස් කරන්න බැහැ. විකුණුම්කරුගෙන් අහන්න.",
         "blocked-cancel": "{order} මෙතැනින් අවලංගු කරන්න බැහැ. විකුණුම්කරුගෙන් අහන්න.",
         "no-action": "මම ඇණවුම වෙනස් කළේවත් විකුණුම්කරුට ඉල්ලීමක් යැව්වේවත් නැහැ.",
+        "merge-below-paid": "ඒ භාණ්ඩ එකතු කරන්න බැරි වුණා. ඔබේ මුල් ඇණවුම වෙනස් කරලා නැහැ. වෙනස ගැන විකුණුම්කරුගෙන් අහන්න.",
         "queued": "ඔබේ ඉල්ලීම විකුණුම්කරුගේ inbox එකට එකතු කළා.",
         "seller-phone": "විකුණුම්කරු දීලා තියෙන අංකය: {phone}.",
         "total": "ඇණවුමේ එකතුව: {amount}.", "courier": "කුරියර් සේවාව: {name}.", "waybill": "වේබිල් අංකය: {reference}.",
@@ -90,6 +92,7 @@ _TEXT = {
         "blocked": "{order} methanin wenas karanna ba. Seller gen ahanna.",
         "blocked-cancel": "{order} methanin cancel karanna ba. Seller gen ahanna.",
         "no-action": "Mama order eka wenas kale na, seller ta request ekak yawweth na.",
+        "merge-below-paid": "E items tika add karanna bari una. Oyage mul order eka wenas wela na. Wenas karanna kalin seller gen ahanna.",
         "queued": "Oyage request eka seller ge inbox ekata add kala.",
         "seller-phone": "Seller deela thiyena phone number eka: {phone}.",
         "total": "Order eke total eka: {amount}.", "courier": "Courier: {name}.", "waybill": "Waybill number eka: {reference}.",
@@ -103,6 +106,7 @@ _TEXT = {
         "blocked": "{order} ஐ இங்கே மாற்ற முடியவில்லை. விற்பனையாளரிடம் கேளுங்கள்.",
         "blocked-cancel": "{order} ஐ இங்கே ரத்து செய்ய முடியவில்லை. விற்பனையாளரிடம் கேளுங்கள்.",
         "no-action": "ஆர்டரை மாற்றவில்லை; விற்பனையாளருக்குக் கோரிக்கையும் அனுப்பவில்லை.",
+        "merge-below-paid": "அந்தப் பொருட்களைச் சேர்க்க முடியவில்லை. உங்கள் அசல் ஆர்டர் மாறவில்லை. அதை மாற்றுவதற்கு முன் விற்பனையாளரிடம் விசாரியுங்கள்.",
         "queued": "உங்கள் கோரிக்கையை விற்பனையாளரின் இன்பாக்ஸில் சேர்த்தேன்.",
         "seller-phone": "விற்பனையாளர் வெளியிட்ட தொலைபேசி எண்: {phone}.",
         "total": "ஆர்டரின் மொத்தம்: {amount}.", "courier": "கூரியர்: {name}.", "waybill": "Waybill எண்: {reference}.",
@@ -117,6 +121,8 @@ def _stored_label(value):
 def order_change_text(key, order, locale, *, count=None, published_phone="", queued=False):
     """Use only the selected order's exact display labels, count and total."""
     text = _TEXT.get(locale, _TEXT["en"])
+    if key == "merge-below-paid":
+        return text[key]
     reference = _stored_label(order.get("orderNumber"))
     label = text["order"].format(reference=reference) if reference else text["this"]
     if key == "merged":

@@ -98,6 +98,7 @@ from app.services.order_cancellation_reply import (
 )
 from app.services.order_service import (
     CUSTOMER_CANCELLABLE_STATUSES,
+    ORDER_MERGE_TOTAL_BELOW_PAID,
     can_report_chat_transfer,
     add_items_to_order,
     create_order,
@@ -5725,6 +5726,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 pass
             else:
                 published_phone = phone
+        if kind == "merge-below-paid":
+            # Record the reply without invoking the usual checkout transition:
+            # it can invalidate a quote or replace the channel's current menu.
+            reply = order_change_text(kind, {}, locale)
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
         if kind == "no-action":
             return {
                 **respond(order_change_text(kind, order, locale), "conversation",
@@ -7700,6 +7709,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     ],
                 )
             except ApiError as error:
+                if error.code == ORDER_MERGE_TOTAL_BELOW_PAID:
+                    return respond_order_change("merge-below-paid", None)
                 # Stock can sell out between the offer and the choice. Say so
                 # and fall back to a separate order rather than losing the cart.
                 return respond(

@@ -1622,6 +1622,7 @@ def update_order(database, business_id, order_id, uid, payload, editable_statuse
 # picked or dispatched, the packed contents no longer match the record, and a
 # customer must not be able to change what is already on its way.
 MERGEABLE_ORDER_STATUSES = {"needs-confirmation"}
+ORDER_MERGE_TOTAL_BELOW_PAID = "order_merge_total_below_paid"
 
 
 def order_accepts_more_items(order):
@@ -1765,6 +1766,41 @@ def add_items_to_order(database, business_id, order_id, uid, items):
                     },
                 )
 
+
+        subtotal_minor = sum(line["lineTotalMinor"] for line in existing_items)
+        total_weight_grams = sum(
+            line.get("unitWeightGrams", 0) * line["quantity"]
+            for line in existing_items
+        )
+        # Delivery is charged on the whole parcel. Keeping the old fee would
+        # undercharge the seller on the extra weight.
+        delivery_fee_minor = calculate_delivery_fee(
+            courier_snapshot.to_dict(),
+            total_weight_grams,
+            order.get("district", ""),
+        )
+        discount_minor = order.get("discountTotalMinor", 0)
+        total_minor = (
+            subtotal_minor
+            - discount_minor
+            + delivery_fee_minor
+            + order.get("taxTotalMinor", 0)
+        )
+        paid_amount_minor = order.get("paidAmountMinor", 0)
+        if paid_amount_minor > total_minor:
+            # As for ordinary payment recording, there must not be a negative
+            # amount to collect. Keep the earlier order and recorded money as-is.
+            raise ApiError(
+                ORDER_MERGE_TOTAL_BELOW_PAID,
+                "The updated order total would be below the amount already received.",
+                409,
+            )
+
+        for item in items:
+            variant_snapshot = variant_snapshots[item["variantId"]]
+            variant = variant_snapshot.to_dict()
+            product = product_snapshots[variant["productId"]].to_dict()
+            quantity = item["quantity"]
             quantities_by_product[variant["productId"]] += quantity
             available_before = variant.get("stockAvailable", 0)
             available_after = available_before - quantity
@@ -1847,26 +1883,6 @@ def add_items_to_order(database, business_id, order_id, uid, items):
             )
 
         mark_cache_changed(database, business_id, "products", current_transaction)
-        subtotal_minor = sum(line["lineTotalMinor"] for line in existing_items)
-        total_weight_grams = sum(
-            line.get("unitWeightGrams", 0) * line["quantity"]
-            for line in existing_items
-        )
-        # Delivery is charged on the whole parcel. Keeping the old fee would
-        # undercharge the seller on the extra weight.
-        delivery_fee_minor = calculate_delivery_fee(
-            courier_snapshot.to_dict(),
-            total_weight_grams,
-            order.get("district", ""),
-        )
-        discount_minor = order.get("discountTotalMinor", 0)
-        total_minor = (
-            subtotal_minor
-            - discount_minor
-            + delivery_fee_minor
-            + order.get("taxTotalMinor", 0)
-        )
-        paid_amount_minor = order.get("paidAmountMinor", 0)
         added_quantity = sum(item["quantity"] for item in items)
         current_transaction.update(
             order_reference,
