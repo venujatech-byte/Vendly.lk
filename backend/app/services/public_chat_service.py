@@ -98,6 +98,7 @@ from app.services.shopping_clarification import (
     variant_detail_text, variant_question,
 )
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
+from app.services.shopping_split_names import split_name_reference
 from app.services.shopping_specific_facts import (
     answer_specific_fact, is_pre_purchase_technical_question, requested_specific_fact,
 )
@@ -3779,6 +3780,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     specific_ask = None
     listing_repair = None
     ordinal_listing = False
+    split_listing = False
     repair_topic, repair_ids = None, []
     if listing_eligible and not (overview_id or whatsapp_button or private_input or listing_pick):
         current_listing_id = ((linked_product_id if new_product_link else None)
@@ -3828,17 +3830,33 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 direct_listing = selected_listing
             else:
                 exact_listings = exact_product_mentions(message, products)
-                product_scope = exact_listings[0] if len(exact_listings) == 1 else None
-                if product_scope:
-                    detail_topic, detail_locale = listing_topic(message, product_scope["name"])
-                elif not exact_listings:
-                    product_scope = selected_listing
-                if product_scope:
-                    variant_ask = variant_question(message, product_scope) if not detail_topic else None
-                    if not (detail_topic or variant_ask):
-                        specific_ask = requested_specific_fact(message)
-                    if detail_topic or variant_ask or specific_ask:
-                        direct_listing = product_scope
+                # Only a full printed name in the shopper's read-only question
+                # can ground this weaker identity, never AI text or cart state.
+                if not (exact_listings or new_product_link or whatsapp_product_id):
+                    quote_text = item_quote.wording if item_quote else message
+                    split = split_name_reference(quote_text, products)
+                    if split:
+                        split_topic, split_locale = listing_topic(quote_text, split.phrase)
+                        if split_topic and (not item_quote or split_topic == "price"):
+                            if len(split.products) == 1:
+                                direct_listing = split.products[0]
+                                detail_topic, detail_locale = split_topic, split_locale
+                                split_listing = True
+                            else:
+                                listing_repair = "split-name"
+                                detail_locale = split_locale
+                if not (listing_repair or split_listing):
+                    product_scope = exact_listings[0] if len(exact_listings) == 1 else None
+                    if product_scope:
+                        detail_topic, detail_locale = listing_topic(message, product_scope["name"])
+                    elif not exact_listings:
+                        product_scope = selected_listing
+                    if product_scope:
+                        variant_ask = variant_question(message, product_scope) if not detail_topic else None
+                        if not (detail_topic or variant_ask):
+                            specific_ask = requested_specific_fact(message)
+                        if detail_topic or variant_ask or specific_ask:
+                            direct_listing = product_scope
     listing_question = bool(listing_eligible and detail_topic and len(listing_shortlist) > 1
                             and not (listing_repair or direct_listing or session.get("selectedProductId") or session.get("productId")
                                      or linked_product_id or overview_id or whatsapp_button or private_input))
@@ -4274,16 +4292,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
     if item_quote and not listing_repair:
         candidates = exact_product_mentions(item_quote.wording, products)
-        if not candidates and ordinal_listing:
+        if not candidates and (ordinal_listing or split_listing):
             candidates = [direct_listing]
         if not candidates and re.match(r"(?:meka|meke|this(?: one| item)?)\b", item_quote.wording.lstrip(), re.I):
             selected = session.get("selectedProductId") or session.get("productId")
             candidates = [item for item in products if item["id"] == selected]
         item = candidates[0] if len(candidates) == 1 else None
         reply_key, reply_values = item_quote_text(item, item_quote, CHAT_LINE_QUANTITY_LIMIT)
-        language = "si" if item_quote.locale == "si-Latn" else item_quote.locale
+        reply_locale = preferred_locale or item_quote.locale
+        language = coarse_language(reply_locale)
         return respond(
-            conversation_text(reply_key, item_quote.locale, **reply_values),
+            conversation_text(reply_key, reply_locale, **reply_values),
             "product-answer" if item else "conversation", product=item,
             is_translated=True, preserve_checkout=True,
         )
@@ -4303,6 +4322,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
 
     if listing_repair:
+        if listing_repair == "split-name":
+            reply_locale = preferred_locale or detail_locale or shopping_reply_language(language, message)
+            language = coarse_language(reply_locale)
+            return respond(conversation_text("listing-ambiguous-name", reply_locale),
+                           "conversation", is_translated=True)
         reply_locale = shopping_reply_language(language, message)
         if listing_repair == "unavailable":
             return respond(conversation_text("shown-item-unavailable", reply_locale),
