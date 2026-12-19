@@ -21,6 +21,10 @@ const implementation = [
   section("  async function refreshCheckoutQuote(", "\n  useEffect(() => {\n    if (browserCheckoutScope)"),
   section("  async function ensureChatSession(", "\n  // Reuse the private chat"),
   section("  function restoreCheckoutBasket(", "\n  // Product share links"),
+  section("  async function sendChatImage(", "\n  function restoreCheckoutBasket"),
+  section("  async function checkout(event)", "\n  async function submitReview"),
+  readFileSync(new URL("../hooks/useChatSessionRecovery.js", import.meta.url), "utf8")
+    .replace(/^[^]*?export function /, "function "),
 ].join("\n");
 
 const key = helpers.chatSessionStorageKey("store", "", null, "fictional-shop");
@@ -53,7 +57,7 @@ function fixture(changes = {}) {
     cartEditedRef: { current: false }, cartEditVersion: { current: 0 }, browserCartRef: { current: [] },
     storeCode: "store", linkType: "store", activeProductCode: "", business: { id: "fictional-shop" },
     user: null, products: [], cart: [], customer: {}, messages: [], localSaved: a, isSending: false,
-    order: null, history, calls: [], cacheWrites: [], messagesCacheRef: { current: new Map() },
+    order: null, checkoutOpen: true, cartOpen: true, paymentChoice: "cod", history, calls: [], cacheWrites: [], messagesCacheRef: { current: new Map() },
     voices: [], CHAT_LANGUAGE_TO_VOICE: { ta: "ta-LK" }, ...changes,
   };
   Object.defineProperty(c, "browserCheckoutScope", { get: () => scope(c.session) });
@@ -63,6 +67,7 @@ function fixture(changes = {}) {
     Cart: "cart", Messages: "messages", Session: "session", ErrorMessage: "error", CheckoutAuthority: "checkoutAuthority",
     CheckoutRecoveryScope: "checkoutRecoveryScope", HasMoreMessages: "hasMoreMessages", MessageText: "messageText",
     IsSending: "isSending", Customer: "customer", ConfirmedOrder: "order", ChatLanguage: "language", VoiceLanguage: "voice",
+    IsCheckoutOpen: "checkoutOpen", IsCartOpen: "cartOpen",
   })) {
     c["set" + name] = (value) => {
       const apply = () => {
@@ -97,6 +102,16 @@ function fixture(changes = {}) {
     c.calls.push({ method: "POST", id, token, command, body });
     if (c.postResult) return c.postResult;
     throw Object.assign(new Error("Synthetic stale quote"), { code: "checkout_quote_stale" });
+  };
+  c.useRef = (current) => ({ current });
+  c.createPublicChatOrder = (id, token, body) => {
+    c.calls.push({ method: "ORDER", id, token, body });
+    return c.orderResult;
+  };
+  c.compressUploadImage = async () => ({ url: "fixture:local-only-image" });
+  c.sendPublicChatImage = (id, token, url, caption, payment) => {
+    c.calls.push({ method: "IMAGE", id, token, url, caption, payment });
+    return c.imageResult;
   };
   vm.createContext(c);
   vm.runInContext(implementation, c, { filename: "StorefrontPage.checkout-handlers.js" });
@@ -283,4 +298,172 @@ test("cart edits made while a response is pending are not replaced by an older r
   assert.equal(c.cart[0].quantity, 1);
   assert.equal(shown(c).actionable, null);
   assert.equal(shown(c).canRestore, true);
+});
+
+const checkoutEvent = () => ({ preventDefault() {} });
+const secondItem = { ...item, variantId: "v2", quantity: 3 };
+const receipt = { name: "fixture.jpg", type: "image/jpeg" };
+const receiptPayment = { orderId: "order-a", amount: "19.95", submissionId: "fixture-only" };
+const imageAccepted = {
+  caption: "First chat fixture receipt", message: "Fixture receipt acknowledged",
+  imageUrl: "fixture:receipt-only", privateAttachment: { id: "attachment-a" },
+};
+
+test("a late direct checkout success does not update the new conversation's display or basket", async () => {
+  const result = deferred();
+  const c = fixture({ cart: [item], orderResult: result.promise });
+  const pending = c.checkout(checkoutEvent());
+  await sent(c);
+  open(c, b);
+  edit(c, [secondItem]);
+  c.isSending = true;
+  result.resolve(accepted);
+  await pending;
+  assert.equal(c.calls[0].id, a.sessionId);
+  assert.equal(c.order, null);
+  assert.deepEqual(c.session, b);
+  assert.deepEqual(c.cart, [secondItem]);
+  assert.equal(c.checkoutOpen, true);
+  assert.equal(c.cartOpen, true);
+  assert.equal(c.isSending, true);
+});
+
+test("a queued direct success is ignored after scope changes; present direct success still renders once", async () => {
+  const c = fixture({ cart: [item], orderResult: accepted, queue: new Set(["order", "session", "cart"]), setters: [] });
+  await c.checkout(checkoutEvent());
+  assert.ok(c.setters.length > 0);
+  open(c, b);
+  edit(c, [secondItem]);
+  for (const { apply } of c.setters) apply();
+  assert.equal(c.order, null);
+  assert.deepEqual(c.session, b);
+  assert.deepEqual(c.cart, [secondItem]);
+
+  const result = deferred();
+  const current = fixture({ cart: [item], orderResult: result.promise, paymentChoice: "bank-full" });
+  const first = current.checkout(checkoutEvent());
+  await current.checkout(checkoutEvent());
+  assert.equal(current.calls.length, 1, "do not double send the same pending form");
+  assert.equal(current.calls[0].body.paymentMethod, "paid");
+  assert.equal(current.calls[0].body.paymentPending, true);
+  assert.deepEqual(plain(current.calls[0].body.items), [{ variantId: "v1", quantity: 2 }]);
+  result.resolve(accepted);
+  await first;
+  assert.equal(current.order.id, "order-a");
+  assert.equal(current.session.state, "completed");
+  assert.equal(current.session.orderId, "order-a");
+  assert.deepEqual(plain(current.cart), []);
+  assert.equal(current.checkoutOpen, false);
+  assert.equal(current.isSending, false);
+});
+
+test("same-conversation direct success preserves a deliberately edited basket made after submission", async () => {
+  const result = deferred();
+  const c = fixture({ cart: [item], orderResult: result.promise });
+  const pending = c.checkout(checkoutEvent());
+  await sent(c);
+  edit(c, [secondItem]);
+  result.resolve(accepted);
+  await pending;
+  assert.equal(c.order.id, "order-a");
+  assert.equal(c.session.state, "completed");
+  assert.deepEqual(c.cart, [secondItem]);
+  assert.equal(c.cartOpen, true);
+  assert.equal(c.checkoutOpen, false);
+});
+
+test("a late direct checkout error cannot change a new route's error or spinner", async () => {
+  const result = deferred();
+  const c = fixture({ cart: [item], orderResult: result.promise });
+  const pending = c.checkout(checkoutEvent());
+  await sent(c);
+  open(c, a, "store:new-route");
+  c.error = "The current route has its own banner.";
+  c.isSending = true;
+  result.reject(new Error("Late direct fixture error."));
+  await pending;
+  assert.equal(c.error, "The current route has its own banner.");
+  assert.equal(c.isSending, true);
+});
+
+test("a late fixture receipt never appends to the new conversation or overwrites either cache", async () => {
+  const result = deferred();
+  const c = fixture({ imageResult: result.promise });
+  const pending = c.sendChatImage(receipt, receiptPayment);
+  await sent(c);
+  open(c, b);
+  c.isSending = true;
+  result.resolve(imageAccepted);
+  assert.equal(await pending, false, "the new form must not report sent");
+  assert.equal(c.calls[0].id, a.sessionId);
+  assert.deepEqual(c.messages.map(({ text }) => text), ["Only conversation B."]);
+  assert.equal(c.cacheWrites.length, 0);
+  assert.equal(c.messagesCacheRef.current.size, 0);
+  assert.equal(c.isSending, true);
+});
+
+test("a retired image is not posted after local image preparation, and late failures stay in their scope", async () => {
+  const preparation = deferred();
+  const c = fixture();
+  let begun = false;
+  c.compressUploadImage = () => { begun = true; return preparation.promise; };
+  const pending = c.sendChatImage(receipt, receiptPayment);
+  await nextTick();
+  assert.equal(begun, true);
+  open(c, b);
+  c.retireChatPost();
+  assert.equal(c.isSending, false);
+  preparation.resolve({ url: "fixture:prepared-but-never-sent" });
+  assert.equal(await pending, false);
+  assert.deepEqual(c.calls, []);
+
+  const result = deferred();
+  const late = fixture({ imageResult: result.promise });
+  const old = late.sendChatImage(receipt, receiptPayment);
+  await sent(late);
+  open(late, { ...a, sessionToken: "unrelated-token-rotation" });
+  late.error = "Current scope's banner.";
+  late.isSending = true;
+  result.reject(new Error("Late fixture receipt error."));
+  assert.equal(await old, false);
+  assert.equal(late.error, "Current scope's banner.");
+  assert.equal(late.isSending, true);
+});
+
+test("authenticated same-conversation form renewal may retry exactly once; receipt remains in its own transcript", async () => {
+  const renewed = { ...a, sessionToken: "authenticated-rotated-token" };
+  for (const kind of ["ORDER", "IMAGE"]) {
+    const c = fixture({ user: { uid: "fixture-buyer", isAnonymous: false }, cart: [item], imageResult: imageAccepted, orderResult: accepted });
+    let renewals = 0;
+    c.resumePublicChatSession = async (id) => {
+      assert.equal(id, a.sessionId);
+      ++renewals;
+      return renewed;
+    };
+    c.runChatRequest = vm.runInContext("useChatSessionRecovery(session, user, chatRoute, acceptChatRenewal)", c);
+    const transport = kind === "ORDER" ? "createPublicChatOrder" : "sendPublicChatImage";
+    const send = c[transport];
+    c[transport] = (id, token, ...rest) => {
+      const response = send(id, token, ...rest);
+      if (token === a.sessionToken) throw Object.assign(new Error("Expired test proof"), { code: "chat_session_expired" });
+      return response;
+    };
+    if (kind === "ORDER") await c.checkout(checkoutEvent());
+    else assert.equal(await c.sendChatImage(receipt, receiptPayment), true);
+    assert.equal(renewals, 1);
+    assert.deepEqual(c.calls.filter(({ method }) => method === kind).map(({ token }) => token),
+      [a.sessionToken, renewed.sessionToken]);
+    assert.equal(c.session.sessionToken, renewed.sessionToken);
+    assert.equal(c.isSending, false);
+    if (kind === "ORDER") assert.equal(c.order.id, "order-a");
+    else {
+      assert.equal(c.calls[1].payment.amount, "19.95");
+      assert.deepEqual(plain(c.messages.map(({ text }) => text)), [
+        imageAccepted.caption, imageAccepted.message,
+      ]);
+      assert.equal(c.messages[0].privateAttachment.id, "attachment-a");
+      assert.deepEqual([...c.messagesCacheRef.current.keys()], [a.sessionId]);
+      assert.equal(c.cacheWrites.filter(([key]) => key === a.sessionId).length, 1);
+    }
+  }
 });

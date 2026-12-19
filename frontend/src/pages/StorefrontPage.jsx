@@ -242,6 +242,38 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
   function isCurrentChatPost(post) {
     return pendingChatPostIsCurrent(post, pendingChatPost.current, chatRouteRef.current, checkoutScopeRef.current);
   }
+
+  function beginChatPost() {
+    const pending = pendingChatPost.current;
+    if (isSending || checkoutScopeRef.current !== browserCheckoutScope || chatRouteRef.current !== chatRoute
+        || (isCurrentChatPost(pending) && !pending.done)) return null;
+    const post = {
+      route: chatRoute, sessionId: session?.sessionId,
+      scopes: new Set([browserCheckoutScope]), done: false,
+    };
+    pendingChatPost.current = post;
+    setIsSending((current) => isCurrentChatPost(post) ? true : current);
+    setErrorMessage((current) => isCurrentChatPost(post) ? "" : current);
+    return post;
+  }
+
+  function acceptChatPostSession(post, active) {
+    const scope = checkoutScope(sessionStorageKey, active);
+    if (!scope || !isCurrentChatPost(post) || (post.sessionId && post.sessionId !== active.sessionId)) return false;
+    post.sessionId = active.sessionId;
+    post.scopes.add(scope);
+    return true;
+  }
+
+  function canSendChatPost(post, active) {
+    const scope = checkoutScope(sessionStorageKey, active);
+    return Boolean(scope) && isCurrentChatPost(post) && post.scopes.has(scope);
+  }
+
+  function finishChatPost(post) {
+    post.done = true;
+    if (isCurrentChatPost(post)) setIsSending((current) => isCurrentChatPost(post) ? false : current);
+  }
   const [checkoutAuthority, setCheckoutAuthority] = useState(null);
   const [checkoutRecoveryScope, setCheckoutRecoveryScope] = useState("");
   const liveCheckoutAuthority = checkoutAuthority?.scope === browserCheckoutScope ? checkoutAuthority : null;
@@ -1150,21 +1182,19 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
 
   // Reuse the private chat attachment upload for the bank transfer form.
   async function sendChatImage(file, payment) {
-    if (!file || isSending) return false;
-
-    setIsSending(true);
-    setErrorMessage("");
+    if (!file) return false;
+    const post = beginChatPost();
+    if (!post) return false;
     try {
-      const activeSession = await ensureChatSession();
+      const activeSession = await ensureChatSession((active) => acceptChatPostSession(post, active));
+      if (!canSendChatPost(post, activeSession)) return false;
       const { url } = await compressUploadImage(file);
-      const response = await runChatRequest(activeSession, (active) => sendPublicChatImage(
-        active.sessionId,
-        active.sessionToken,
-        url,
-        "",
-        payment,
-      ));
+      if (!canSendChatPost(post, activeSession)) return false;
+      const response = await runChatRequest(activeSession, (active) => canSendChatPost(post, active)
+        ? sendPublicChatImage(active.sessionId, active.sessionToken, url, "", payment) : null);
+      if (!response || !isCurrentChatPost(post)) return false;
       setMessages((current) => {
+        if (!isCurrentChatPost(post)) return current;
         const list = current || [];
         const customerImg = {
           role: "customer", text: response.caption || "",
@@ -1180,18 +1210,18 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
           updated.push(assistantMsg);
         }
 
-        if (activeSession?.sessionId) {
-          messagesCacheRef.current.set(activeSession.sessionId, updated);
-          saveMessagesToSession(activeSession.sessionId, updated);
+        if (post.sessionId) {
+          messagesCacheRef.current.set(post.sessionId, updated);
+          saveMessagesToSession(post.sessionId, updated);
         }
         return updated;
       });
       return true;
     } catch (error) {
-      setErrorMessage(error.message);
+      setErrorMessage((current) => isCurrentChatPost(post) ? error.message : current);
       return false;
     } finally {
-      setIsSending(false);
+      finishChatPost(post);
     }
   }
 
@@ -1589,13 +1619,13 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
 
   async function checkout(event) {
     event.preventDefault();
-    if (!session || cart.length === 0) return;
-
-    setIsSending(true);
-    setErrorMessage("");
+    if (!browserCheckoutScope || cart.length === 0) return;
+    const post = beginChatPost();
+    if (!post) return;
+    const sentCartVersion = cartEditVersion.current;
 
     try {
-      const response = await runChatRequest(session, (active) => createPublicChatOrder(
+      const response = await runChatRequest(session, (active) => canSendChatPost(post, active) ? createPublicChatOrder(
         active.sessionId,
         active.sessionToken,
         {
@@ -1622,16 +1652,19 @@ function StorefrontPage({ linkType, onVerificationRequired }) {
             quantity: item.quantity,
           })),
         },
-      ));
-      setConfirmedOrder(response.order);
-      setSession((current) => ({ ...current, state: "completed", orderId: response.order.id }));
-      setIsCheckoutOpen(false);
-      setIsCartOpen(false);
-      setCart([]);
+      ) : null);
+      if (!response?.order || !isCurrentChatPost(post)) return;
+      ++checkoutRead.current;
+      setConfirmedOrder((current) => isCurrentChatPost(post) ? response.order : current);
+      setSession((current) => canSendChatPost(post, current)
+        ? { ...current, state: "completed", orderId: response.order.id } : current);
+      setIsCheckoutOpen((current) => isCurrentChatPost(post) ? false : current);
+      setIsCartOpen((current) => isCurrentChatPost(post) && cartEditVersion.current === sentCartVersion ? false : current);
+      setCart((current) => isCurrentChatPost(post) && cartEditVersion.current === sentCartVersion ? [] : current);
     } catch (error) {
-      setErrorMessage(error.message);
+      setErrorMessage((current) => isCurrentChatPost(post) ? error.message : current);
     } finally {
-      setIsSending(false);
+      finishChatPost(post);
     }
   }
 
