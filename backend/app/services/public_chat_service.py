@@ -132,6 +132,7 @@ from app.services.shopping_clarification import (
     buyer_qualified_base_price, scoped_listing_price, shortlist_question, shortlist_romanized,
     single_default_price, unmatched_listing_price, variant_detail_text, variant_question,
 )
+from app.services.shopping_item_money import catalogue_price_currency, item_money_question, item_money_reply
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
 from app.services.shopping_local_budget import local_budget_locale, local_budget_question, local_budget_text
 from app.services.shopping_private_history import has_private_payment_value, is_legacy_private_payment_text
@@ -3823,13 +3824,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                                       session=session, remember_for_ai=False)
                     return {"message": reply, **metadata, "readOnlyMenu": True}
 
+    money_catalog = None
     if (current_state == "browsing" and not (
             session.get("aiPaused") or session.get("orderId") or receipt_draft or parcel_estimate
             or private_input or private_reply or existing_order_number or payment_purchase
             or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
             or payload.get("productCode") or is_cancel_order_request(message))):
-        if option_request := variant_request(message):
-            option_scope = session_catalog(database, session)
+        money_request = (item_money_question(message) if session.get("status") != "completed"
+                         and not session.get("orderIds") else None)
+        item_scope = money_request and money_request.kind in {"unit", "foreign-unit", "currency"}
+        currency_scope = money_request and money_request.kind in {"foreign-unit", "currency", "exchange"}
+        if option_request := variant_request(money_request.wording if item_scope else message):
+            option_scope = money_catalog = session_catalog(database, session)
             option_catalogue = option_scope["products"]
             named = exact_product_mentions(message, option_catalogue)
             if (option_request.shared_price_stock and not named and len(option_request.all_skus) == 2
@@ -3842,14 +3848,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             )
             choice = None
             if len(named) == 1:
-                currency = str(option_scope["business"].get("currency") or "LKR").strip().upper()
-                choice = variant_choice_reply(named[0], option_request, locale, currency=currency)
+                currency = catalogue_price_currency(option_scope["business"], named[0])
+                choice = variant_choice_reply(named[0], option_request, locale,
+                                              currency=None if currency_scope else currency,
+                                              include_unknown_price=not currency_scope)
             if choice is None and option_request.excluded_skus:
                 choice = variant_identity_prompt(locale), True
             elif choice is None and option_request.shared_price_stock and len(named) != 1:
                 choice = variant_listing_prompt(locale), True
             if choice:
                 reply, clarification = choice
+                if currency_scope and not clarification:
+                    reply += "\n" + item_money_reply(money_request, option_scope["business"], named[0], locale)
                 action = "conversation" if clarification else "product-answer"
                 metadata = {"action": action, "state": current_state, "language": coarse_language(locale)}
                 save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
@@ -3857,6 +3867,33 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                 save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
                                   remember_for_ai=False)
                 return {**metadata, "message": reply, "readOnlyMenu": True}
+        if money_request:
+            money_catalog = money_catalog or session_catalog(database, session)
+            named = exact_product_mentions(message, money_catalog["products"])
+            # An unnamed product is not a missing subject when the shopper
+            # asked the established category/shortlist budget filter.
+            budget_scope = not named and money_request.kind == "unit" and local_budget_question(
+                message, catalogue_categories(money_catalog["products"]),
+            )
+            # An explicit shipping-excluded LKR question about a current/raw
+            # shortlist slot or a split printed model has an existing grounded
+            # owner. Let it resolve or clarify before asking for a product.
+            # Foreign price requests never enter that LKR quote path.
+            legacy_item = item_quote_question(message) if not named and money_request.kind == "unit" else None
+            bound_item_scope = legacy_item and (
+                shortlist_question(message) or split_name_reference(legacy_item.wording, money_catalog["products"])
+            )
+            if len(named) <= 1 and not (budget_scope or bound_item_scope):
+                locale = (turn_reply_locale() or money_request.locale or session.get("replyLocale")
+                          or session.get("language", "en"))
+                reply = item_money_reply(money_request, money_catalog["business"], named[0] if named else None, locale)
+                if reply is not None:
+                    metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+                    save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                                      remember_for_ai=False)
+                    save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                                      remember_for_ai=False)
+                    return {**metadata, "message": reply, "readOnlyMenu": True}
     whatsapp_webhook = is_meta_chat and has_request_context() and getattr(g, "whatsapp_pilot", False)
     shopping_ai_enabled = whatsapp_webhook and (
         session.get("channel") == "messenger" or current_app.config.get("WHATSAPP_SHOPPING_AI_ENABLED", True)
@@ -3979,7 +4016,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "datedListingGaps": gaps,
         }
 
-    catalog = session_catalog(database, session)
+    catalog = money_catalog or session_catalog(database, session)
     products = catalog["products"]
     product_code = payload.get("productCode") if session.get("sharedConversation") else None
     linked_product_id = next((
@@ -4853,7 +4890,9 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             selected = session.get("selectedProductId") or session.get("productId")
             candidates = [item for item in products if item["id"] == selected]
         item = candidates[0] if len(candidates) == 1 else None
-        reply_key, reply_values = item_quote_text(item, item_quote, CHAT_LINE_QUANTITY_LIMIT)
+        reply_key, reply_values = item_quote_text(
+            item, item_quote, CHAT_LINE_QUANTITY_LIMIT, currency=catalogue_price_currency(business, item),
+        )
         reply_locale = preferred_locale or item_quote.locale
         language = coarse_language(reply_locale)
         return respond(

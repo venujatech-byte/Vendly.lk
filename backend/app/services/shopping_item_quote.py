@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
+from app.services.shopping_item_money import listing_row_currency_matches
+
 _SHIPPING = r"(?:delivery|shipping|courier|postage|parcel\s+charge|ඩිලිවරි|டெலிவரி)"
 _COST = r"(?:\s+(?:fees?|charges?|costs?))?"
 _EXCLUSION = re.compile(
@@ -115,7 +117,7 @@ def _money_text(value):
     return f"LKR {rupees:,}.{cents:02d}"
 
 
-def item_quote_text(product, question, quantity_limit):
+def item_quote_text(product, question, quantity_limit, *, currency="LKR"):
     """Return (translation key, grounded values); never create cart/order state."""
     if product is None:
         return "item-quote-product", {}
@@ -141,7 +143,7 @@ def item_quote_text(product, question, quantity_limit):
     else:
         count = 1
     price = option.get("sellingPriceMinor")
-    if type(price) is not int or price <= 0:
+    if not listing_row_currency_matches(option, currency) or type(price) is not int or price <= 0:
         return "listing-price-not-listed", values
     if subtotal:
         return "item-quote-subtotal", {**values, "count": count, "amount": _money_text(count * price)}

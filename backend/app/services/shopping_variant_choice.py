@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from app.services.shopping_clarification import exclusive_description_colour_text, variant_question
+from app.services.shopping_item_money import listing_row_currency_matches
 
 
 _DASHES = str.maketrans("‐‑‒–—−’", "------'")
@@ -13,7 +14,7 @@ _AVAIL = re.compile(
     r"how many (?:units?|items?) (?:are )?left)\b|ගන්න තියෙනවද|තියෙනවද|ගන්න පුළුවන්ද|කීයද ඉතිරි|"
     r"இருப்பில்|கையிருப்பு|கிடைக்குமா|கிடைக்கிறதா|இருக்கிறதா", re.I,
 )
-_PRICE = re.compile(r"\b(?:price|prices|how much|cost|kiyada|keeyada|gaana)\b|මිල|ගාණ|වிலை|எவ்வளவு", re.I)
+_PRICE = re.compile(r"\b(?:price|prices|how much|cost|kiyada|keeyada|gaana)\b|මිල|ගාණ|விலை|எவ்வளவு", re.I)
 # A shared "price and stock" question differs from separately asking for
 # the price of one option and the availability of another. Only the former
 # can be applied to both option labels.
@@ -112,7 +113,7 @@ _MARK_STOP = {
     "than", "but", "not", "no", "is", "are", "has", "have", "what", "which", "any", "do", "does", "if",
     "all", "both", "each", "own", "my", "second", "other", "another", "different", "specific",
     "two", "three", "2", "3", "same", "one", "listed", "selected", "unselected", "current", "available",
-    "stock", "availability", "price", "prices", "cost", "costs", "only", "pick", "choose", "show", "tell",
+    "stock", "availability", "price", "prices", "cost", "costs", "item", "unit", "selling", "only", "pick", "choose", "show", "tell",
     "looking", "said", "code", "sku", "yet", "wanted", "want", "need", "help", "please", "currently",
     "today", "now", "asking", "sells", "supply", "carries", "carrying",
     "deka", "dekak", "eka", "ekak", "eke", "ekata", "thiyenawada", "tiyenawada", "kiyada", "keeyada",
@@ -358,7 +359,7 @@ def variant_listing_prompt(locale):
     return _MIXED_TEXT.get(locale, _MIXED_TEXT["en"])[3]
 
 
-def _priced_availability(product, row, phrases, locale, currency, *, include_sku=False):
+def _priced_availability(product, row, phrases, locale, currency, *, include_sku=False, include_unknown_price=True):
     status = _availability_status(row)
     display = _row_label(row)
     if include_sku:
@@ -366,8 +367,8 @@ def _priced_availability(product, row, phrases, locale, currency, *, include_sku
     availability = phrases[status].format(product=product["name"], option=display)
     buyable, posted, price_unknown, _ = _MIXED_TEXT.get(locale, _MIXED_TEXT["en"])
     amount = row.get("sellingPriceMinor")
-    if currency != "LKR" or type(amount) is not int or amount <= 0 or status == 6:
-        return f"{availability} {price_unknown}"
+    if not listing_row_currency_matches(row, currency) or type(amount) is not int or amount <= 0 or status == 6:
+        return f"{availability} {price_unknown}" if include_unknown_price else availability
     major, minor = divmod(amount, 100)
     price = (buyable if status == 5 else posted).format(amount=f"LKR {major:,}.{minor:02d}")
     return f"{availability} {price}"
@@ -485,7 +486,7 @@ def _single_stock_colour_evidence(product, request, text, locale):
     return label, attribution, extra_label or request.compare
 
 
-def variant_choice_reply(product, request, locale, *, currency="LKR"):
+def variant_choice_reply(product, request, locale, *, currency="LKR", include_unknown_price=True):
     phrases = _TEXT.get(locale, _TEXT["en"])
     rows = [row for row in product.get("variants") or [] if _row_label(row)]
     if not rows and not product.get("hasSizes"):
@@ -542,7 +543,8 @@ def variant_choice_reply(product, request, locale, *, currency="LKR"):
         if same_label and not all(isinstance(row.get("sku"), str) and _PUBLIC_LABEL.fullmatch(row["sku"])
                                   and not _PRIVATE_COUNT_TEXT.search(row["sku"]) for row in ordered):
             return phrases[0].format(product=product["name"]), True
-        return "\n".join(_priced_availability(product, row, phrases, locale, currency, include_sku=same_label)
+        return "\n".join(_priced_availability(product, row, phrases, locale, currency, include_sku=same_label,
+                                                    include_unknown_price=include_unknown_price)
                           for row in ordered), False
 
     explicit_rows = [row for row in rows if request.sku and request.sku == _key(row.get("sku"))]
@@ -623,7 +625,8 @@ def variant_choice_reply(product, request, locale, *, currency="LKR"):
     # When a single exact option is identified, honour both of the buyer's
     # questions even if the price and stock words are in separate sentences.
     if request.price and len(picked) == 1 and not missing and not request.alternatives:
-        output.append(_priced_availability(product, picked[0], phrases, locale, currency))
+        output.append(_priced_availability(product, picked[0], phrases, locale, currency,
+                                           include_unknown_price=include_unknown_price))
     else:
         output.extend(phrases[_availability_status(row)].format(
             product=product["name"], option=_row_label(row),

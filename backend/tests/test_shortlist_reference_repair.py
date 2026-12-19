@@ -114,6 +114,26 @@ def test_valid_ordinal_item_only_quote_uses_grounded_original_slot(shortlist):
     assert not chat.cart
 
 
+@pytest.mark.parametrize("currency", ["US$", "American dollars"])
+def test_foreign_ordinal_item_only_quote_never_uses_the_old_local_amount(shortlist, currency):
+    ask, chat, products = shortlist
+    products[1]["variants"] = [{**products[1]["variants"][0], "size": ""}]
+    body = ask(f"What is the price in {currency} without shipping of the second card on this list?")
+    assert body["action"] == "conversation" and "USD" in body["message"] and "conversion" in body["message"]
+    assert not body.get("product") and "LKR" not in body["message"] and "9,000" not in body["message"]
+    assert not chat.cart and not chat.session.get("orderId")
+
+
+def test_currency_mismatched_original_slot_never_becomes_an_lkr_offer(shortlist):
+    ask, chat, products = shortlist
+    products[1]["variants"] = [{**products[1]["variants"][0], "size": "", "currency": "USD"}]
+    body = ask("What is the price without shipping of the second card on this list?")
+    assert body["product"]["id"] == "shoes"
+    assert "price" in body["message"].casefold()
+    assert "LKR" not in body["message"] and "9,000" not in body["message"]
+    assert not chat.cart and not chat.session.get("orderId")
+
+
 def test_whole_set_shipping_and_cart_instructions_do_not_become_single_card_questions():
     assert shortlist_question("What are the prices of all the cards on this list?") is None
     assert shortlist_question("What is the delivery fee for the first card on this list?") is None

@@ -133,3 +133,11 @@ def test_split_name_clarifier_and_item_quote_honor_explicit_reply_language(store
     quote = stores("lake", "Reply in Tamil: How much is Aero Seal X-12 without shipping?")
     assert quote["product"]["id"] == "local-x12" and quote["language"] == "ta"
     assert "LKR 6,490.00" in quote["message"] and "கட்டணம் சேர்க்கப்படவில்லை" in quote["message"]
+
+
+def test_item_only_split_model_foreign_request_declines_without_printing_the_lkr_amount(stores):
+    quote = stores("lake", "Reply in Tamil: How much is Aero Seal X-12 in US$ without shipping?")
+    assert quote["action"] == "conversation" and quote["language"] == "ta"
+    assert "USD" in quote["message"] and "உறுதிப்படுத்த முடியவில்லை" in quote["message"]
+    assert "LKR" not in quote["message"] and "6,490.00" not in quote["message"]
+    assert not quote.get("product") and not quote.get("products")
