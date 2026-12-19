@@ -117,6 +117,7 @@ from app.services.storefront_policies import (
     STORE_POLICY_QUESTIONS, is_payment_methods_question, is_sinhala_return_question,
     is_warranty_courier_refund_question, match_store_policy_question, warranty_courier_refund_evidence,
 )
+from app.services.warranty_policy_reply import warranty_policy_locale, warranty_policy_text, warranty_question
 from app.services.whatsapp_messages import comparison_feature_rows, comparison_grid, conversation_text
 
 META_CHAT_CHANNELS = {"whatsapp", "messenger"}
@@ -3675,6 +3676,34 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         whatsapp_product = next((item for item in products if item["id"] == whatsapp_product_id), None)
         if not whatsapp_product:
             raise ApiError("chat_product_unavailable", "This product is no longer available.", 409)
+    # The published warranty conditions are advisory: leave order/product and
+    # checkout state alone, and do not call the provider or offer seller contact.
+    warranty_source = policy_answers.get("warrantyClaim")
+    if (isinstance(warranty_source, str) and warranty_source.strip()
+            and current_state in {"browsing", "quoting-district", "completed"}
+            and not (overview_id or whatsapp_button or whatsapp_product_id or linked_product_id
+                     or private_input or private_reply or existing_order_number or payment_purchase
+                     or is_cancel_order_request(message) or is_warranty_courier_refund_question(message))):
+        if warranty_request := warranty_question(message):
+            named = exact_product_mentions(message, products)
+            if named and warranty_request.kind == "component":
+                # "Warranty for Sunset Frame?" is an ordinary listing request,
+                # not a question about a component also called frame.
+                without_name = re.sub(re.escape(named[0]["name"]), " ", message, flags=re.I)
+                warranty_request = warranty_question(without_name)
+            if warranty_request and len(named) <= 1:
+                selected = named[0]["id"] if named else (session.get("selectedProductId") or session.get("productId"))
+                locale = turn_reply_locale() or warranty_policy_locale(
+                    message, session.get("replyLocale") or session.get("language", "en"),
+                )
+                reply = warranty_policy_text(
+                    warranty_source, warranty_request, locale, selected,
+                    lambda text: {product["id"] for product in exact_product_mentions(text, products)},
+                )
+                metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+                save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                                  remember_for_ai=False)
+                return {**metadata, "message": reply, "readOnlyMenu": True}
     supplied_cart = (
         normalize_chat_cart(payload.get("cart"))
         if "cart" in payload
