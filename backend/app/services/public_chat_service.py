@@ -234,6 +234,9 @@ from app.services.storefront_policies import (
     STORE_POLICY_QUESTIONS, is_cod_collection_question, is_payment_methods_question, is_sinhala_return_question,
     is_warranty_courier_refund_question, match_store_policy_question, warranty_courier_refund_evidence,
 )
+from app.services.public_listing_condition import (
+    listed_condition, listing_condition_question, listing_condition_reply,
+)
 from app.services.public_warranty_duration import (
     listed_model_warranty_months, public_warranty_duration_question, public_warranty_duration_reply,
 )
@@ -4771,6 +4774,30 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
                               remember_for_ai=False)
             return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") == "active"
+            and session.get("checkoutQuote") is None and checkout_revision is None
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or session.get("pendingOrderNumber")
+                     or session.get("pendingCancelOrderId") or session.get("pendingVariantId")
+                     or receipt_draft or parcel_estimate or existing_order_number or payment_purchase
+                     or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))
+            and (condition_request := listing_condition_question(message))):
+        catalogue = money_catalog or session_catalog(database, session)
+        products = catalogue["products"]
+        shop = catalogue["business"]
+        status = catalogue.get("_hoursAuthority", {}).get("status", shop.get("status", "active"))
+        listings = condition_request.matches(products) if status == "active" else []
+        value = listed_condition(listings[0]) if len(listings) == 1 else None
+        locale = turn_reply_locale() or condition_request.locale
+        reply = listing_condition_reply(value, len(listings) > 1, condition_request, locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                          remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                          remember_for_ai=False)
+        return {**metadata, "message": reply, "readOnlyMenu": True}
 
     if (current_state == "browsing" and session.get("status") != "completed"
             and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
