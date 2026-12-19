@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
+from app.services.shopping_item_money import catalogue_price_currency, listing_row_currency_matches
+
 
 _NUMBER = re.compile(
     r"(?<![0-9.,+\-])(?:[0-9]{1,7}(?:\.[0-9]{1,5})?k|"
@@ -87,6 +89,13 @@ _STOP = frozenset("""
 """.split())
 _SINGLISH = re.compile(r"(?<!\w)(?:aduwen|aduwa|wada|wenakan|venakan|thiyenawada|tiyenawada|pennanna|monawada)(?!\w)", re.I)
 _DASHES = str.maketrans("‐‑‒–—−’", "------'")
+# Separate whole-turn forms; never strip other buyer constraints to fit.
+_MARKED_SINGLISH_BUDGET = re.compile(
+    r"(?P<category>[^.,:;!?]{1,100}?)\s+ekak\s+balanne\.\s+"
+    r"(?:lkr|rs\.?)\s*(?P<amount>[0-9][0-9.,]{0,15}?)\s*"
+    r"(?P<relation>wadi\s+wenna\s+ba|ta\s+(?:wada\s+)?aduwen)"
+    r"(?:\s*,\s*|\s+)stock\s+thiyena\s+options\s+monawada[?.]?"
+)
 
 
 @dataclass(frozen=True)
@@ -136,6 +145,50 @@ def _category_pattern(category):
     seller_label = (split + r"[-\s]*" if split else "") + last
     alias = _CATEGORY_ALIASES.get(joined) or _CATEGORY_ALIASES.get(bare + "s")
     return re.compile(rf"(?<!\w)(?:{seller_label}" + (f"|{alias}" if alias else "") + r")(?=$|[\s,;:.?!-])")
+
+
+@dataclass(frozen=True)
+class MarkedSinglishBudget:
+    buyer_category: str
+    amount_minor: int
+    inclusive: bool
+
+    def bind(self, categories):
+        matches = [name for name in categories
+                   if (pattern := _category_pattern(name)) and pattern.fullmatch(self.buyer_category)]
+        if len(matches) == 1:
+            return LocalBudget(self.amount_minor, self.inclusive, matches[0], False)
+        return None
+
+
+def marked_singlish_budget_question(message):
+    match = _MARKED_SINGLISH_BUDGET.fullmatch(_normalized(message).strip())
+    if not match or not _NUMBER.fullmatch(match["amount"]):
+        return None
+    amount = _amount_minor(match["amount"])
+    if amount <= 0:
+        return None
+    return MarkedSinglishBudget(match["category"].strip(), amount, match["relation"].startswith("wadi"))
+
+
+def marked_budget_prices_are_lkr(business, candidates):
+    """Compare only prices known to be in the buyer's requested LKR basis."""
+    if catalogue_price_currency(business) != "LKR":
+        return False
+    for product in candidates:
+        rows = product.get("variants") or [product]
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or type(row.get("availableStock")) is not int or row["availableStock"] < 0
+            for row in rows
+        ):
+            return False
+        buyable = [row for row in rows if row["availableStock"] > 0]
+        if buyable and not listing_row_currency_matches(product, "LKR"):
+            return False
+        if any(not listing_row_currency_matches(row, "LKR") or type(row.get("sellingPriceMinor")) is not int
+               or row["sellingPriceMinor"] <= 0 for row in buyable):
+            return False
+    return True
 
 
 def local_budget_question(message, categories):
@@ -228,3 +281,26 @@ _REPLIES = {
 def local_budget_text(request, amount, locale, has_matches):
     index = (0 if has_matches else 2) + int(request.inclusive)
     return _REPLIES[locale][index].format(amount=amount)
+
+
+_MARKED_BUDGET_TEXT = {
+    "en": ("I can’t confirm listed LKR prices for these items.", "{name}: from {price}", "A few options:"),
+    "si": ("මේ භාණ්ඩවල රුපියල් මිල තහවුරු කරන්න බැහැ.", "{name}: {price} සිට", "තේරීම් කිහිපයක්:"),
+    "si-Latn": ("Me items wala LKR mila thahawuru karanna ba.", "{name}: {price} idala", "Options kihipayak:"),
+    "ta": ("இந்தப் பொருட்களின் பட்டியல் விலையை இலங்கை ரூபாயில் உறுதிப்படுத்த முடியவில்லை.",
+           "{name}: {price} முதல்", "சில தேர்வுகள்:"),
+}
+
+
+def marked_budget_text(budget, locale, offers, *, money_label, text_only=False):
+    unavailable, row, heading = _MARKED_BUDGET_TEXT[locale]
+    if offers is None:
+        return unavailable
+    reply = local_budget_text(budget, money_label(budget.amount_minor), locale, bool(offers))
+    if text_only and offers:
+        # Signed chat keeps the existing menu and gets text instead of cards.
+        # A short sample of buyable starting prices still answers the question.
+        lines = [row.format(name=" ".join(item["name"].split()), price=money_label(item["sellingPriceMinor"]))
+                 for item in offers[:3]]
+        return "\n".join([reply, heading, *lines])
+    return reply

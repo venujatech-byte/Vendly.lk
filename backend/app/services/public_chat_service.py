@@ -142,7 +142,10 @@ from app.services.shopping_delivered_estimate import (
 )
 from app.services.shopping_item_money import catalogue_price_currency, item_money_question, item_money_reply
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
-from app.services.shopping_local_budget import local_budget_locale, local_budget_question, local_budget_text
+from app.services.shopping_local_budget import (
+    local_budget_locale, local_budget_question, local_budget_text, marked_budget_prices_are_lkr,
+    marked_budget_text, marked_singlish_budget_question,
+)
 from app.services.shopping_private_history import has_private_payment_value, is_legacy_private_payment_text
 from app.services.shop_voucher_minimum import (
     published_minimum, voucher_minimum_question, voucher_minimum_reply, voucher_reply_locale,
@@ -1808,6 +1811,13 @@ def priced_stock(items, ceiling):
         elif eligible(item):
             result.append(item)
     return result
+
+
+def local_budget_offers(candidates, budget, limit):
+    offers = priced_stock(candidates, budget.ceiling_minor)
+    if not budget.shown_only:
+        offers.sort(key=lambda item: item["sellingPriceMinor"])
+    return offers[:limit]
 
 
 CAPACITY_TERM = re.compile(r"[1-9]\d{1,7}mah")
@@ -4134,6 +4144,31 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                               remember_for_ai=False)
             return {**metadata, "message": reply, "readOnlyMenu": True}
 
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or receipt_draft or parcel_estimate or existing_order_number
+                     or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))
+            and (marked := marked_singlish_budget_question(message))):
+        budget_catalogue = money_catalog or session_catalog(database, session)
+        items = budget_catalogue["products"]
+        if (budget := marked.bind(catalogue_categories(items))) and not exact_product_mentions(message, items):
+            # A known variant listing with no remaining current buyable
+            # option cannot fall back to a stale, cheaper headline price.
+            candidates = [item for item in category_products(items, budget.category)
+                          if not item.get("hasSizes") or item.get("variants")]
+            offers = (local_budget_offers(candidates, budget, 10 if is_meta_chat else MAX_RESPONSE_PRODUCTS)
+                      if marked_budget_prices_are_lkr(budget_catalogue["business"], candidates) else None)
+            locale = turn_reply_locale() or "si-Latn"
+            reply = marked_budget_text(budget, locale, offers, money_label=money_text, text_only=is_meta_chat)
+            metadata = {"action": "show-category" if offers else "conversation",
+                        "state": current_state, "language": coarse_language(locale), "products": offers or []}
+            save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                              remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
+            return {**metadata, "message": reply, "readOnlyMenu": True}
+
     conversation_history = model_conversation_history(session)
     save_chat_message(
         session_snapshot.reference,
@@ -4246,10 +4281,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             candidates = products_by_ids(products, session.get("lastShownProductIds")) if exact_budget.shown_only else products
             if exact_budget.category:
                 candidates = category_products(candidates, exact_budget.category)
-            offers = priced_stock(candidates, exact_budget.ceiling_minor)
-            if not exact_budget.shown_only:
-                offers.sort(key=lambda item: item["sellingPriceMinor"])
-            offers = offers[:10 if is_meta_chat else MAX_RESPONSE_PRODUCTS]
+            offers = local_budget_offers(candidates, exact_budget, 10 if is_meta_chat else MAX_RESPONSE_PRODUCTS)
             locale = turn_reply_locale() or local_budget_locale(
                 message, session.get("replyLocale") or session.get("language", "en"),
             )
