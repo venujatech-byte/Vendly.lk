@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from app.services.analytics_service import (
     build_customer_profitability_report,
     build_dead_stock_report,
@@ -7,6 +9,7 @@ from app.services.analytics_service import (
     build_sales_forecast_report,
     build_transaction_ledger,
     calculate_analytics,
+    delivered_item_financials,
     recent_months,
 )
 
@@ -444,3 +447,30 @@ def test_transaction_ledger_debits_only_costed_positive_inventory_additions():
     assert entry["transactionType"] == "inventory-purchase"
     assert entry["direction"] == "debit"
     assert entry["description"] == "Smart Watch · WATCH-BLK · 4 unit(s)"
+
+
+
+@pytest.mark.parametrize(("line_totals", "discount", "expected_revenue"), [
+    ([100, 101, 0], 1, [100, 100, 0]),
+    ([2, 2, 1], 4, [1, 0, 0]),
+    ([200, 100], 1, [200, 99]),
+    ([0, 0], 2, [0, 0]),
+])
+def test_item_revenue_uses_the_full_discount_without_negative_lines(line_totals, discount, expected_revenue):
+    order = {"discountTotalMinor": discount, "items": [
+        {"lineTotalMinor": line_total, "quantity": 1} for line_total in line_totals
+    ]}
+    rows = delivered_item_financials(order)
+    assert [row["revenueMinor"] for row in rows] == expected_revenue
+    assert sum(row["revenueMinor"] for row in rows) == max(sum(line_totals) - discount, 0)
+
+
+def test_a_free_line_does_not_make_the_analytics_product_totals_exceed_order_revenue():
+    items = [
+        {"productId": str(idx), "name": f"Product {idx}", "quantity": 1, "lineTotalMinor": amount}
+        for idx, amount in enumerate([100, 101, 0])
+    ]
+    order = {"fulfilmentStatus": "delivered", "subtotalMinor": 201, "discountTotalMinor": 1, "items": items}
+    analytics = calculate_analytics([order], [])
+    assert sum(row["revenueMinor"] for row in analytics["topProducts"]) == 200
+    assert analytics["financials"]["productRevenueMinor"] == 200

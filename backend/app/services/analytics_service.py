@@ -115,23 +115,24 @@ def delivered_financials(order):
 def delivered_item_financials(order):
     """Allocate an order discount across its items and return integer totals.
 
-    The final item receives the rounding remainder, so product revenue always
-    adds up to the delivered order's product revenue exactly.
+    Allocate the remainder from the last item backwards, only where the
+    line still has revenue. A free line cannot absorb an order discount.
     """
     items = order.get("items", [])
     line_totals = [max(int(item.get("lineTotalMinor", 0) or 0), 0) for item in items]
     subtotal = sum(line_totals)
     discount = min(max(int(order.get("discountTotalMinor", 0) or 0), 0), subtotal)
-    allocated = 0
-    results = []
+    allocations = [discount * total // subtotal if subtotal else 0 for total in line_totals]
+    remainder = discount - sum(allocations)
+    for index in range(len(line_totals) - 1, -1, -1):
+        if remainder == 0:
+            break
+        extra = min(remainder, line_totals[index] - allocations[index])
+        allocations[index] += extra
+        remainder -= extra
 
-    for index, (item, line_total) in enumerate(zip(items, line_totals)):
-        item_discount = (
-            discount - allocated
-            if index == len(items) - 1
-            else (discount * line_total // subtotal if subtotal else 0)
-        )
-        allocated += item_discount
+    results = []
+    for item, line_total, item_discount in zip(items, line_totals, allocations):
         quantity = max(int(item.get("quantity", 0) or 0), 0)
         cost = max(int(item.get("unitCostMinor", 0) or 0), 0) * quantity
         revenue = max(line_total - item_discount, 0)
