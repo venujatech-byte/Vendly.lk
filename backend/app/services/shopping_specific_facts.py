@@ -1,4 +1,5 @@
 """Small seller-grounded replies for requested facts with clear evidence boundaries."""
+from dataclasses import dataclass
 import re
 import unicodedata
 
@@ -14,19 +15,39 @@ _COTTON_AMOUNT = re.compile(
 )
 _BOX = re.compile(
     r"\b(?:in the box|box contents|what(?:'s| is) included|what (?:do i|will i) get|"
-    r"packet eke monawada|box eke monawada|box eke (?:thiyenne|enne)|comes? with)\b"
-    r"|box එකේ මොනවද|පෙට්ටියේ මොනවද|එක්ක එනවද|ඇතුළත්ද|பெட்டியில் என்ன|பெட்டியில் .*வருமா|கூட வருமா",
+    r"packet eke monawada|box eke monawada|box eke (?:thiyenne|enne))\b"
+    r"|box එකේ මොනවද|පෙට්ටියේ මොනවද|பெட்டியில் என்ன|பொதியில் என்ன",
     re.I,
 )
-_CONTENTS_LABEL = re.compile(
-    r"(?:^|\b)(?:in the box|package contents|box contents|included (?:items|accessories)|what's included)\s*:"
-    r"|\bbox (?:includes?|contains?|comes with)\b|පෙට්ටියේ තියෙන්නේ\s*:|பெட்டியில் உள்ளவை\s*:",
+_BOX_HEADING = re.compile(
+    r"^(?:📦\s*)?(?:\*\*)?(?:in the box|package contents|box contents|included (?:items|accessories)|"
+    r"what's included|පෙට්ටියේ (?:තියෙන්නේ|ඇති දේ|අඩංගු දේ)|පැකේජයේ අඩංගු දේ|"
+    r"(?:பெட்டியில்|பொதியில்) (?:உள்ளவை|வருபவை))\s*(?:\*\*)?(?:(?:\s*[:\-])\s*(.*))?$",
     re.I,
 )
+_BOX_SENTENCE = re.compile(r"^(?:the\s+)?(?:sealed\s+)?(?:box|package)\s+(?:includes?|contains?|comes with)\s+\S", re.I)
+_BULLET = re.compile(r"^(?:[•·●◦▪‣➤✔✓✅*-]|\d{1,2}[.)])\s*\S|^\d+\s*[×x]\s+\S")
+_OTHER_HEADING = re.compile(
+    r"^(?:[•·●◦▪‣➤✔✓✅*-]\s*)?(?:ports?|connectors?|connections?|specifications?|warranty|returns?|"
+    r"delivery|compatibility|power (?:input|output)|charging|dimensions?|බල ආදානය|සම්බන්ධක|"
+    r"இணைப்புகள்|இணைப்பான்|விவரக்குறிப்புகள்|மின் உள்ளீடு|உத்தரவாதம்)\s*(?::|$)", re.I,
+)
+_EXCLUDED_ACCESSORY = re.compile(
+    r"\b(?:sold separately|not (?:supplied|included|provided)|does not (?:include|come with)|doesn't (?:include|come with)|"
+    r"purchased? separately|must (?:be )?(?:buy|bought) separately)\b|වෙනම ගන්න|අඩංගු නැ|ඇතුළත් නැ|"
+    r"சேர்க்கப்படவில்லை|தனியாக (?:விற்க|வாங்க)|பெட்டியில் இல்லை", re.I,
+)
+_INCLUDED_ACCESSORY = re.compile(
+    r"\b(?:included|supplied|provided in the box|comes? with)\b|අඩංගුයි|ඇතුළත් වෙනවා|"
+    r"சேர்க்கப்பட்டுள்ளது|பெட்டியில் வழங்கப்படுகிறது", re.I,
+)
+_BUILT_IN = re.compile(r"\b(?:built[- ]in|integrated)\b|අභ්‍යන්තර|உள்ளமைக்கப்பட்ட", re.I)
+_ACCESSORY_REQUIREMENT = re.compile(r"\b(?:required|requires|needed|compatible|optional)\b|අවශ්‍ය|தேவை", re.I)
+_BOX_ONLY = re.compile(r"\bonly\b|විතරයි|மட்டும்", re.I)
 _PARTS = (
     (r"\b(?:power adapter|wall adapter|adapter)\b|ඇඩැප්ටර|அடாப்டர்", "adapter"),
     (r"\b(?:power charger|wall charger|charger)\b|චාජර්|சார்ஜர்", "charger"),
-    (r"\b(?:cable|lead|cord)\b|කේබල්|கேபிள்", "cable"),
+    (r"\b(?:cable|lead|cord)\b|කේබල්|කේබල|கேபிள்", "cable"),
     (r"\b(?:carry case|charging case|case)\b|කේස්|கேஸ்", "case"),
     (r"\b(?:ear tips|eartips|tips)\b|இயர் டிப்ஸ்", "ear tips"),
     (r"\b(?:shoe[- ]?)?laces?\b|සපත්තු ලේස්|காலணி லேஸ்", "laces"),
@@ -40,6 +61,10 @@ _PARTS = (
 _PARTS_CHECKS = re.compile(
     r"\b(?:is|are|does|do|included|comes? with|with it|ekka|ennawada|denawada|thiyenawada)\b"
     r"|එක්ක|එනවද|තියෙනවද|வருமா|சேருமா|கிடைக்குமா", re.I,
+)
+_PART_INCLUSION_ASK = re.compile(
+    r"\b(?:included|in the box|comes? with|with it)\b|එක්ක[^.!?]{0,65}(?:එනවද|ලැබෙනවද|දෙනවද)|"
+    r"පෙට්ටියේ|ඇතුළත්ද|பெட்டியில்|பொதியில்|கூட வருமா", re.I,
 )
 _OTHER = re.compile(
     r"\b(?:add to cart|order now|buy now|warranty|refund|return policy|in stock|payment|delivery fee|price|compare)\b"
@@ -79,16 +104,91 @@ _CONNECTION_EVIDENCE = re.compile(
     r"\b(?:usb[- ]?[abc]|type[- ]?[abc]|displayport|hdmi|thunderbolt|lightning|connector|port)\b|සම්බන්ධක|இணைப்பான்",
     re.I,
 )
+_PORT_ID = re.compile(r"\b(?:usb(?:[- ]type)?|type)[- ]?([abc])\b|\b(hdmi|displayport|thunderbolt|lightning)\b", re.I)
+_PORT_DIRECTIONS = {
+    "input": re.compile(r"\b(?:inputs?|upstream|power[- ]?in)\b|ආදාන|உள்ளீடு", re.I),
+    "output": re.compile(r"\b(?:outputs?|downstream|power[- ]?out)\b|ප්‍රතිදාන|வெளியீடு", re.I),
+}
+_SHORT_DIRECTION = re.compile(r"^\s+(in|out)\s*(?=[:\-.,(]|$)", re.I)
+_PORT_CAPABILITIES = {
+    "alt-mode": re.compile(r"\b(?:displayport|dp)\s+alt(?:ernate)?[- ]mode\b", re.I),
+    "pd": re.compile(r"\b(?:usb[- ]pd|pd(?:\s+charging)?|power delivery)\b", re.I),
+    "video": re.compile(r"\b(?:video|display output|monitor output|4k|1080p)\b|වීඩියෝ|வீடியோ", re.I),
+    "power": re.compile(r"\b(?:power|charges?|charging)\b|බල (?:ආදාන|ප්‍රතිදාන|සැපයුම)|විදුලි බල|ආරෝපණ|மின்சார|சார்ஜ்", re.I),
+    "data": re.compile(r"\b(?:data|mbps|gbps)\b|දත්ත|தரவு", re.I),
+}
+_DEVICE_FIT = re.compile(
+    r"\b(?:compatib\w+|fit\w*|work\w* with|(?:drive|connect to) my|at both ends)\b"
+    r"|ගැළපෙනවද|ගැලපෙනවද|பொருந்துமா|சாதனத்துடன்", re.I,
+)
+_PORT_ASK = re.compile(
+    r"\b(?:which|what) (?:type of )?port\b|\bconnector\b|எந்த இணைப்பு|எந்த போர்ட்|මොන port|සම්බන්ධක|இணைப்பான்",
+    re.I,
+)
+_PORT_DENIAL = re.compile(
+    r"\b(?:not supported|does not support|doesn't support|no (?:video|data|power delivery|alt mode)|"
+    r"cannot (?:output|charge)|unsupported)\b|சாத்தியமில்லை|ஆதரிக்காது|වීඩියෝ නැ", re.I,
+)
+_EXPLICIT_NO_VIDEO_OUTPUT = re.compile(
+    r"\b(?:no video output|video output (?:is )?not supported|(?:does not|doesn't) support video output)\b",
+    re.I,
+)
+_PORT_EXCLUSIVE_ROLE = re.compile(r"\b(?:input|output)\s+only\b", re.I)
+_PORT_EXCLUSIVE_CAPABILITY = re.compile(
+    r"\b(?:charging|power|data)\s+only\b|\bonly for (?:charging|power input|data transfer)\b"
+    r"|ஆரம்ப சார்ஜிங்கிற்கு மட்டும்|சார்ஜ் செய்ய மட்டும்|ආරෝපණයට පමණයි", re.I,
+)
+_PORT_UNKNOWN = {
+    "en": "The listing doesn’t specify that port detail.",
+    "ta": "அந்த இணைப்பு விவரம் பட்டியலில் குறிப்பிடப்படவில்லை.",
+    "si": "ඒ සම්බන්ධක විස්තරය listing එකේ සඳහන් කරලා නැහැ.",
+    "si-Latn": "E port detail eka listing eke sadahan karala na.",
+}
+
+
+def _matching_text(text):
+    # Match typographic punctuation without rewriting the quoted seller text.
+    return unicodedata.normalize("NFKC", text).translate(str.maketrans("‐‑‒–—−’", "------'"))
+
+
+def _port_ids(text):
+    return frozenset(f"usb-{match[1].lower()}" if match[1] else match[2].lower()
+                     for match in _PORT_ID.finditer(text))
+
+
+@dataclass(frozen=True)
+class _ConnectionRequest:
+    ports: frozenset
+    directions: frozenset
+    capabilities: frozenset
+    fit: bool
+
+
+def _connection_request(question):
+    ports = _port_ids(question)
+    directions = frozenset(key for key, pattern in _PORT_DIRECTIONS.items() if pattern.search(question))
+    capabilities = {key for key, pattern in _PORT_CAPABILITIES.items() if pattern.search(question)}
+    if "alt-mode" in capabilities:
+        capabilities.discard("video")
+    if "pd" in capabilities:
+        capabilities.discard("power")
+    fit = bool(_DEVICE_FIT.search(question))
+    if _CONNECTION_EVIDENCE.search(question) and (
+        _PORT_ASK.search(question) or fit or (ports and (directions or capabilities))
+    ):
+        return _ConnectionRequest(ports, directions, frozenset(capabilities), fit)
+    return None
 
 
 def is_pre_purchase_technical_question(question):
     """A request for a specification isn't approval to start ordering."""
-    return bool(_TECH_TERMS.search(question) and _TECH_QUESTION.search(question)
+    clean = _matching_text(question)
+    return bool((_TECH_TERMS.search(clean) or _connection_request(clean)) and _TECH_QUESTION.search(clean)
                 and not (_PLACE_ORDER.search(question) or _LEADING_PURCHASE.search(question)))
 
 
 def requested_specific_fact(question):
-    question = unicodedata.normalize("NFC", question).replace("’", "'")
+    question = _matching_text(question)
     topic_text = re.sub(
         r"\b(?:included in the price|part of the price)\b|මිලට ඇතුළත්ද|விலையில் சேருமா",
         " ", question, flags=re.I,
@@ -97,20 +197,16 @@ def requested_specific_fact(question):
         return None
     if _COTTON.search(question) and _COMPOSITION.search(question):
         return ("cotton", None)
+    parts = [label for pattern, label in _PARTS if re.search(pattern, question, re.I)]
+    if _BOX.search(question) or (parts and _PARTS_CHECKS.search(question) and _PART_INCLUSION_ASK.search(question)):
+        # An accessory's connector name doesn't turn a packing question into
+        # a capability question. Compound requests are not answered partially.
+        return ("box", parts[0] if parts else None) if len(parts) <= 1 else None
     if is_pre_purchase_technical_question(question):
         if _BRAND_REQUIREMENT.search(question):
             return ("charger-brand", None)
-        if _CONNECTION_EVIDENCE.search(question) and _COTTON.search(question) is None and re.search(
-            r"compatible|compatibility|which port|what port|connector|ගැළපෙනවද|ගැලපෙනවද|பொருந்துமா",
-            question, re.I,
-        ):
-            return ("connection", None)
-    part = next((label for pattern, label in _PARTS if re.search(pattern, question, re.I)), None)
-    if _BOX.search(question) or (part and _PARTS_CHECKS.search(question)
-                                 and re.search(r"\b(?:included|in the box|comes? with)\b|එක්ක එනවද|பெட்டியில்|கூட வருமா", question, re.I)):
-        # A request for two named accessories is a separate multi-fact answer.
-        if sum(bool(re.search(pattern, question, re.I)) for pattern, _ in _PARTS) <= 1:
-            return ("box", part)
+        if not _COTTON.search(question) and (connection := _connection_request(question)):
+            return ("connection", connection)
     return None
 
 
@@ -118,66 +214,180 @@ def _sections(text):
     return [part.strip() for part in re.split(r"\n+|(?<=[.!?])\s+", text or "") if part.strip()]
 
 
+def _clauses(text):
+    return [piece.strip() for sentence in _sections(text)
+            for piece in re.split(r";|(?<!\d),|,(?!\d)|\s+(?:but|however|නමුත්|ஆனால்)\s+", sentence, flags=re.I)
+            if piece.strip()]
+
+
+def _box_blocks(text):
+    """Return original heading/entry spans, bounded by the next section."""
+    lines = (text or "").splitlines()
+    for index, line in enumerate(lines):
+        for sentence in _sections(line):
+            clean = _matching_text(sentence)
+            clean = re.sub(r"^((?:📦\s*)?)\*\*([^*]+)\*\*$", r"\1\2", clean)
+            heading = _BOX_HEADING.fullmatch(clean)
+            if _BOX_SENTENCE.search(clean) or (heading and heading[1]):
+                yield sentence, ()
+            elif heading:
+                items = []
+                for following in lines[index + 1:]:
+                    original = following.strip()
+                    key = _matching_text(original)
+                    if not _BULLET.search(key) or _OTHER_HEADING.search(key) or _BOX_HEADING.fullmatch(key):
+                        break
+                    items.append(original)
+                if items:
+                    yield sentence, tuple(items)
+
+
+_ACCESSORY_TAIL = re.compile(
+    r"^(?:sold separately|not (?:supplied|included|provided)|included in the box)[.!]?$", re.I,
+)
+
+
+def _accessory_relation(span, part_pattern, *, from_box=False):
+    clauses = _clauses(span)
+    for index, clause in enumerate(clauses):
+        clean = _matching_text(clause)
+        match = part_pattern.search(clean)
+        if not match:
+            continue
+        # Sellers write "uses one AA battery, sold separately". Only attach
+        # a bare inclusion/exclusion modifier when no second item is named.
+        if index + 1 < len(clauses) and _ACCESSORY_TAIL.fullmatch(clauses[index + 1]):
+            clean = f"{clean} {clauses[index + 1]}"
+        if _EXCLUDED_ACCESSORY.search(clean) or re.search(r"\bno(?:\s+\w+){0,2}\s+$", clean[:match.start()], re.I):
+            yield "excluded"
+        elif _BUILT_IN.search(clean):
+            yield "built-in"
+        elif _INCLUDED_ACCESSORY.search(clean) or (from_box and not _ACCESSORY_REQUIREMENT.search(clean)):
+            yield "included"
+
+
+def _answer_box(raw_sources, part, locale):
+    contents = []
+    related = []
+    part_pattern = next((re.compile(pattern, re.I) for pattern, label in _PARTS if label == part), None)
+    for source in raw_sources:
+        blocks = list(_box_blocks(source))
+        if not contents and blocks:
+            contents = ["\n".join((heading, *lines)) for heading, lines in blocks]
+        if not part_pattern:
+            if contents:
+                return "\n".join(contents[:2])
+            continue
+
+        matches = []
+        box_sentences = set()
+        for heading, lines in blocks:
+            box_sentences.update((heading, *lines))
+            for line in lines or (heading,):
+                for relation in _accessory_relation(line, part_pattern, from_box=True):
+                    matches.append((relation, f"{heading}\n{line}" if lines else line))
+        for line in _sections(source):
+            if line in box_sentences:
+                continue
+            for relation in _accessory_relation(line, part_pattern):
+                matches.append((relation, line))
+            if part == "ear tips" and not related and part_pattern.search(_matching_text(line)) and re.search(
+                r"\bcome(?:s)? in (?:sizes? )?(?:small|medium|large|\d+\s*mm)\b", line, re.I,
+            ):
+                related.append(line)
+        if matches:
+            if len({relation for relation, _ in matches}) == 1:
+                return " ".join(list(dict.fromkeys(quote for _, quote in matches))[:2])
+            # Contradictory primary statements are uncertain, not an invitation
+            # for a supplemental note to pick a polarity.
+            return conversation_text("unlisted-box-part", locale, part=part)
+        if any(_BOX_ONLY.search(_matching_text(heading)) for heading, _ in blocks):
+            break
+    if not part:
+        return conversation_text("listing-box-unknown", locale)
+    context = "\n".join((contents or related)[:2])
+    return " ".join(filter(None, [context, conversation_text("unlisted-box-part", locale, part=part)]))
+
+
+def _connection_facts(text):
+    for line in _clauses(text):
+        clean = _matching_text(line)
+        ids = _port_ids(clean)
+        if len(ids) != 1:
+            # Don't bind one role to several different connectors in a clause.
+            continue
+        directions = {key for key, pattern in _PORT_DIRECTIONS.items() if pattern.search(clean)}
+        for port in _PORT_ID.finditer(clean):
+            if short := _SHORT_DIRECTION.match(clean[port.end():]):
+                directions.add("input" if short[1].lower() == "in" else "output")
+        capabilities = {key for key, pattern in _PORT_CAPABILITIES.items() if pattern.search(clean)}
+        denied = bool(_PORT_DENIAL.search(clean))
+        yield line, next(iter(ids)), directions, capabilities, denied, clean
+
+
+def _answer_connection(raw_sources, request, locale):
+    fit_unknown = conversation_text("listing-device-connection-unconfirmed", locale)
+    detail_unknown = _PORT_UNKNOWN.get(locale, _PORT_UNKNOWN["en"])
+    related = None
+    blocked_ports = set()
+    for source in raw_sources:
+        exact = []
+        exclusive_ports = set()
+        for line, port, directions, capabilities, denied, clean in _connection_facts(source):
+            if port in blocked_ports or (request.ports and port not in request.ports):
+                continue
+            if related is None and not denied:
+                related = line
+            # A current explicit video-output denial is relevant to a
+            # DisplayPort Alt Mode enquiry. Keep the original denial over a
+            # conflicting alternate detail, without inventing a revision.
+            if denied and "alt-mode" in request.capabilities and _EXPLICIT_NO_VIDEO_OUTPUT.search(clean):
+                capabilities.add("alt-mode")
+            if not (request.directions <= directions and request.capabilities <= capabilities):
+                exclusive_role = not request.directions <= directions and _PORT_EXCLUSIVE_ROLE.search(clean)
+                exclusive_capability = not request.capabilities <= capabilities and _PORT_EXCLUSIVE_CAPABILITY.search(clean)
+                if exclusive_role or exclusive_capability:
+                    exclusive_ports.add(port)
+                    if request.ports:
+                        exact.append((line, port, True))
+                continue
+            exact.append((line, port, denied))
+        blocked_ports.update(exclusive_ports)
+        if not request.ports:
+            exact = [item for item in exact if item[1] not in exclusive_ports]
+        if not exact:
+            continue
+        if any(len({denied for _, candidate, denied in exact if candidate == port}) > 1
+               for port in {candidate for _, candidate, _ in exact}):
+            return fit_unknown if request.fit else detail_unknown
+        label = conversation_text("seller-specs", locale)
+        quoted = " ".join(dict.fromkeys(line for line, _, _ in exact[:2]))
+        # A seller's express negative can answer that exact capability. A
+        # positive connector property alone never verifies customer-device fit.
+        if request.fit and not (request.capabilities and all(denied for _, _, denied in exact)):
+            return f"{label} {quoted} {fit_unknown}"
+        return f"{label} {quoted}"
+    if request.fit and related:
+        return f"{conversation_text('seller-specs', locale)} {related} {fit_unknown}"
+    return fit_unknown if request.fit else detail_unknown
+
+
 def answer_specific_fact(product, request, locale):
     kind, part = request
-    # Use the seller's published description first, and only consider the
-    # current listing's additional seller detail when the first does not
-    # address the fact. Never infer composition from weight or a model name.
-    sources = [_sections(product.get(field)) for field in ("description", "aiDescription")]
+    # Only the published fields on the resolved current listing are evidence.
+    raw_sources = [product.get(field) for field in ("description", "aiDescription")]
     if kind == "cotton":
-        for sections in sources:
-            evidence = [line for line in sections if _COTTON_AMOUNT.search(line)]
+        for source in raw_sources:
+            evidence = [line for line in _sections(source) if _COTTON_AMOUNT.search(line)]
             if evidence:
                 return f"{conversation_text('seller-specs', locale)} {' '.join(evidence[:2])}"
         return conversation_text("listing-cotton-unknown", locale)
-
-    if kind in {"charger-brand", "connection"}:
-        matcher = _BRAND_EVIDENCE if kind == "charger-brand" else _CONNECTION_EVIDENCE
-        evidence = next(([line for line in lines if matcher.search(line)] for lines in sources
-                         if any(matcher.search(line) for line in lines)), [])
-        if kind == "charger-brand":
-            return (" ".join(evidence[:2]) if evidence else conversation_text("listing-charger-brand-unknown", locale))
-        limit = conversation_text("listing-device-connection-unconfirmed", locale)
-        lead = f"{conversation_text('seller-specs', locale)} {evidence[0]} " if evidence else ""
-        return f"{lead}{limit}"
-    product_contents = []
-    related_evidence = []
-    if part is None:
-        for sections in sources:
-            if listing := [line for line in sections if _CONTENTS_LABEL.search(line)]:
-                return " ".join(listing[:2])
-        return conversation_text("listing-box-unknown", locale)
-    matcher = next(re.compile(pattern, re.I) for pattern, label in _PARTS if label == part)
-    relation = re.compile(
-        r"\b(?:built[- ]in|integrated|included|sold separately|not supplied|not included|comes? with)\b"
-        r"|වෙනම ගන්න|சேர்க்கப்படவில்லை|தனியாக", re.I,
-    )
-    for sections in sources:
-        evidence = [line for line in sections if _CONTENTS_LABEL.search(line)]
-        if not product_contents:
-            product_contents = evidence
-        match = [line for line in evidence if matcher.search(line)]
-        if not match:
-            # Built-in items and an explicit seller exclusion are evidence,
-            # even when the seller did not use a "Box contents" heading.
-            match = [
-                line for line in sections if matcher.search(line) and (
-                    relation.search(line) or (part == "laces" and re.search(
-                        r"\b(?:shoe[- ]?)?laces?\s+(?:is|are)\s+supplied\b", line, re.I,
-                    ))
-                )
-            ]
-        if match:
-            return " ".join(match[:2])
-        if part == "ear tips" and not related_evidence:
-            # Stated tip sizes help with a named parts question, but size
-            # availability does not establish what the package includes.
-            related_evidence = [line for line in sections if matcher.search(line) and re.search(
-                r"\bcome(?:s)? in (?:sizes? )?(?:small|medium|large|\d+\s*mm)\b", line, re.I,
-            )]
-        if any(re.search(r"\bonly\b|විතරයි|மட்டும்", line, re.I) for line in evidence):
-            break
-    return " ".join(filter(None, [
-        " ".join(product_contents[:2] or related_evidence[:1]),
-        conversation_text("unlisted-box-part", locale, part=part),
-    ]))
+    if kind == "charger-brand":
+        for source in raw_sources:
+            evidence = [line for line in _sections(source) if _BRAND_EVIDENCE.search(line)]
+            if evidence:
+                return " ".join(evidence[:2])
+        return conversation_text("listing-charger-brand-unknown", locale)
+    if kind == "connection":
+        return _answer_connection(raw_sources, part, locale)
+    return _answer_box(raw_sources, part, locale)
