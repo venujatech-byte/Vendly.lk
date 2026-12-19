@@ -72,6 +72,7 @@ from app.services.numbers import non_negative_integer
 from app.services.shopping_parcel_estimate import (
     MAX_ESTIMATE_KG, parcel_estimate_request, parcel_fee_label, parcel_weight_label,
 )
+from app.services.order_privacy_reply import private_order_scope_text, requests_other_shoppers_order_data
 from app.services.order_service import (
     can_report_chat_transfer,
     add_items_to_order,
@@ -3461,6 +3462,19 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         message = required_text(payload.get("message"), "Message", 2000)
     except ValueError as error:
         raise ApiError("validation_error", str(error), 422) from error
+
+    if not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")):
+        scope_request = parse_reply_request(message)
+        scope_message = scope_request.question or message
+        if requests_other_shoppers_order_data(scope_message):
+            reply, locale = private_order_scope_text(scope_message, scope_request.locale,
+                                                   session.get("replyLocale") or session.get("language", "en"))
+            metadata = {"action": "conversation", "state": session.get("state", "browsing"),
+                        "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", message, session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "readOnlyMenu": True}
 
     receipt_draft = session.get("paymentReceiptDraft")
     receipt_amount_pending = bool(
