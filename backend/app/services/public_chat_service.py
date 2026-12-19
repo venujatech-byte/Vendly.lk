@@ -115,6 +115,7 @@ from app.services.public_checkout_help import (
     CHECKOUT_HELP, CHECKOUT_QUANTITY_HELP, checkout_help_locale, checkout_quantity_help_locale,
 )
 from app.services.public_cash_collection import cash_collection_reply, pre_order_cash_collection_topics
+from app.services.public_payment_comparison import preorder_payment_comparison_locale, preorder_payment_comparison_reply
 from app.services.public_catalog_service import (
     customer_catalogue,
     get_public_product,
@@ -3924,6 +3925,39 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             set_turn_reply_locale(reply_request.locale)
             if reply_request.question:
                 message = reply_request.question
+    if (current_state == "browsing" and session.get("status") == "active"
+            and not (session.get("aiPaused") or session.get("orderId") or session.get("orderIds")
+                     or session.get("cart") or payload.get("cart") or session.get("customerDraft")
+                     or session.get("pendingOrderNumber") or session.get("orderVerificationAttempts")
+                     or session.get("pendingCancelOrderId") or session.get("pendingVariantId")
+                     or receipt_draft or private_input or private_reply or whatsapp_button
+                     or whatsapp_product_id or payload.get("overviewProductId") or payload.get("productCode"))
+            and session.get("checkoutQuote") is None and checkout_revision is None
+            and (payment_locale := preorder_payment_comparison_locale(message))):
+        # This is a seller-policy read, never a choice of payment or a private
+        # bank instruction. Keep the buyer's existing channel controls intact.
+        policy = None
+        try:
+            catalog = session_catalog(database, session)
+            shop = catalog["business"]
+            status = catalog.get("_hoursAuthority", {}).get("status", shop.get("status", "active"))
+            answers = shop.get("storefrontPolicyAnswers")
+            if status == "active" and isinstance(answers, dict):
+                policy = answers.get("paymentMethods")
+        except ApiError as error:
+            if error.status_code not in {404, 409}:
+                raise
+        except (GoogleAPICallError, RetryError):
+            pass
+        locale = turn_reply_locale() or payment_locale
+        reply = preorder_payment_comparison_reply(policy, locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message,
+                          session=session, remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                          session=session, remember_for_ai=False)
+        return {**metadata, "message": reply, "readOnlyMenu": True}
+
     if (current_state in {"browsing", "clarifying-scope", "quoting-district", "completed"}
             and not (session.get("aiPaused") or private_input or private_reply or whatsapp_button
                      or whatsapp_product_id or payload.get("overviewProductId") or payload.get("productCode"))):
@@ -4232,7 +4266,21 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                           session=session, remember_for_ai=False,
                           session_updates=None if cash_collection else {"replyLocale": locale})
         output = {"message": reply, **metadata}
-        if cash_collection or is_cod_collection_question(message):
+        # Published payment information (or local uncertainty about it) does not
+        # replace an existing channel shopping menu. Leave bank guidance and
+        # occupied, linked or actionable turns on their established paths.
+        public_browsing_policy = (
+            is_meta_chat and policy_question and action == "conversation"
+            and current_state == "browsing" and session.get("status") == "active"
+            and session.get("checkoutQuote") is None and checkout_revision is None
+            and not (session.get("orderId") or session.get("orderIds")
+                     or session.get("cart") or payload.get("cart") or session.get("customerDraft")
+                     or session.get("pendingOrderNumber") or session.get("orderVerificationAttempts")
+                     or session.get("pendingCancelOrderId") or session.get("pendingVariantId")
+                     or receipt_draft or private_input or private_reply or existing_order_number
+                     or parcel_estimate or pickup_kind or payload.get("productCode"))
+        )
+        if cash_collection or is_cod_collection_question(message) or public_browsing_policy:
             output["readOnlyMenu"] = True
         return output
 
