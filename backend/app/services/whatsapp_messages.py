@@ -215,6 +215,11 @@ CONVERSATION_TEXT = {
         "මොන model එක ගැනද අහන්නේ? නම හෝ පෙන්නපු අංකය එවන්න.",
         "எந்த மாடலைக் கேட்கிறீர்கள்? அதன் பெயரை அல்லது பட்டியல் எண்ணைச் சொல்லுங்கள்.",
     ),
+    "listing-colour-alternatives": (
+        "This shop has {options} in stock right now.",
+        "දැනට මේ කඩේ {options} stock තියෙනවා.",
+        "இப்போது இந்தக் கடையில் {options} கையிருப்பில் உள்ளது.",
+    ),
     "listing-option-unavailable": (
         "{product} isn’t available to order right now.",
         "{product} option එක දැනට ගන්න බැහැ.",
@@ -438,6 +443,7 @@ ROMANIZED_SHOP_TEXT = {
     "listing-which-model": "Koi eka ganada ahanne? Model eke nama kiyannako.",
     "listing-which-card": "Koi eka ganada ahanne? Model eke nama hari list eke number eka hari kiyannako.",
     "shown-item-unavailable": "Kalin pennapu e card eka dan naha. Wena koi eka balannada?",
+    "listing-colour-alternatives": "Dan me shop eke {options} stock thiyenawa.",
     "listing-option-unavailable": "{product} option eka dan ganna ba.",
     "listing-stock-not-listed": "{product} eke stock eka confirm karala na.",
     "listing-price-not-listed": "{product} eke price eka dala na. Seller gen ahala balanna.",

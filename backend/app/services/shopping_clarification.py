@@ -386,8 +386,12 @@ def variant_detail_text(product, ask, locale):
         for label in ambiguous
     ]
     published_prices = published_option_prices(product) if topic == "price" else {}
+    missing_colour = False
     for option_label, option in options:
         label = f"{product['name']} · {option_label}"
+        is_colour = plain_text(option_label) in _COMMON_VARIANT_COLOURS
+        if is_colour and (option is None or option.get("availableStock") == 0):
+            missing_colour = True
         if option is None:
             availability = conversation_text("listing-option-unavailable", locale, product=label)
             if amount := published_prices.get(plain_text(option_label)):
@@ -409,4 +413,16 @@ def variant_detail_text(product, ask, locale):
             )
         else:
             lines.append(listing_detail_text(item, topic, locale))
+    if topic == "stock" and missing_colour and not any(
+        option and option.get("availableStock", 0) > 0 for _, option in options
+    ):
+        # Offer real seller colours when the requested one isn't buyable.
+        # Do not replace missing sizes, SKUs or compatibility constraints.
+        labels = {
+            p["size"] for p in product.get("variants", [])
+            if p.get("size") and plain_text(p["size"]) in _COMMON_VARIANT_COLOURS
+            and p.get("availableStock", 0) > 0
+        }
+        if labels:
+            lines.append(conversation_text("listing-colour-alternatives", locale, options=", ".join(sorted(labels)[:2])))
     return "\n".join(lines)

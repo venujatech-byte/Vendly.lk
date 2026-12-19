@@ -264,3 +264,20 @@ def test_duplicate_legacy_variant_labels_require_a_unique_sku_before_quoting(sho
     answer = ask("Runner Shoes XL RUN-XL-NARROW price?")
     assert "9,200.00" in answer["message"] and "9,500.00" not in answer["message"]
     assert answer["state"] == "browsing" and not chat.cart
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("Another shop has Red. Is the Red option of GM2 Pro Earbuds in stock here?", "This shop has Black in stock right now."),
+    ("GM2 Pro Earbuds Red variant eka me shop eke tiyenawada? Wena shop eke Red thiyenawa.", "Dan me shop eke Black stock thiyenawa."),
+])
+def test_unavailable_colour_can_name_an_actual_alternative_without_substituting_it(shortlist, question, expected):
+    ask, chat, products = shortlist
+    products[0]["variants"] = [
+        {"id": "black", "size": "Black", "availableStock": 3, "sellingPriceMinor": 450000},
+        {"id": "brown", "size": "Brown", "availableStock": 0, "sellingPriceMinor": 500000},
+    ]
+    answer = ask(question)
+    assert answer["action"] == "product-answer" and answer["state"] == "browsing"
+    assert expected in answer["message"] and "Red" in answer["message"]
+    assert "Brown" not in answer["message"] and "LKR" not in answer["message"]
+    assert not chat.cart and not chat.session.get("pendingVariantId")
