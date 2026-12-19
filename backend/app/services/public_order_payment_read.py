@@ -1,5 +1,6 @@
 """Answer existing-order payment questions from the recorded payment, without AI."""
 import re
+import unicodedata
 
 
 _PAYMENT = re.compile(
@@ -37,6 +38,46 @@ _LEFT_TO_PAY = re.compile(
 )
 
 
+# Only a whole verification question, not a balance, an amount report, an
+# instruction to upload or mark paid, or a shop-wide policy inquiry.
+_VERIFICATION = {
+    "en": (
+        r"(?:has|did)\s+(?:the\s+)?seller\s+(?:verif(?:y|ied)|confirm(?:ed)?|check(?:ed)?)\s+(?:my|this|the)\s+(?:bank transfer|payment|deposit)"
+        r"|(?:was|is|has)\s+(?:my|this|the)\s+(?:bank transfer|payment|deposit)\s+(?:(?:already|been|yet)\s+)?"
+        r"(?:verified|confirmed|checked|still pending)(?:\s+yet)?"
+    ),
+    "si": (
+        r"(?:මගේ\s+)?(?:බැංකු ගෙවීම|බැංකු මාරුව|ගෙවීම|මුදල|bank transfer එක|payment එක)\s+"
+        r"(?:(?:විකුණුම්කරු|කඩෙන්)\s+)?(?:තහවුරු කරලාද|පරීක්ෂා කරලාද|තහවුරු වෙලාද|verify කරලාද)"
+    ),
+    "si-Latn": (
+        r"(?:mage\s+)?(?:bank transfer|payment|deposit)\s+eka\s+(?:seller\s+)?"
+        r"(?:verify\s+karala\s*da|confirm\s+karala\s*da|check\s+karala\s*da|review\s+eke\s*da|pending\s*da)"
+        r"(?:\s+thama)?"
+    ),
+    "ta": (
+        r"(?:(?:என்|எனது|இந்த)\s+)?(?:வங்கிப் பரிமாற்றத்தை|வங்கி பரிமாற்றத்தை|பணத்தை|கட்டணத்தை)\s+"
+        r"(?:விற்பனையாளர்\s+)?(?:சரிபார்த்தாரா|உறுதிசெய்தாரா)"
+        r"|(?:(?:என்|எனது|இந்த)\s+)?(?:ஆர்டரின்\s+)?(?:பணம்|கட்டணம்)\s+"
+        r"(?:சரிபார்ப்பில் இருக்கிறதா|உறுதிசெய்யப்பட்டதா)"
+    ),
+}
+_VERIFY_REFERENCE = r"(?:vd|vwb)[- ]?[0-9]{3,9}"
+_VERIFICATION = [
+    (locale, re.compile(rf"(?:{_VERIFY_REFERENCE}\s+)?(?:{pattern})(?:\s+(?:for|on)\s+(?:order\s+)?{_VERIFY_REFERENCE})?", re.I))
+    for locale, pattern in _VERIFICATION.items()
+]
+
+
+def payment_verification_locale(message):
+    """Recognize a read-only request to explain what the seller has verified."""
+    if len(message) > 150 or _OTHER_REQUEST.search(message):
+        return None
+    normalized = unicodedata.normalize("NFC", message)
+    question = " ".join(normalized.split()).rstrip(" .!?？")
+    return next((locale for locale, pattern in _VERIFICATION if pattern.fullmatch(question)), None)
+
+
 def asks_order_payment_status(message):
     if _OTHER_REQUEST.search(message):
         return False
@@ -50,9 +91,11 @@ _TEXT = {
     "en": {
         "missing": "I can only check payment for an order linked to this chat. Please open that order or ask the seller to check.",
         "incomplete": "I can’t confirm the balance from this order’s payment record. Please check with the seller.",
+        "verification-unknown": "I can’t confirm from this order’s record whether the seller has verified the payment.",
         "closed": "This order is cancelled or returned. Please check any balance or refund with the seller.",
         "pending": "The order is awaiting payment verification by the seller.",
         "paid": "The seller’s record shows this order is paid in full.",
+        "separate-verification-unknown": "That status alone doesn’t show whether this payment was separately verified.",
         "partial": "The seller recorded a partial payment.",
         "cod": "This order is marked cash on delivery.",
         "unpaid": "The seller has not recorded a payment for this order.",
@@ -63,9 +106,11 @@ _TEXT = {
     "ta": {
         "missing": "இந்த உரையாடலுடன் இணைந்த ஆர்டரின் கட்டணத்தை மட்டுமே பார்க்க முடியும். அந்த ஆர்டரைத் திறக்கவும் அல்லது விற்பனையாளரிடம் கேளுங்கள்.",
         "incomplete": "இந்த ஆர்டரின் பதிவிலிருந்து மீதித் தொகையை உறுதிப்படுத்த முடியவில்லை. விற்பனையாளரிடம் கேளுங்கள்.",
+        "verification-unknown": "விற்பனையாளர் பணத்தைச் சரிபார்த்தாரா என்பதை இந்த ஆர்டரின் பதிவிலிருந்து உறுதிசெய்ய முடியவில்லை.",
         "closed": "இந்த ஆர்டர் ரத்து செய்யப்பட்டது அல்லது திருப்பிக் கொடுக்கப்பட்டது. மீதித் தொகை அல்லது பணத்தைத் திரும்பப் பெறுவது குறித்து விற்பனையாளரிடம் கேளுங்கள்.",
         "pending": "பணம் சரிபார்ப்பு: விற்பனையாளர் இன்னும் உறுதிப்படுத்தவில்லை.",
         "paid": "இந்த ஆர்டரின் முழுத் தொகையும் செலுத்தப்பட்டதாக விற்பனையாளர் பதிவு செய்துள்ளார்.",
+        "separate-verification-unknown": "அந்த நிலையிலிருந்து இந்தக் கட்டணம் தனியாகச் சரிபார்க்கப்பட்டதா என்று சொல்ல முடியாது.",
         "partial": "பகுதிப் பணம் கிடைத்ததாக விற்பனையாளர் பதிவு செய்துள்ளார்.",
         "cod": "பொருள் கிடைக்கும்போது பணம் செலுத்தும் முறையில் இந்த ஆர்டர் பதிவாகியுள்ளது.",
         "unpaid": "இந்த ஆர்டருக்குப் பணம் கிடைத்ததாக விற்பனையாளர் இன்னும் பதிவு செய்யவில்லை.",
@@ -76,9 +121,11 @@ _TEXT = {
     "si": {
         "missing": "මේ කතාබහට සම්බන්ධ ඇණවුමක ගෙවීම විතරයි බලන්න පුළුවන්. ඒ ඇණවුම විවෘත කරන්න හෝ විකුණුම්කරුගෙන් අහන්න.",
         "incomplete": "මේ ඇණවුමේ ගෙවීම් වාර්තාවෙන් ඉතිරි මුදල තහවුරු කරන්න බැහැ. විකුණුම්කරුගෙන් අහන්න.",
+        "verification-unknown": "විකුණුම්කරු මේ ගෙවීම තහවුරු කරලාද කියලා ඇණවුමේ වාර්තාවෙන් කියන්න බැහැ.",
         "closed": "මේ ඇණවුම අවලංගු කරලා හෝ ආපසු භාර දීලා. ඉතිරි මුදලක් හෝ ආපසු ගෙවීමක් ගැන විකුණුම්කරුගෙන් අහන්න.",
         "pending": "මුදල ලැබුණාද කියලා විකුණුම්කරු තවම තහවුරු කරලා නැහැ.",
         "paid": "මේ ඇණවුමේ සම්පූර්ණ මුදල ගෙවා ඇති බව විකුණුම්කරු සටහන් කරලා තියෙනවා.",
+        "separate-verification-unknown": "ඒ තත්ත්වයෙන් මේ ගෙවීම වෙනම තහවුරු කළාද කියලා කියන්න බැහැ.",
         "partial": "මුදලෙන් කොටසක් ලැබුණු බව විකුණුම්කරු සටහන් කරලා තියෙනවා.",
         "cod": "මේ ඇණවුම භාණ්ඩ ලැබෙන විට ගෙවන එකක් ලෙස සටහන් කරලා තියෙනවා.",
         "unpaid": "මේ ඇණවුමට ගෙවීමක් ලැබුණු බව විකුණුම්කරු තවම සටහන් කරලා නැහැ.",
@@ -89,9 +136,11 @@ _TEXT = {
     "si-Latn": {
         "missing": "Me chat ekata link una order eke gewima witharai balanna puluwan. E order eka open karanna nathnam seller gen ahanna.",
         "incomplete": "Me order eke record eken ithuru mudala thahawuru karanna ba. Seller gen ahanna.",
+        "verification-unknown": "Seller me gewima verify karalada kiyala order eke record eken kiyanna ba.",
         "closed": "Me order eka cancel karala hari return karala. Balance ekak hari refund ekak hari gana seller gen ahanna.",
         "pending": "Salli labunada kiyala seller thawama confirm karala na.",
         "paid": "Me order ekata sampurna mudala gewapu bawa seller record karala thiyenawa.",
+        "separate-verification-unknown": "E status eken me gewima wenama verify karalada kiyanna ba.",
         "partial": "Salli walin kotasak labuna kiyala seller record karala thiyenawa.",
         "cod": "Me order eka badu labunama gewana (COD) order ekak.",
         "unpaid": "Me order ekata salli labuna kiyala thawama record karala na.",
@@ -107,8 +156,9 @@ def _amount(minor):
     return f"LKR {major:,}.{cents:02d}"
 
 
-def order_payment_message(order, language):
+def order_payment_message(order, language, *, verification_only=False):
     text = _TEXT.get(language, _TEXT["en"])
+    incomplete = text["verification-unknown" if verification_only else "incomplete"]
     if not order:
         return text["missing"]
     fulfilment = order.get("fulfilmentStatus")
@@ -119,16 +169,23 @@ def order_payment_message(order, language):
     paid = order.get("paidAmountMinor")
     status = order.get("paymentStatus")
     method = order.get("paymentMethod")
-    pending = status == "pending-payment" or order.get("paymentPending") is True
+    pending_flag = order.get("paymentPending")
+    if verification_only and (
+        status not in ("pending-payment", "paid", "partially-paid", "unpaid")
+        or (pending_flag is True and status != "pending-payment")
+        or (pending_flag is False and status == "pending-payment")
+    ):
+        return incomplete
+    pending = status == "pending-payment" or pending_flag is True
     if type(total) is not int or type(paid) is not int or not 0 <= paid <= total:
-        return text["pending"] if pending else text["incomplete"]
+        return text["pending"] if pending else incomplete
     balance = total - paid
     saved_balance = order.get("balanceAmountMinor")
     if saved_balance is not None and (type(saved_balance) is not int or saved_balance != balance):
-        return text["incomplete"]
+        return incomplete
 
     if pending:
-        return f"{text['pending']} {text['received'].format(amount=_amount(paid))}"
+        return text["pending"] if verification_only else f"{text['pending']} {text['received'].format(amount=_amount(paid))}"
     if status == "paid" and balance == 0:
         label = "paid"
     elif status == "partially-paid" and paid > 0 and balance > 0:
@@ -136,8 +193,14 @@ def order_payment_message(order, language):
     elif status == "unpaid" and paid == 0:
         label = "cod" if method == "cod" else "unpaid"
     else:
-        return text["incomplete"]
+        return incomplete
 
+    if verification_only:
+        # Order-level paid/partial (including COD or a manual ledger entry)
+        # is not proof that this particular bank transfer was verified.
+        if label in {"paid", "partial"}:
+            return f"{text[label]} {text['separate-verification-unknown']}"
+        return text[label]
     on_delivery = fulfilment != "delivered" and (method == "cod" or (method == "deposit" and label == "partial"))
     balance_text = text["delivery_balance" if on_delivery and balance else "balance"]
     return " ".join((text[label], text["received"].format(amount=_amount(paid)),

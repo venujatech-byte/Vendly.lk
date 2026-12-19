@@ -118,7 +118,7 @@ from app.services.local_order_status import (
     recorded_order_status_text,
     status_reference_excluded,
 )
-from app.services.public_order_payment_read import asks_order_payment_status, order_payment_message
+from app.services.public_order_payment_read import asks_order_payment_status, order_payment_message, payment_verification_locale
 from app.services.text import optional_text, required_text, word_characters
 from app.services.public_seller_contact import seller_contact_information_reply, seller_contact_information_request
 from app.services.review_service import (
@@ -683,7 +683,7 @@ def linked_order_status_reply(database, reference, session, original_message, qu
     return {**metadata, "message": reply, "product": None, "products": [], "cart": session.get("cart", [])}
 
 
-def linked_order_payment_reply(database, reference, session, message):
+def linked_order_payment_reply(database, reference, session, message, *, verification_locale=None):
     # The session already passed the normal token/verified-owner check. Only
     # its recorded order IDs are read; a supplied reference cannot expand them.
     numbers = {match.group(1).replace(" ", "-").upper() for match in ORDER_NUMBER_PATTERN.finditer(message)}
@@ -696,9 +696,12 @@ def linked_order_payment_reply(database, reference, session, message):
         if snapshot.exists:
             order = snapshot.to_dict()
 
-    language = conversation_language(message, session.get("language", "en"), allow_ai=False)
-    reply_language = shopping_reply_language(language, message)
-    reply = order_payment_message(order, reply_language)
+    if verification_locale:
+        language, reply_language = coarse_language(verification_locale), verification_locale
+    else:
+        language = conversation_language(message, session.get("language", "en"), allow_ai=False)
+        reply_language = shopping_reply_language(language, message)
+    reply = order_payment_message(order, reply_language, verification_only=bool(verification_locale))
     metadata = {"action": "show-order-info", "language": language, "state": session["state"]}
     # Keep these private turns visible in the authorized chat only, not in the
     # reusable provider context. Do not change cart, checkout, or order state.
@@ -3601,9 +3604,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     "readOnlyCheckoutHelp": True}
 
     if (session.get("state") == "completed" and session.get("orderId") and not session.get("aiPaused")
-            and not (whatsapp_button or whatsapp_product_id or is_cancel_order_request(message))
-            and asks_order_payment_status(message)):
-        return linked_order_payment_reply(database, session_snapshot.reference, session, message)
+            and not (whatsapp_button or whatsapp_product_id or is_cancel_order_request(message))):
+        # This is a status read only. Keep existing receipt-draft handling
+        # and all ordinary amount/balance replies on their existing paths.
+        if not (receipt_amount_pending or payload.get("overviewProductId")):
+            verification = parse_reply_request(message)
+            if detected := payment_verification_locale(verification.question or message):
+                return linked_order_payment_reply(
+                    database, session_snapshot.reference, session, message,
+                    verification_locale=verification.locale or detected,
+                )
+        if asks_order_payment_status(message):
+            return linked_order_payment_reply(database, session_snapshot.reference, session, message)
 
     if (session.get("state") == "completed" and session.get("orderId") and not session.get("aiPaused")
             and not (whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
