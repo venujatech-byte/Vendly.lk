@@ -27,6 +27,9 @@ _LIVE_STATES = {"confirmed", "packed", "shipped", "delivered"}
 
 _TEXT = {
     "en": {
+        "verify-initial": "I can check order{reference} for you. Which mobile number was used to place it?",
+        "verify-retry": "I could not match that to order{reference}. Please send the mobile number used to place it.",
+        "verify-exhausted": "I could not verify that order. Please contact the seller directly so they can check it for you.",
         "order": "Your order {reference}", "unlabelled": "Your order",
         "needs-confirmation": "{order} is awaiting confirmation from the seller.",
         "confirmed": "{order} is currently confirmed.",
@@ -43,6 +46,9 @@ _TEXT = {
         "estimate-many": "The courier’s recorded estimate is about {days} working days from dispatch.",
     },
     "si": {
+        "verify-initial": "ඇණවුම{reference} බලන්න, ඒක දාද්දී දුන්නු ජංගම දුරකථන අංකය එවන්න.",
+        "verify-retry": "ඇණවුම{reference} තහවුරු කරගන්න බැරි වුණා. ඒක දාද්දී දුන්නු ජංගම දුරකථන අංකය එවන්න.",
+        "verify-exhausted": "ඒ ඇණවුම තහවුරු කරගන්න බැරි වුණා. පරීක්ෂා කරගන්න කඩෙන් කෙළින්ම අහන්න.",
         "order": "ඔබේ {reference} ඇණවුම", "unlabelled": "ඔබේ ඇණවුම",
         "needs-confirmation": "{order} විකුණුම්කරු තවම තහවුරු කරලා නැහැ.",
         "confirmed": "{order} විකුණුම්කරු තහවුරු කරලා තියෙනවා.",
@@ -59,6 +65,9 @@ _TEXT = {
         "estimate-many": "යැවීමෙන් පසු වැඩ කරන දවස් {days}ක් පමණ ගත වන බව කුරියර් සටහනේ සඳහන්.",
     },
     "si-Latn": {
+        "verify-initial": "Order eka{reference} balanna, eka daddi dunna mobile number eka ewanna.",
+        "verify-retry": "Order eka{reference} thahawuru karaganna bari una. Eka daddi dunna mobile number eka ewanna.",
+        "verify-exhausted": "E order eka thahawuru karaganna bari una. Seller ta kelinma kathaa karala balanna.",
         "order": "Oyage {reference} order eka", "unlabelled": "Oyage order eka",
         "needs-confirmation": "{order} seller thama confirm karala na.",
         "confirmed": "{order} seller confirm karala thiyenawa.",
@@ -75,6 +84,9 @@ _TEXT = {
         "estimate-many": "Courier record eke estimate eka dispatch karata passe working days {days}k wage.",
     },
     "ta": {
+        "verify-initial": "ஆர்டரை{reference} பார்க்க, அதைச் செய்தபோது கொடுத்த மொபைல் எண்ணை அனுப்புங்கள்.",
+        "verify-retry": "ஆர்டரை{reference} உறுதிப்படுத்த முடியவில்லை. அதைச் செய்தபோது கொடுத்த மொபைல் எண்ணை அனுப்புங்கள்.",
+        "verify-exhausted": "அந்த ஆர்டரை உறுதிப்படுத்த முடியவில்லை. சரிபார்க்க விற்பனையாளரை நேரடியாகத் தொடர்புகொள்ளுங்கள்.",
         "order": "உங்கள் ஆர்டர் {reference}", "unlabelled": "உங்கள் ஆர்டர்",
         "needs-confirmation": "{order} விற்பனையாளரின் உறுதிப்படுத்தலுக்காகக் காத்திருக்கிறது.",
         "confirmed": "{order} விற்பனையாளரால் உறுதிசெய்யப்பட்டுள்ளது.",
@@ -120,6 +132,13 @@ def order_status_locale(text="", *, stored="en", preferred=None):
     if _ENGLISH_QUESTION.search(text):
         return "en"
     return stored if stored in _TEXT else "en"
+
+
+def order_verification_text(kind, locale, reference=""):
+    """Render verification guidance without sending any reference to a translator."""
+    text = _TEXT.get(locale, _TEXT["en"])
+    suffix = (f" {reference}" if text is _TEXT["en"] else f" ({reference})") if reference else ""
+    return text[f"verify-{kind}"].format(reference=suffix)
 
 
 def _saved_label(value):

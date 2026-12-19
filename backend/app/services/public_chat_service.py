@@ -112,7 +112,8 @@ from app.services.public_catalog_service import (
     public_product,
 )
 from app.services.local_order_status import (
-    is_linked_status_question, order_status_locale, recorded_order_status_text, status_reference_excluded,
+    is_linked_status_question, order_status_locale, order_verification_text, recorded_order_status_text,
+    status_reference_excluded,
 )
 from app.services.public_order_payment_read import asks_order_payment_status, order_payment_message
 from app.services.text import optional_text, required_text, word_characters
@@ -3587,8 +3588,12 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
         return {"message": reply, **metadata, "readOnlyMenu": True}
 
+    # Treat every spelling accepted by the order-reference parser, not just
+    # the common VD- form, as private before any model/history boundary.
+    verifying_input = session.get("state") == "verifying-order" or bool(ORDER_NUMBER_PATTERN.search(message))
     private_input = (private_payment_input or order_change_input or deterministic_confirmation
-                     or local_payment_choice or local_cancellation or bool(_PRIVATE_CHAT_TEXT.search(message)))
+                     or local_payment_choice or local_cancellation or verifying_input
+                     or bool(_PRIVATE_CHAT_TEXT.search(message)))
     if has_request_context():
         g.shopping_private_input = private_input
 
@@ -4660,11 +4665,29 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             is_translated=True, remember_reply_for_ai=False,
         )
 
-    def respond_order_status(order):
+    def respond_order_status(order, *, locale=None):
         nonlocal language
-        locale = order_status_locale(message, stored=session.get("replyLocale") or language, preferred=preferred_locale)
+        locale = locale or order_status_locale(message, stored=session.get("replyLocale") or language,
+                                              preferred=preferred_locale)
         language = coarse_language(locale)
         return respond(recorded_order_status_text(order, locale), "show-order-info", next_state="completed",
+                       is_translated=True, remember_reply_for_ai=False)
+
+    def verification_locale():
+        stored = session.get("replyLocale") or language
+        if current_state == "verifying-order":
+            stored = session.get("orderVerificationLocale") or stored
+        return order_status_locale(message, stored=stored,
+                                   preferred=preferred_locale or parse_reply_request(original_message).locale)
+
+    def respond_order_verification(kind, locale, order_number=""):
+        nonlocal language
+        language = coarse_language(locale)
+        reference = order_number if isinstance(order_number, str) and ORDER_NUMBER_PATTERN.fullmatch(order_number) else ""
+        exhausted = kind == "exhausted"
+        return respond(order_verification_text(kind, locale, reference),
+                       "show-order-info" if exhausted else "collect-order-phone",
+                       next_state="browsing" if exhausted else "verifying-order",
                        is_translated=True, remember_reply_for_ai=False)
 
     def cancellation_reply(kind, order=None, *, ask=False):
@@ -5518,6 +5541,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if current_state == "verifying-order":
         pending_order_number = session.get("pendingOrderNumber", "")
         attempts = int(session.get("orderVerificationAttempts", 0)) + 1
+        locale = verification_locale()
 
         if named_order_number and named_order_number != pending_order_number:
             # They corrected the number rather than answering with a phone.
@@ -5541,39 +5565,31 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     "orderIds": firestore.ArrayUnion([verified_order["id"]]),
                     "pendingOrderNumber": "",
                     "orderVerificationAttempts": 0,
+                    "orderVerificationLocale": "",
                     "updatedAt": firestore.SERVER_TIMESTAMP,
                 },
                 merge=True,
             )
-            return respond_order_status(verified_order)
+            return respond_order_status(verified_order, locale=locale)
 
         if attempts >= MAX_ORDER_VERIFICATION_ATTEMPTS:
             session_snapshot.reference.set(
-                {"pendingOrderNumber": "", "orderVerificationAttempts": 0},
+                {"pendingOrderNumber": "", "orderVerificationAttempts": 0, "orderVerificationLocale": ""},
                 merge=True,
             )
-            return respond(
-                "I could not verify that order. Please contact the seller "
-                "directly so they can check it for you.",
-                "show-order-info",
-                next_state="browsing",
-            )
+            return respond_order_verification("exhausted", locale)
 
         session_snapshot.reference.set(
             {
                 "pendingOrderNumber": pending_order_number,
                 "orderVerificationAttempts": attempts,
+                "orderVerificationLocale": locale,
             },
             merge=True,
         )
         # One message for "no such order" and for "wrong phone", so the reply
         # cannot be used to discover which order numbers exist.
-        return respond(
-            f"I could not match that to order {pending_order_number}. Please "
-            "send the mobile number used to place it, for example 077 123 4567.",
-            "collect-order-phone",
-            next_state="verifying-order",
-        )
+        return respond_order_verification("retry", locale, pending_order_number)
 
     if named_order_number:
         # An order this session placed needs no re-verification. Without this
@@ -5594,19 +5610,16 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             return respond_order_status(owned_order)
 
         # Anything else is someone else's number until the phone matches.
+        locale = verification_locale()
         session_snapshot.reference.set(
             {
                 "pendingOrderNumber": named_order_number,
                 "orderVerificationAttempts": 0,
+                "orderVerificationLocale": locale,
             },
             merge=True,
         )
-        return respond(
-            f"I can check order {named_order_number} for you. Which mobile "
-            "number was used to place it?",
-            "collect-order-phone",
-            next_state="verifying-order",
-        )
+        return respond_order_verification("initial", locale, named_order_number)
 
     # Cancelling is irreversible and releases stock, so it needs the customer's
     # own order, an explicit confirmation, and a status the seller's own rules

@@ -570,7 +570,7 @@ def test_a_returning_guest_must_prove_the_phone_before_seeing_an_order(chat, mon
     reply = chat.say("0771234567")
     assert chat.state == "completed"
     assert "VD-000012" in reply["message"]
-    assert "packed" in reply["message"]
+    assert "pack karala thiyenawa" in reply["message"]
 
 
 def test_a_wrong_phone_reveals_nothing_and_does_not_link_the_order(chat, monkeypatch):
