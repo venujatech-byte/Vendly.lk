@@ -3523,7 +3523,8 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             save_chat_message(session_snapshot.reference, "customer", message, session=session, remember_for_ai=False)
             save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
                               session=session, remember_for_ai=False)
-            return {**metadata, "message": reply, "cart": session.get("cart", []), "product": None, "products": []}
+            return {**metadata, "message": reply, "cart": session.get("cart", []), "product": None, "products": [],
+                    "readOnlyCheckoutHelp": True}
 
     receipt_draft = session.get("paymentReceiptDraft")
     if (session.get("state") == "completed" and session.get("orderId") and not session.get("aiPaused")

@@ -341,6 +341,10 @@ def _reply(database, settings, sender_ref, business_id, message, conversation):
     order = response.get("order") or {}
     if order.get("paymentRequest"):
         reply = f"{text}\n\nPay or upload your receipt on Vendly: {_payment_url(settings, session_id, order['id'])}"
+    elif response.get("readOnlyCheckoutHelp"):
+        # Keep the active draft and its menu, but don't add quantity/payment
+        # controls to a message that was only asking how checkout works.
+        reply = {"fallback": text, "preserveMenu": True}
     else:
         reply = format_reply(response, text, body, storefront, action)
     if response.get("action") == "order-confirmed" and order.get("items"):
