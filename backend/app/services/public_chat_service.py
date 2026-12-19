@@ -100,7 +100,7 @@ from app.services.return_policy_reply import is_return_window_question, return_p
 from app.services.shopping_clarification import (
     MAX_CHOICES as MAX_LISTING_CHOICES, listing_choice, listing_detail_text, listing_topic,
     shortlist_question, shortlist_romanized,
-    variant_detail_text, variant_question,
+    scoped_listing_price, variant_detail_text, variant_question,
 )
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
 from app.services.shopping_split_names import split_name_reference
@@ -3862,6 +3862,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     product_scope = exact_listings[0] if len(exact_listings) == 1 else None
                     if product_scope:
                         detail_topic, detail_locale = listing_topic(message, product_scope["name"])
+                        if not detail_topic and not (
+                            item_quote or private_reply or new_product_link or whatsapp_product_id
+                            or checkout_reply or order_number_in_message(message) or is_cancel_order_request(message)
+                        ):
+                            detail_topic, detail_locale = scoped_listing_price(message, product_scope)
                     elif not exact_listings:
                         product_scope = selected_listing
                     if product_scope:

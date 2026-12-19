@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from app.services.ai_service import money_text
+from app.services.shopping_split_names import split_name_reference
+from app.services.text import word_characters
 from app.services.whatsapp_messages import conversation_text
 
 
@@ -82,7 +84,7 @@ def plain_text(value):
     return " ".join(text.split()).rstrip(" ?？!.。")
 
 
-def listing_topic(message, product_name=None):
+def listing_topic(message, product_name=None, *, item_price=False):
     text = plain_text(message)
     if product_name:
         # Only a full catalogue name in a factual shopper question is a
@@ -94,6 +96,9 @@ def listing_topic(message, product_name=None):
         text, found = re.subn(r"(?<!\w)" + re.escape(name) + r"(?!\w)", marker, text)
         if found != 1:
             return None, None
+        if item_price:
+            # Only after masking the positively identified product name.
+            text = re.sub(r"(?<!\w)item (?=price\b)", "", text, count=1)
         if re.fullmatch(r"(?:how much (?:is|are) (?:the )?|(?:what(?:'s| is) the )?price (?:of|for) (?:the )?)"
                         + marker, text):
             return "price", "en"
@@ -107,6 +112,58 @@ def listing_topic(message, product_name=None):
             if re.fullmatch(pattern, text):
                 # An isolated English retail word is used in all four languages.
                 return topic, None if text in {"price", "stock", "available", "in stock"} else locale
+    return None, None
+
+
+_EXCLUDED_MODEL = r"[a-z0-9]+(?:[ \-‐‑]+[a-z0-9]+){0,5}"
+_PRICE_CORRECTIONS = {
+    "si-Latn": re.compile(
+        rf"(?P<question>[^,;?!.]{{1,220}}), (?P<excluded>{_EXCLUDED_MODEL}) eka neme(?:i|yi)?"
+    ),
+    "ta": re.compile(
+        rf"(?P<question>[^,;?!.]{{1,220}})\? (?P<excluded>{_EXCLUDED_MODEL}) விலையைக் கேட்கவில்லை"
+    ),
+}
+
+
+def scoped_listing_price(message, product):
+    """Parse only buyer wording anchored to a uniquely resolved, printed listing.
+
+    The caller has already resolved the current shop's exact identity. Reuse
+    the whole name from the buyer's text across safe dash/space spelling, not a
+    newly selected SKU, inferred alias or arbitrary punctuation replacement.
+    """
+    if "\n" in message or "\r" in message:
+        return None, None
+    reference = split_name_reference(message, (product,))
+    if reference is None:
+        return None, None
+    topic, locale = listing_topic(message, reference.phrase, item_price=True)
+    if topic == "price":
+        return topic, locale
+
+    for correction_locale, frame in _PRICE_CORRECTIONS.items():
+        correction = frame.fullmatch(plain_text(message))
+        if not correction:
+            continue
+        excluded = " ".join(word_characters(correction["excluded"]).split())
+        if not (any(char.isdigit() for char in excluded) and any(char.isalpha() for char in excluded)):
+            continue
+        compact = re.sub(r"^(?:regular|standard|base) ", "", excluded).replace(" ", "")
+        labels = [product["name"], product.get("shortCode")]
+        labels.extend(option.get(field) for option in product.get("variants") or [] for field in ("sku", "size"))
+        if any(
+            "".join(words[start:]) == compact
+            for label in filter(None, labels)
+            for words in [word_characters(label).split()]
+            for start in range(len(words))
+        ):
+            # A partial spelling of the chosen listing or its variant is not
+            # a clean exclusion. The rejected phrase never identifies a product.
+            continue
+        topic, locale = listing_topic(correction["question"], reference.phrase, item_price=True)
+        if topic == "price" and locale == correction_locale:
+            return topic, locale
     return None, None
 
 
