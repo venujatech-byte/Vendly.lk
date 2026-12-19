@@ -47,6 +47,7 @@ from app.services.ai_service import (
     translate_chat_message,
 )
 from app.services.chat_event_service import notify_seller_attention
+from app.services.chat_receipt_text import receipt_chat_text
 from app.services.media_service import upload_chat_data_url
 from app.services.chat_payment_service import (
     chat_payment_report_reference,
@@ -3397,7 +3398,8 @@ def public_order_confirmation(order):
 
 
 def _answer_chat_receipt_amount(database, session_reference, session, draft, message):
-    language = session.get("language", "en")
+    locale = payment_reply_locale(stored=session.get("language", "en"), preferred=session.get("replyLocale"))
+    language = coarse_language(locale)
     amount_minor = None
     skipped = normalized_phrase(message) in {"skip", "cancelreceipt"}
     if not skipped:
@@ -3405,10 +3407,7 @@ def _answer_chat_receipt_amount(database, session_reference, session, draft, mes
             amount_minor = parse_chat_transfer_amount(message)
         except ValueError:
             return {
-                "message": translate_chat_message(
-                    "Enter the amount you transferred in LKR, for example 2,500.00. Type 'skip' to continue without it.",
-                    language,
-                ),
+                "message": receipt_chat_text("retry", locale),
                 "state": session["state"],
                 "language": language,
             }
@@ -3419,12 +3418,8 @@ def _answer_chat_receipt_amount(database, session_reference, session, draft, mes
         session_reference, "customer", message, {"paymentReport": report} if report else None,
         session=session, remember_for_ai=False,
     )
-    reply = translate_chat_message(
-        "I sent your receipt and amount to the seller for verification."
-        if report else "I skipped the payment amount. You can continue chatting.",
-        language,
-    )
-    save_chat_message(session_reference, "assistant", reply)
+    reply = receipt_chat_text("reported" if report else "skipped", locale)
+    save_chat_message(session_reference, "assistant", reply, remember_for_ai=False)
     return {"message": reply, "state": session["state"], "language": language}
 
 
@@ -7880,12 +7875,14 @@ def submit_chat_payment(database, reference, session, data_url, payment):
         raise ApiError("payment_order_changed", "This order is no longer accepting bank transfer receipts.", 409)
 
     attachment = {"privateAttachment": report["receipt"]}
-    caption = translate_chat_message("Sent a bank transfer receipt.", session.get("language", "en"))
+    locale = payment_reply_locale(stored=session.get("language", "en"), preferred=session.get("replyLocale"))
+    caption = receipt_chat_text("caption", locale)
     if not report.get("publishedToChat"):
         # Retrying after a chat-write failure reuses the stored receipt and amount.
         save_chat_message(
             reference, "customer", caption,
             {**attachment, "kind": "image", "paymentReport": chat_payment_report_summary(report_id, report)},
+            remember_for_ai=False,
         )
         report_reference.update({"publishedToChat": True})
         notify_seller_attention(database, reference, session["businessId"], caption)
@@ -7965,6 +7962,7 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
         "customer",
         caption or "Sent an image.",
         {**attachment, "kind": "image"},
+        remember_for_ai=draft is None,
     )
 
     # A photo sent while reviewing belongs to the review, not to the seller's
@@ -7998,12 +7996,9 @@ def attach_public_chat_image(database, session_id, provided_token, payload):
         caption or "Customer sent an image",
     )
     if draft:
-        prompt = translate_chat_message(
-            f"How much did you transfer for order {draft['orderNumber']}? Enter the amount in LKR, "
-            "for example 2,500.00, or type 'skip'.",
-            session.get("language", "en"),
-        )
-        save_chat_message(session_snapshot.reference, "assistant", prompt)
+        locale = payment_reply_locale(stored=session.get("language", "en"), preferred=session.get("replyLocale"))
+        prompt = receipt_chat_text("ask", locale, order_number=draft["orderNumber"])
+        save_chat_message(session_snapshot.reference, "assistant", prompt, remember_for_ai=False)
         return {**attachment, "message": prompt}
     return {
         **attachment,
