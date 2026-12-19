@@ -475,18 +475,45 @@ def upload_product_media(
 
 
 def upload_variant_image(database, business_id, product_id, variant_id, upload, cloudinary_config=None):
-    """Upload one variant image and keep its product summary in sync."""
-    product = get_product(database, business_id, product_id)
-    variant_reference = database.collection("businesses").document(business_id).collection("productVariants").document(variant_id)
-    variant_snapshot = variant_reference.get()
-    if not variant_snapshot.exists or variant_snapshot.to_dict().get("productId") != product_id:
-        raise ApiError("variant_not_found", "Product variant not found.", 404)
+    """Publish an image without replacing newer variant stock or price data."""
+    business = database.collection("businesses").document(business_id)
+    product_reference = business.collection("products").document(product_id)
+    variant_reference = business.collection("productVariants").document(variant_id)
+
+    def read_matching_summary(transaction=None):
+        product_snapshot = product_reference.get(transaction=transaction)
+        if not product_snapshot.exists:
+            raise ApiError("product_not_found", "Product not found.", 404)
+
+        variant = variant_reference.get(transaction=transaction).to_dict() or {}
+        if variant.get("productId") != product_id or variant.get("status") != "active":
+            raise ApiError("variant_not_found", "Product variant not found.", 404)
+
+        summaries = (product_snapshot.to_dict() or {}).get("variantSummaries")
+        indexed_rows = enumerate(summaries) if isinstance(summaries, list) else ()
+        matches = [i for i, row in indexed_rows if isinstance(row, dict) and row.get("id") == variant_id]
+        if len(matches) != 1:
+            raise ApiError("variant_summary_changed", "The product options changed. Reload and try again.", 409)
+        return summaries, matches[0]
+
+    # Avoid uploading an image for an already missing or ambiguous option.
+    read_matching_summary()
     media = upload_to_cloudinary(upload, business_id, product_id, cloudinary_config or {})
-    batch = database.batch()
-    batch.update(variant_reference, {"imageUrl": media["url"], "imagePath": media["path"], "updatedAt": firestore.SERVER_TIMESTAMP})
-    summaries = [{**summary, "imageUrl": media["url"]} if summary.get("id") == variant_id else summary for summary in product.get("variantSummaries", [])]
-    batch.update(database.collection("businesses").document(business_id).collection("products").document(product_id), {"variantSummaries": summaries, "updatedAt": firestore.SERVER_TIMESTAMP})
-    # The image, product summary and revision must be observed as one committed change.
-    mark_cache_changed(database, business_id, "products", batch)
-    batch.commit()
+
+    @firestore.transactional
+    def publish(transaction):
+        # Read raw snapshots after the upload (and again on each retry). The
+        # JSON serializer would change Firestore timestamps nested in lots.
+        rows, match = read_matching_summary(transaction)
+        summaries = list(rows)
+        summaries[match] = {**summaries[match], "imageUrl": media["url"]}
+        timestamp = firestore.SERVER_TIMESTAMP
+        transaction.update(variant_reference, {
+            "imageUrl": media["url"], "imagePath": media["path"], "updatedAt": timestamp,
+        })
+        transaction.update(product_reference, {"variantSummaries": summaries, "updatedAt": timestamp})
+        mark_cache_changed(database, business_id, "products", transaction)
+
+    # Storage stays outside the retryable database transaction.
+    publish(database.transaction())
     return get_product(database, business_id, product_id)
