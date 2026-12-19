@@ -2,6 +2,8 @@
 import re
 import unicodedata
 
+from app.services.local_order_total import recorded_order_amounts_are_lkr
+
 
 _PAYMENT = re.compile(
     r"\b(?:payment|paid|unpaid|transfer|deposit|cod|balance|owe|cash|payable|amount left)\b"
@@ -146,6 +148,7 @@ _TEXT = {
         "unpaid": "The seller has not recorded a payment for this order.",
         "received": "Recorded payment: {amount}.",
         "balance": "Remaining balance: {amount}.",
+        "currency-unknown": "I can’t confirm the currency on this order, so I can’t give an amount.",
         "delivery_balance": "Remaining balance to pay on delivery: {amount}.",
     },
     "ta": {
@@ -161,6 +164,7 @@ _TEXT = {
         "unpaid": "இந்த ஆர்டருக்குப் பணம் கிடைத்ததாக விற்பனையாளர் இன்னும் பதிவு செய்யவில்லை.",
         "received": "பெற்றதாகப் பதிவான தொகை: {amount}.",
         "balance": "மீதித் தொகை: {amount}.",
+        "currency-unknown": "இந்த ஆர்டரின் நாணயத்தை உறுதிசெய்ய முடியவில்லை. அதனால் தொகையைச் சொல்ல முடியாது.",
         "delivery_balance": "பொருள் கிடைக்கும்போது செலுத்த வேண்டிய மீதித் தொகை: {amount}.",
     },
     "si": {
@@ -176,6 +180,7 @@ _TEXT = {
         "unpaid": "මේ ඇණවුමට ගෙවීමක් ලැබුණු බව විකුණුම්කරු තවම සටහන් කරලා නැහැ.",
         "received": "ලැබුණු බව සටහන් කළ මුදල: {amount}.",
         "balance": "ඉතිරි මුදල: {amount}.",
+        "currency-unknown": "මේ ඇණවුමේ මුදල් ඒකකය තහවුරු කරන්න බැරි නිසා ගාණ කියන්න බැහැ.",
         "delivery_balance": "භාණ්ඩ ලැබෙන විට ගෙවන්න තියෙන ඉතිරි මුදල: {amount}.",
     },
     "si-Latn": {
@@ -191,6 +196,7 @@ _TEXT = {
         "unpaid": "Me order ekata salli labuna kiyala thawama record karala na.",
         "received": "Labuna kiyala record karapu mudala: {amount}.",
         "balance": "Ithuru mudala: {amount}.",
+        "currency-unknown": "Me order eke currency eka thahawuru karanna ba. E nisa gana kiyanna ba.",
         "delivery_balance": "Badu labunama gewanna thiyena ithuru mudala: {amount}.",
     },
 }
@@ -261,7 +267,7 @@ def _amount(minor):
     return f"LKR {major:,}.{cents:02d}"
 
 
-def order_payment_message(order, language, *, verification_only=False):
+def order_payment_message(order, language, *, verification_only=False, seller_currency="LKR"):
     text = _TEXT.get(language, _TEXT["en"])
     incomplete = text["verification-unknown" if verification_only else "incomplete"]
     if not order:
@@ -290,7 +296,11 @@ def order_payment_message(order, language, *, verification_only=False):
         return incomplete
 
     if pending:
-        return text["pending"] if verification_only else f"{text['pending']} {text['received'].format(amount=_amount(paid))}"
+        if verification_only:
+            return text["pending"]
+        if not recorded_order_amounts_are_lkr(order, seller_currency):
+            return f"{text['pending']} {text['currency-unknown']}"
+        return f"{text['pending']} {text['received'].format(amount=_amount(paid))}"
     if status == "paid" and balance == 0:
         label = "paid"
     elif status == "partially-paid" and paid > 0 and balance > 0:
@@ -306,6 +316,8 @@ def order_payment_message(order, language, *, verification_only=False):
         if label in {"paid", "partial"}:
             return f"{text[label]} {text['separate-verification-unknown']}"
         return text[label]
+    if not recorded_order_amounts_are_lkr(order, seller_currency):
+        return f"{text[label]} {text['currency-unknown']}"
     on_delivery = fulfilment != "delivered" and (method == "cod" or (method == "deposit" and label == "partial"))
     balance_text = text["delivery_balance" if on_delivery and balance else "balance"]
     return " ".join((text[label], text["received"].format(amount=_amount(paid)),

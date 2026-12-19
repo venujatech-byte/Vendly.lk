@@ -3,6 +3,8 @@
 import re
 import unicodedata
 
+from app.services.local_order_total import recorded_order_amounts_are_lkr
+
 
 _STATUS_REQUEST = re.compile(
     r"\b(?:order\s+(?:status|info(?:rmation)?|details)|(?:track|where(?:'s| is))\s+(?:my|this|the)\s+order|"
@@ -191,7 +193,7 @@ def _saved_label(value):
     return ""
 
 
-def recorded_order_status_text(order, locale, *, multiple=False, arrival_requested=False):
+def recorded_order_status_text(order, locale, *, multiple=False, arrival_requested=False, seller_currency="LKR"):
     text = _TEXT.get(locale, _TEXT["en"])
     if multiple:
         return text["multiple"]
@@ -210,7 +212,7 @@ def recorded_order_status_text(order, locale, *, multiple=False, arrival_request
 
     parts = [text[status].format(order=label)]
     total = order.get("totalAmountMinor")
-    if type(total) is int and total >= 0:
+    if type(total) is int and total >= 0 and recorded_order_amounts_are_lkr(order, seller_currency):
         rupees, cents = divmod(total, 100)
         parts.append(text["total"].format(amount=f"LKR {rupees:,}.{cents:02d}"))
     courier_snapshot = order.get("courierSnapshot")

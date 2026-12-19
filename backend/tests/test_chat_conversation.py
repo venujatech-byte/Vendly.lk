@@ -89,7 +89,7 @@ def catalogue():
 
 
 class FakeBusinessDatabase:
-    """Answers the one business-document read the deposit branch performs."""
+    """Provide the legacy business document or its requested field projection."""
 
     def __init__(self, bank):
         self.bank = bank
@@ -100,18 +100,22 @@ class FakeBusinessDatabase:
     def document(self, _name):
         return self
 
-    def get(self):
-        return FakeBusinessSnapshot(self.bank)
+    def get(self, field_paths=None):
+        return FakeBusinessSnapshot(self.bank, field_paths=field_paths)
 
 
 class FakeBusinessSnapshot:
     exists = True
 
-    def __init__(self, bank):
+    def __init__(self, bank, *, field_paths=None):
         self.bank = bank
+        self.field_paths = field_paths
 
     def to_dict(self):
-        return {"bankDetails": self.bank}
+        fields = {"bankDetails": self.bank}
+        if self.field_paths is None:
+            return fields
+        return {name: fields[name] for name in self.field_paths if name in fields}
 
 
 class Chat:
@@ -571,6 +575,7 @@ def test_a_returning_guest_must_prove_the_phone_before_seeing_an_order(chat, mon
     assert chat.state == "completed"
     assert "VD-000012" in reply["message"]
     assert "pack karala thiyenawa" in reply["message"]
+    assert "LKR 9,450.00" in reply["message"]
 
 
 def test_a_wrong_phone_reveals_nothing_and_does_not_link_the_order(chat, monkeypatch):
@@ -633,6 +638,7 @@ def test_an_order_number_does_not_hijack_a_session_that_owns_an_order(chat, monk
     reply = chat.say("VD-000001 kohomada?")
 
     assert "VD-000001" in reply["message"]
+    assert "LKR 1,000.00" in reply["message"]
     assert chat.state == "completed"
 
 

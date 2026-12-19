@@ -680,6 +680,17 @@ def order_information_message(order):
     return " ".join(parts)
 
 
+def order_display_seller_currency(database, business_id):
+    # Read only the denomination of the already authorized order's shop.
+    try:
+        seller = database.collection("businesses").document(business_id).get(field_paths=("currency",))
+    except (GoogleAPICallError, RetryError):
+        # A failed denomination read does not invalidate already-authorized
+        # shipment or payment status. It only withholds the amounts.
+        return None
+    return (seller.to_dict() or {}).get("currency", "LKR") if seller.exists else None
+
+
 def linked_order_status_reply(database, reference, session, original_message, question, *,
                               preferred=None, delivery_read=None):
     matches = list(ORDER_NUMBER_PATTERN.finditer(question))
@@ -698,8 +709,10 @@ def linked_order_status_reply(database, reference, session, original_message, qu
         order = snapshot.to_dict() if snapshot.exists else None
     locale = order_status_locale(question, stored=session.get("replyLocale") or session.get("language", "en"),
                                 preferred=preferred or (delivery_read[0] if delivery_read else None))
-    reply = recorded_order_status_text(order, locale, multiple=ambiguous,
-                                       arrival_requested=bool(delivery_read and delivery_read[1] == "arrival"))
+    reply = recorded_order_status_text(
+        order, locale, multiple=ambiguous, arrival_requested=bool(delivery_read and delivery_read[1] == "arrival"),
+        seller_currency=lambda: order_display_seller_currency(database, session["businessId"]),
+    )
     state = session["state"]
     metadata = {
         "action": "show-order-info", "language": coarse_language(locale), "state": state,
@@ -730,21 +743,15 @@ def linked_order_payment_reply(database, reference, session, message, *,
     else:
         language = conversation_language(message, session.get("language", "en"), allow_ai=False)
         reply_language = shopping_reply_language(language, message)
+    seller_currency = lambda: order_display_seller_currency(database, session["businessId"])
     if total_read:
-        seller_currency = None
-        if order and total_read[2]:
-            # Orders normally inherit Vendly's LKR ledger. Check the seller's
-            # denomination alone, not its banking details or product catalogue.
-            seller = (database.collection("businesses").document(session["businessId"])
-                      .get(field_paths=("currency",)))
-            if seller.exists:
-                seller_currency = (seller.to_dict() or {}).get("currency", "LKR")
         reply = recorded_order_total_text(order, reply_language, seller_currency=seller_currency,
                                           historical=total_read[1], currency_supported=total_read[2])
     elif method_locale:
         reply = order_payment_method_message(order, reply_language)
     else:
-        reply = order_payment_message(order, reply_language, verification_only=bool(verification_locale))
+        reply = order_payment_message(order, reply_language, verification_only=bool(verification_locale),
+                                      seller_currency=seller_currency)
     metadata = {"action": "show-order-info", "language": language, "state": session["state"]}
     # Keep these private turns visible in the authorized chat only, not in the
     # reusable provider context. Do not change cart, checkout, or order state.
@@ -5181,8 +5188,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         locale = locale or order_status_locale(message, stored=session.get("replyLocale") or language,
                                               preferred=preferred_locale)
         language = coarse_language(locale)
-        return respond(recorded_order_status_text(order, locale), "show-order-info", next_state="completed",
-                       is_translated=True, remember_reply_for_ai=False)
+        reply = recorded_order_status_text(
+            order, locale, seller_currency=lambda: order_display_seller_currency(database, session["businessId"]),
+        )
+        return respond(reply, "show-order-info", next_state="completed", is_translated=True, remember_reply_for_ai=False)
 
     def verification_locale():
         stored = session.get("replyLocale") or language

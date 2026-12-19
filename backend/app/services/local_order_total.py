@@ -151,6 +151,16 @@ _TEXT = {
 }
 
 
+def recorded_order_amounts_are_lkr(order, seller_currency):
+    """Use the established LKR defaults only when no explicit record conflicts."""
+    if order.get("currency", "LKR") != "LKR":
+        return False
+    # Resolve the single projected seller field only for a supported amount
+    # that is about to be rendered, never for status/verification-only replies.
+    current = seller_currency() if callable(seller_currency) else seller_currency
+    return current == "LKR"
+
+
 def recorded_order_total_text(order, locale, *, seller_currency, historical=False, currency_supported=True):
     missing, unknown, original_unknown, recorded, current = _TEXT.get(locale, _TEXT["en"])
     if not isinstance(order, dict) or not order:
@@ -160,7 +170,7 @@ def recorded_order_total_text(order, locale, *, seller_currency, historical=Fals
     minor = order.get("totalAmountMinor")
     # Order creation and item merge persist the LKR total in integer minor
     # units. Don't reinterpret an explicitly conflicting legacy currency.
-    if type(minor) is not int or minor < 0 or seller_currency != "LKR" or order.get("currency", "LKR") != "LKR":
+    if type(minor) is not int or minor < 0 or not recorded_order_amounts_are_lkr(order, seller_currency):
         return original_unknown if historical else unknown
     rupees, cents = divmod(minor, 100)
     amount = f"LKR {rupees:,}.{cents:02d}"
