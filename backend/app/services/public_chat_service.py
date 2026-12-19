@@ -97,6 +97,7 @@ from app.services.review_service import (
     list_public_seller_reviews,
     write_order_review,
 )
+from app.services.refund_policy_reply import refund_policy_language, refund_policy_reply, refund_policy_topic
 from app.services.return_policy_reply import is_return_window_question, return_policy_locale, return_policy_text
 from app.services.shopping_clarification import (
     MAX_CHOICES as MAX_LISTING_CHOICES, listing_choice, listing_detail_text, listing_topic,
@@ -3549,6 +3550,27 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         return {"message": reply, **metadata, "readOnlyMenu": True}
 
     payment_purchase = (transfer_question or policy_question) and explicit_payment_purchase(message)
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or session.get("orderId") or session.get("orderIds") or receipt_draft
+                     or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or private_input or private_reply or existing_order_number or payment_purchase or parcel_estimate
+                     or is_cancel_order_request(message) or is_warranty_courier_refund_question(message))):
+        if topic := refund_policy_topic(message):
+            # This is the seller's general rule, not an individual refund status
+            # or payment/return action. Keep the original turn out of model history.
+            business = session_catalog(database, session)["business"]
+            terms = (business.get("storefrontPolicyAnswers") or {}).get("returns")
+            locale = turn_reply_locale() or refund_policy_language(
+                message, session.get("replyLocale") or session.get("language", "en"),
+            )
+            reply = refund_policy_reply(terms, topic, locale)
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message,
+                              session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {"message": reply, **metadata, "product": None, "products": [], "readOnlyMenu": True}
+
     if (current_state in {"browsing", "clarifying-scope", "quoting-district", "completed"}
             and (transfer_question or policy_question) and not payment_purchase
             and not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id
