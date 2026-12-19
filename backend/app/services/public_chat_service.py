@@ -74,6 +74,7 @@ from app.services.order_service import (
     update_order,
     update_order_status,
 )
+from app.services.public_checkout_help import CHECKOUT_HELP, checkout_help_locale
 from app.services.public_catalog_service import (
     customer_catalogue,
     get_public_product,
@@ -3511,6 +3512,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         message = required_text(payload.get("message"), "Message", 2000)
     except ValueError as error:
         raise ApiError("validation_error", str(error), 422) from error
+
+    if not (session.get("aiPaused") or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")):
+        if help_locale := checkout_help_locale(message):
+            # A request to explain checkout is not permission to accept form
+            # details, reconcile a submitted basket or advance a draft.
+            reply = CHECKOUT_HELP[help_locale]
+            language = "si" if help_locale == "si-Latn" else help_locale
+            metadata = {"action": "conversation", "state": session.get("state", "browsing"), "language": language}
+            save_chat_message(session_snapshot.reference, "customer", message, session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                              session=session, remember_for_ai=False)
+            return {**metadata, "message": reply, "cart": session.get("cart", []), "product": None, "products": []}
 
     receipt_draft = session.get("paymentReceiptDraft")
     if (session.get("state") == "completed" and session.get("orderId") and not session.get("aiPaused")
