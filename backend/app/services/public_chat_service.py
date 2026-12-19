@@ -114,6 +114,7 @@ from app.services.public_catalog_service import (
     public_product,
 )
 from app.services.local_order_total import linked_order_total_reply_request, recorded_order_total_text
+from app.services.local_waybill_status import linked_waybill_status_request, linked_waybill_status_text
 from app.services.local_order_status import (
     is_linked_status_question, linked_delivery_status_question, order_status_locale, order_verification_text,
     recorded_order_status_text,
@@ -3704,6 +3705,15 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                      or is_cancel_order_request(message) or is_explicit_new_order_request(message))):
         status_request = parse_reply_request(message)
         question = status_request.question or message
+        if not payload.get("productCode") and (waybill_status := linked_waybill_status_request(question)):
+            detected_locale, code = waybill_status
+            locale = status_request.locale or detected_locale
+            reply = linked_waybill_status_text(database, session, code, locale)
+            metadata = {"action": "show-order-info", "state": session["state"], "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", message, session=session, remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session, remember_for_ai=False)
+            return {**metadata, "message": reply, "cart": session.get("cart", []), "product": None, "products": [],
+                    "readOnlyMenu": True}
         named_only = ORDER_NUMBER_PATTERN.fullmatch(question.strip().rstrip(".?!？"))
         delivery_read = linked_delivery_status_question(question)
         linked_status = delivery_read or named_only or is_linked_status_question(
