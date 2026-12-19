@@ -1,6 +1,7 @@
 """Bounded read-only repair for an ambiguous shopping follow-up."""
 import re
 import unicodedata
+from decimal import Decimal
 
 from app.services.ai_service import money_text
 from app.services.whatsapp_messages import conversation_text
@@ -160,6 +161,48 @@ _VARIANT_NEGATION = re.compile(
 )
 
 
+_STOCK_COUNT_ASK = re.compile(
+    r"\b(?:how many|exact (?:stock|quantity)|units? (?:left|in stock)|stock count|itha?ri gaana|"
+    r"stock (?:keeyak|kiyak|gaana))\b|ඉතිරි (?:ගාන|ගාණ|ගණන)|ගබඩාවේ ඉතිරි|எத்தனை|மீதம்",
+    re.I,
+)
+_EXPLICIT_PRICE = re.compile(r"\b(?:price|lkr|rupees)\b|මිල|වிலை|விலை|රුපියල්", re.I)
+_PRICE_LIST_HEADING = re.compile(
+    r"^(?:(?:posted|listed|current)\s+)?(?:variant|option|colou?r|size)\s+prices?(?: list)?\s*:\s*(.+)$"
+    r"|^(?:විකල්ප මිල|වර්ණ මිල|அளவு விலை|நிற விலை)\s*:\s*(.+)$",
+    re.I,
+)
+_PRICE_ENTRY = re.compile(
+    r"(?P<label>[^:;|,\r\n]{1,60}?)\s*(?:[:=-]\s*)?"
+    r"(?:LKR|Rs\.?|රු\.?|ரூ\.?)\s*"
+    r"(?P<amount>(?:\d{1,3}(?:,\d{3}){1,2}|\d{1,9})(?:\.\d{1,2})?)(?:\s+(?:each|per item))?",
+    re.I,
+)
+
+
+def published_option_prices(product):
+    """Read explicit current option-price lists in the seller description.
+
+    Publisher visibility is not sellable inventory. Don't scrape unrelated
+    numbers, infer a current promotion, or use a conflicting label amount.
+    """
+    prices = {}
+    for sentence in re.split(r"\n|(?<=[.!?])\s+(?=[^\W\d_])", product.get("description") or ""):
+        section = _PRICE_LIST_HEADING.fullmatch(sentence.strip())
+        if not section:
+            continue
+        for entry in re.split(r"[;|]", section[1] or section[2]):
+            match = _PRICE_ENTRY.fullmatch(entry.strip().rstrip("."))
+            if not match:
+                continue
+            label = plain_text(match["label"])
+            if label:
+                amount = int(Decimal(match["amount"].replace(",", "")) * 100)
+                if amount > 0:
+                    prices.setdefault(label, set()).add(amount)
+    return {label: next(iter(values)) for label, values in prices.items() if len(values) == 1}
+
+
 _VARIANT_CORRECTION = re.compile(
     r"^\s+(?:(?:eka|eke|one|gana|gaana|colou?r|එක|ගැන)\s+){0,2}"
     r"(?:neme|nemei|nemeyi|නෙවෙයි|නෙමෙයි|வேண்டாம்)(?=[\s.!?,]|$)",
@@ -176,6 +219,8 @@ def variant_question(message, product):
         text = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", " ", text)
     item_text = _EXCLUDED_SHIPPING.sub(" ", text)
     price, stock = bool(_VARIANT_PRICE.search(item_text)), bool(_VARIANT_STOCK.search(item_text))
+    if stock and _STOCK_COUNT_ASK.search(item_text) and not _EXPLICIT_PRICE.search(item_text):
+        price = False
     if not (price or stock) or _NON_VARIANT.search(item_text) or _SHIPPING_QUERY.search(item_text) or _SUBTOTAL.search(item_text):
         return None
     if _BUY_NOW.search(text) and not _BEFORE_BUYING.search(text):
@@ -227,18 +272,46 @@ def variant_question(message, product):
                 return re.sub(r"[-\s]+", "", value)
             if not any(unit_key(label) == unit_key(option) for option in documented_labels):
                 found.setdefault(f"unlisted-{unit_key(label)}", (match.start(), label, None))
+    for label in published_option_prices(product):
+        if label not in documented_labels and (match := locate(label)):
+            found.setdefault(f"unlisted-{label}", (match.start(), text[match.start():match.end()], None))
     if not found or len(found) > MAX_CHOICES:
         return None
-    return ("price" if price else "stock"), [(label, item) for _, label, item in sorted(found.values())]
+    # Separate legacy duplicate labels unless this question names a unique SKU.
+    groups = {}
+    for _, label, item in sorted(found.values(), key=lambda row: (row[0], row[1])):
+        groups.setdefault(plain_text(label), []).append((label, item))
+    options, ambiguous = [], []
+    for group in groups.values():
+        if len(group) == 1:
+            options.extend(group)
+            continue
+        explicit = [(label, item) for label, item in group if item and item.get("sku") and locate(item["sku"])]
+        if explicit:
+            options.extend((f"{label} ({item['sku']})", item) for label, item in explicit)
+        else:
+            ambiguous.append(group[0][0])
+    return ("price" if price else "stock"), options, ambiguous
 
 
 def variant_detail_text(product, ask, locale):
-    topic, options = ask
-    lines = []
-    for label, option in options:
-        label = f"{product['name']} · {label}"
+    topic, options, ambiguous = ask
+    lines = [
+        conversation_text("listing-option-ambiguous", locale, product=product["name"], option=label)
+        for label in ambiguous
+    ]
+    published_prices = published_option_prices(product) if topic == "price" else {}
+    for option_label, option in options:
+        label = f"{product['name']} · {option_label}"
         if option is None:
-            lines.append(conversation_text("listing-option-unavailable", locale, product=label))
+            availability = conversation_text("listing-option-unavailable", locale, product=label)
+            if amount := published_prices.get(plain_text(option_label)):
+                listed = conversation_text("price", locale, product=label, amount=money_text(amount))
+                lines.append(f"{listed} {availability}")
+            elif topic == "price":
+                lines.append(f"{availability} {conversation_text('listing-option-price-unknown', locale)}")
+            else:
+                lines.append(availability)
             continue
         item = {**product, "name": label, "variants": [option]}
         price = option.get("sellingPriceMinor")

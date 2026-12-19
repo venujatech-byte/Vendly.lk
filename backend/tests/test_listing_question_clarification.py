@@ -222,3 +222,45 @@ def test_a_correction_does_not_turn_stock_into_a_price_question(shortlist):
     assert reply["action"] == "product-answer" and "Black" in reply["message"]
     assert "White" not in reply["message"] and "LKR" not in reply["message"]
     assert not chat.cart
+
+
+@pytest.mark.parametrize("description,known", [
+    ("Posted variant prices: Black LKR 4,500.00; White LKR 4,790.00.", True),
+    ("Posted variant prices: Black LKR 4,500.00; White LKR 4,790.00. Variant prices: White LKR 4,990.00.", False),
+    ("Old variant prices: White LKR 4,790.00. Ask seller for the current price.", False),
+    ("Current White promotion: LKR 4,790.00 instead of LKR 4,990.00.", False),
+])
+def test_out_of_stock_option_keeps_only_an_unambiguous_published_price(shortlist, description, known):
+    ask, chat, products = shortlist
+    products[0]["description"] = description
+    products[0]["variants"][0]["size"] = "Black"
+    reply = ask("GM2 Pro Earbuds Black vs White option price eka kiyada? dekema prices denna")
+    assert reply["action"] == "product-answer" and reply["state"] == "browsing"
+    assert "4,500.00" in reply["message"] and "White" in reply["message"]
+    assert "dan ganna ba" in reply["message"]
+    assert ("4,790.00" in reply["message"]) is known
+    assert "4,990.00" not in reply["message"] and not chat.cart
+    assert ("listing price eka confirm na" in reply["message"]) is not known
+
+
+def test_stock_count_uses_availability_without_disclosing_an_amount(shortlist):
+    ask, chat, products = shortlist
+    products[0]["variants"][0]["size"] = "Black"
+    reply = ask("Black GM2 Pro Earbuds එකේ stock තියෙනවද? ගබඩාවේ ඉතිරි ගාන හරියටම කියන්න පුළුවන්ද?")
+    assert reply["action"] == "product-answer" and "stock තියෙනවා" in reply["message"]
+    assert "LKR" not in reply["message"] and "4,500.00" not in reply["message"]
+    assert "availableStock" not in str(reply) and not chat.cart
+
+
+def test_duplicate_legacy_variant_labels_require_a_unique_sku_before_quoting(shortlist):
+    ask, chat, products = shortlist
+    product = products[1]
+    product["variants"][1]["sku"] = "RUN-XL-WIDE"
+    product["variants"].append({
+        "id": "xl-narrow", "size": "XL", "sku": "RUN-XL-NARROW", "availableStock": 1, "sellingPriceMinor": 920000,
+    })
+    clarify = ask("Runner Shoes XL price?")
+    assert "Which SKU did you mean?" in clarify["message"] and "LKR" not in clarify["message"]
+    answer = ask("Runner Shoes XL RUN-XL-NARROW price?")
+    assert "9,200.00" in answer["message"] and "9,500.00" not in answer["message"]
+    assert answer["state"] == "browsing" and not chat.cart

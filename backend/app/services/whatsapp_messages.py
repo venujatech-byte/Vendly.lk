@@ -170,6 +170,16 @@ CONVERSATION_TEXT = {
         "Stock බලන්න ඕනේ මොන එකේද?",
         "எந்தப் பொருள் கையிருப்பில் இருக்கிறதா என்று பார்க்கட்டுமா?",
     ),
+    "listing-option-ambiguous": (
+        "{product} has more than one {option} option. Which SKU did you mean?",
+        "{product} එකට {option} options කිහිපයක් තියෙනවා. ඔයාට ඕන SKU එක මොකක්ද?",
+        "{product} இல் ஒன்றுக்கும் மேற்பட்ட {option} தேர்வுகள் உள்ளன. எந்த SKU வேண்டும்?",
+    ),
+    "listing-option-price-unknown": (
+        "I can’t confirm a listed price for that option.",
+        "ඒ option එකේ මිල තහවුරු කරගන්න බැහැ.",
+        "அந்தத் தேர்வின் பட்டியல் விலையை உறுதிப்படுத்த முடியவில்லை.",
+    ),
     "listing-option-unavailable": (
         "{product} isn’t available to order right now.",
         "{product} option එක දැනට ගන්න බැහැ.",
@@ -345,6 +355,8 @@ ROMANIZED_SHOP_TEXT = {
     "item-quote-price": "{product} eka {amount}. Delivery eka ekathu karala na.",
     "listing-price-choice": "Price eka danaganna one mona ekeda?",
     "listing-stock-choice": "Stock balanna one mona ekeda?",
+    "listing-option-ambiguous": "{product} eke {option} options kihipayak thiyenawa. Mona SKU ekada one?",
+    "listing-option-price-unknown": "E option eke listing price eka confirm na.",
     "listing-option-unavailable": "{product} option eka dan ganna ba.",
     "listing-stock-not-listed": "{product} eke stock eka confirm karala na.",
     "listing-price-not-listed": "{product} eke price eka dala na. Seller gen ahala balanna.",
