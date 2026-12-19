@@ -2,17 +2,11 @@ import { useEffect, useState } from "react";
 import ModalShell from "./ModalShell";
 import { getCouriers } from "../services/courierService";
 import { updateOrder, updateOrderStatus } from "../services/orderService";
+import { canChangeSellerOrderStatus, sellerOrderNextStatuses } from "../services/sellerOrderTransitions";
 import CustomSelect from "./CustomSelect";
 import "./InventoryForm.css";
 
 const emptyAddress = { line1: "", line2: "", city: "", district: "", postalCode: "" };
-const nextStatuses = {
-  "needs-confirmation": ["confirmed", "cancelled"],
-  confirmed: ["packed", "cancelled"],
-  packed: ["shipped", "cancelled"],
-  shipped: ["delivered", "returned"],
-  delivered: ["returned"],
-};
 
 function EditOrderModal({ isOpen, businessId, order, onClose, onUpdated }) {
   const [couriers, setCouriers] = useState([]);
@@ -50,6 +44,11 @@ function EditOrderModal({ isOpen, businessId, order, onClose, onUpdated }) {
   async function submit(event) {
     event.preventDefault();
     if (!order) return;
+    const statusChange = form.status && form.status !== order.fulfilmentStatus ? form.status : "";
+    if (statusChange && !canChangeSellerOrderStatus(order, statusChange)) {
+      setError("That status is no longer available for this order.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -63,8 +62,11 @@ function EditOrderModal({ isOpen, businessId, order, onClose, onUpdated }) {
         paymentMethod: form.paymentMethod,
         privateNote: form.privateNote,
       });
-      if (form.status && form.status !== order.fulfilmentStatus) {
-        updated = await updateOrderStatus(businessId, order.id, form.status);
+      if (statusChange && statusChange !== updated.fulfilmentStatus) {
+        if (!canChangeSellerOrderStatus(updated, statusChange)) {
+          throw new Error("Order details were saved, but that status is no longer available. Reopen the order to see its current status.");
+        }
+        updated = await updateOrderStatus(businessId, order.id, statusChange);
       }
       onUpdated?.(updated);
       onClose();
@@ -75,7 +77,7 @@ function EditOrderModal({ isOpen, businessId, order, onClose, onUpdated }) {
     }
   }
 
-  const statusOptions = nextStatuses[order?.fulfilmentStatus] ?? [];
+  const statusOptions = sellerOrderNextStatuses(order);
 
   return (
     <ModalShell isOpen={isOpen} title={`Edit Order ${order?.orderNumber ?? ""}`} description="Update customer, delivery, payment, courier, status, and internal notes." onClose={onClose} size="wide">
@@ -110,7 +112,7 @@ function EditOrderModal({ isOpen, businessId, order, onClose, onUpdated }) {
           </div>
           <label>
             Next status
-            <CustomSelect name="status" value={form.status} onChange={change}>
+            <CustomSelect name="status" value={form.status} onChange={change} disabled={statusOptions.length === 0}>
               <option value="">Keep {order?.status ?? "current status"}</option>
               {statusOptions.map((status) => <option key={status} value={status}>{status.replaceAll("-", " ")}</option>)}
             </CustomSelect>

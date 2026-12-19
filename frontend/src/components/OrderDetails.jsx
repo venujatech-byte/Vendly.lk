@@ -14,15 +14,9 @@ import {
 import { useEffect, useState } from "react";
 import { printWaybill } from "../services/operationService";
 import { getPaymentReceiptLinks } from "../services/orderService";
+import { sellerOrderNextStatuses } from "../services/sellerOrderTransitions";
 
 import "./OrderDetails.css";
-
-const nextStatuses = {
-  "needs-confirmation": ["confirmed", "cancelled"],
-  confirmed: ["packed", "cancelled"],
-  packed: ["shipped", "cancelled"],
-  shipped: ["delivered", "returned"],
-};
 
 function readableStatus(status) {
   return status
@@ -46,6 +40,7 @@ function OrderDetails({
   const [isWorking, setIsWorking] = useState(false);
   const [waybillNumber, setWaybillNumber] = useState(order.waybillNumber ?? "");
   const [receiptLinks, setReceiptLinks] = useState({});
+  const statusOptions = sellerOrderNextStatuses(order);
 
   useEffect(() => {
     setWaybillNumber(order.waybillNumber ?? "");
@@ -377,27 +372,16 @@ function OrderDetails({
             <select
               defaultValue=""
               onChange={(event) => {
-                if (event.target.value) {
+                if (statusOptions.includes(event.target.value)) {
                   onStatusChange?.(order.id, event.target.value);
-                  event.target.value = "";
                 }
+                event.target.value = "";
               }}
-              disabled={(nextStatuses[order.fulfilmentStatus] ?? []).length === 0}
+              disabled={statusOptions.length === 0}
             >
               <option value="">Choose next status</option>
-              {(nextStatuses[order.fulfilmentStatus] ?? []).map((status) => (
-                <option
-                  key={status}
-                  value={status}
-                  // The server refuses this too. Disabling it here means the
-                  // seller learns before choosing rather than after.
-                  disabled={status === "confirmed" && order.paymentPending}
-                >
-                  {readableStatus(status)}
-                  {status === "confirmed" && order.paymentPending
-                    ? " - payment not received"
-                    : ""}
-                </option>
+              {statusOptions.map((status) => (
+                <option key={status} value={status}>{readableStatus(status)}</option>
               ))}
             </select>
             <ChevronDown size={17} aria-hidden="true" />

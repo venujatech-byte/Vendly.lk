@@ -63,8 +63,13 @@ import {
   removeShopSale,
 } from "../services/shopSaleService";
 import { downloadReceiptPdf } from "../services/receiptService";
+import { canChangeSellerOrderStatus, sellerBulkOrderNextStatuses } from "../services/sellerOrderTransitions";
 
 import "./OrdersPage.css";
+
+function sellerStatusUnavailable(message) {
+  return Object.assign(new Error(message), { code: "seller_status_unavailable" });
+}
 
 function paymentCategory(order) {
   const paid = Number(order.paidAmountMinor ?? order.paidAmount ?? 0);
@@ -374,6 +379,10 @@ function OrdersPage() {
 
   async function handleStatusChange(orderId, status) {
     if (!business?.id) return;
+    if (!canChangeSellerOrderStatus(orders.find((order) => order.id === orderId), status)) {
+      setOrdersError(sellerStatusUnavailable("That status is no longer available for this order."));
+      return;
+    }
 
     try {
       const updatedOrder = await updateOrderStatus(
@@ -391,6 +400,10 @@ function OrdersPage() {
 
   async function handleBulkStatusChange(selectedIds, status) {
     if (!business?.id) return;
+    if (!sellerBulkOrderNextStatuses(visibleOrders, selectedIds).includes(status)) {
+      setOrdersError(sellerStatusUnavailable("That status is not available for every selected order."));
+      return;
+    }
     try {
       // These requests can touch the same product/variant stock documents.
       // Sending them concurrently causes Firestore transaction lock timeouts.
@@ -455,6 +468,11 @@ function OrdersPage() {
 
   async function confirmOrderRemoval() {
     if (!removalTarget || !business?.id) return;
+    if (!canChangeSellerOrderStatus(orders.find((order) => order.id === removalTarget.id), "cancelled")) {
+      setRemovalTarget(null);
+      setOrdersError(sellerStatusUnavailable("This order can no longer be cancelled."));
+      return;
+    }
     setIsRemoving(true);
     try {
       const removed = await removeOrder(business.id, removalTarget.id);
@@ -785,7 +803,7 @@ function OrdersPage() {
       </>}
       {(accountError || ordersError) && (
         <p className="dashboard-notice dashboard-notice--error" role="alert">
-          {ordersError?.code === "payment_not_received"
+          {["payment_not_received", "seller_status_unavailable"].includes(ordersError?.code)
             ? ordersError.message
             : "Orders could not be loaded from the Vendly API."}
         </p>

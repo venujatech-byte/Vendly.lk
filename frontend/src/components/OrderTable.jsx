@@ -26,6 +26,7 @@ import CustomSelect from "./CustomSelect";
 import useTablePagination from "../hooks/useTablePagination";
 import useTableSort from "../hooks/useTableSort";
 import { printWaybill } from "../services/operationService";
+import { sellerBulkOrderNextStatuses, sellerOrderNextStatuses } from "../services/sellerOrderTransitions";
 
 import "./OrderTable.css";
 
@@ -33,15 +34,6 @@ import "./OrderTable.css";
 function formatStatus(status) {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
-
-// Only valid next states are offered in the row action menu.
-const nextStatuses = {
-  pending: ["confirmed", "cancelled"],
-  "needs-confirmation": ["confirmed", "cancelled"],
-  confirmed: ["packed", "cancelled"],
-  packed: ["shipped", "cancelled"],
-  shipped: ["delivered", "returned"],
-};
 
 function readableStatus(status) {
   return status
@@ -91,6 +83,7 @@ function OrderTable({
   const [selectedOrderIds, setSelectedOrderIds] = useState([]);
   const sorting = useTableSort(orders, orderSortAccessors);
   const pagination = useTablePagination(sorting.sortedItems);
+  const bulkStatusOptions = sellerBulkOrderNextStatuses(orders, selectedOrderIds);
 
   // Expand one order at a time, or close the row when clicked again.
   function toggleExpandedOrder(orderId) {
@@ -228,10 +221,11 @@ function OrderTable({
             <div className="inventory-table__bulk-select-wrap">
               <CustomSelect
                 value=""
-                placeholder="Change status"
+                placeholder={bulkStatusOptions.length ? "Change status" : "No shared status change"}
                 aria-label="Change status for selected orders"
+                disabled={bulkStatusOptions.length === 0}
                 onChange={(event) => {
-                  if (event.target.value) {
+                  if (bulkStatusOptions.includes(event.target.value)) {
                     Promise.resolve(onBulkStatusChange?.(selectedOrderIds, event.target.value))
                       .then((updatedOrders) => {
                         if (updatedOrders) setSelectedOrderIds([]);
@@ -239,12 +233,9 @@ function OrderTable({
                   }
                 }}
               >
-                <option value="pending">Pending</option>
-                <option value="confirmed">Confirmed</option>
-                <option value="packed">Packed</option>
-                <option value="shipped">Shipped</option>
-                <option value="delivered">Delivered</option>
-                <option value="returned">Returned</option>
+                {bulkStatusOptions.map((status) => (
+                  <option key={status} value={status}>{readableStatus(status)}</option>
+                ))}
               </CustomSelect>
             </div>
 
@@ -305,8 +296,7 @@ function OrderTable({
               const awaitsTransfer = paymentStatus === "pending-payment";
               const isPartlyPaid = paymentStatus === "partially-paid";
               const isFullyPaid = paymentStatus === "paid";
-              const currentStatus = order.fulfilmentStatus || order.status || "pending";
-              const availableStatuses = nextStatuses[currentStatus] ?? [];
+              const availableStatuses = sellerOrderNextStatuses(order);
 
               return (
               <Fragment key={order.id}>
@@ -453,12 +443,12 @@ function OrderTable({
                           danger: true,
                           onClick: () => reportOrderAsFake(order),
                         },
-                        {
+                        ...(availableStatuses.includes("cancelled") ? [{
                           label: "Remove order",
                           icon: <Trash2 size={16} aria-hidden="true" />,
                           danger: true,
                           onClick: () => onRemoveOrder?.(order),
-                        },
+                        }] : []),
                       ]}
                     />
                   </td>
