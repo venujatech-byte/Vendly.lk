@@ -87,8 +87,8 @@ def test_phone_matching_cannot_disclose_or_change_private_contacts(checkout, ema
 
 
 @pytest.mark.parametrize(("method", "instruction"), [
-    ("paid", "Please transfer LKR 21.00"),
-    ("deposit", "The courier collects the balance on delivery."),
+    ("paid", "Transfer LKR 21.00"),
+    ("deposit", "Pay the balance on delivery."),
 ])
 def test_bank_checkout_returns_and_saves_a_receipt_prompt(checkout, monkeypatch, method, instruction):
     store, session, _, _ = checkout
@@ -98,18 +98,24 @@ def test_bank_checkout_returns_and_saves_a_receipt_prompt(checkout, monkeypatch,
     }})
     save = Mock()
     monkeypatch.setattr(chat, "save_chat_message", save)
+    translator = Mock(side_effect=AssertionError("Private bank instructions must be local"))
+    monkeypatch.setattr(chat, "translate_chat_message", translator)
     confirmation = place(checkout, paymentMethod=method, paymentPending=True)
 
     prompt = confirmation["paymentRequest"]
     assert confirmation["paidAmountMinor"] == 0
     assert prompt["orderId"] == confirmation["id"]
     assert instruction in prompt["message"]
+    assert f"for order {prompt['orderNumber']}." in prompt["message"]
+    if method == "deposit":
+        assert "LKR 21.00" not in prompt["message"]  # An agreed partial amount is not guessed.
     assert "Account number: 000001" in prompt["message"]
-    assert "upload a photo of your receipt and enter the amount" in prompt["message"]
+    assert "upload your receipt and enter the amount" in prompt["message"]
     save.assert_called_once_with(session.reference, "assistant", prompt["message"], {
         "action": "show-bank-details", "orderId": confirmation["id"],
         "paymentRequest": {"orderId": confirmation["id"], "orderNumber": confirmation["orderNumber"]},
-    })
+    }, remember_for_ai=False)
+    translator.assert_not_called()
 
 
 @pytest.mark.parametrize("missing", ["name", "phoneNumber", "address"])
