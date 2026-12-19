@@ -1,18 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { codMoneyOrUnknown, editableCodEntries, formatCodDeliveredDate } from "./codSettlementHistory.js";
+import { editableCodEntries, formatCodDeliveredDate, formatCodMoney } from "./codSettlementHistory.js";
 
 test("historical receipts are not offered for settlement edits, but current rows still are", () => {
   const active = { orderId: "open", isHistorical: false };
   assert.deepEqual(editableCodEntries([active, { orderId: "recorded", isHistorical: true }]), [active]);
 });
 
-test("COD history displays a recorded zero, but not an unknown amount as zero", () => {
-  const format = (minor) => "LKR " + (minor / 100).toFixed(2);
-  assert.equal(codMoneyOrUnknown(null, format), "—");
-  assert.equal(codMoneyOrUnknown(undefined, format), "—");
-  assert.equal(codMoneyOrUnknown(0, format), "LKR 0.00");
-  assert.equal(codMoneyOrUnknown(66304, format), "LKR 663.04");
+test("COD history shows exact stored cents, grouping, zero and the variance sign", () => {
+  assert.equal(formatCodMoney(0), "LKR 0.00");
+  assert.equal(formatCodMoney(1), "LKR 0.01");
+  assert.equal(formatCodMoney(-1), "LKR -0.01");
+  assert.equal(formatCodMoney(66207), "LKR 662.07");
+  assert.equal(formatCodMoney(1208), "LKR 12.08");
+  assert.equal(formatCodMoney(123456789), "LKR 1,234,567.89");
+  assert.equal(formatCodMoney(Number.MAX_SAFE_INTEGER), "LKR 90,071,992,547,409.91");
+  assert.equal(formatCodMoney(Number.MIN_SAFE_INTEGER), "LKR -90,071,992,547,409.91");
+});
+
+test("COD amounts do not fabricate zero or round unsafe and malformed entries", () => {
+  for (const value of [
+    null, undefined, "", "66207", true, 1n, {}, NaN, Infinity, 12.25, -12.25,
+    Number.MAX_SAFE_INTEGER + 1, Number.MIN_SAFE_INTEGER - 1,
+  ]) {
+    assert.equal(formatCodMoney(value), "—");
+  }
 });
 
 test("COD delivery day uses Colombo across the UTC month cutoff", () => {

@@ -1,4 +1,5 @@
 const sriLankaDate = new Intl.DateTimeFormat("en-LK", { timeZone: "Asia/Colombo" });
+const sriLankaInteger = new Intl.NumberFormat("en-LK");
 
 export function formatCodDeliveredDate(value) {
   if (!value) return "";
@@ -10,6 +11,13 @@ export function editableCodEntries(entries) {
   return entries.filter((entry) => !entry.isHistorical);
 }
 
-export function codMoneyOrUnknown(value, formatMoney) {
-  return value == null ? "—" : formatMoney(value);
+export function formatCodMoney(value) {
+  if (!Number.isSafeInteger(value)) return "—";
+
+  // Split the stored integer before formatting, so dividing by 100 as a
+  // floating-point number cannot lose a cent at the safe-integer boundary.
+  const magnitude = BigInt(Math.abs(value));
+  const whole = sriLankaInteger.format(magnitude / 100n);
+  const cents = String(magnitude % 100n).padStart(2, "0");
+  return `LKR ${value < 0 ? "-" : ""}${whole}.${cents}`;
 }

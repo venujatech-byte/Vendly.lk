@@ -19,7 +19,6 @@ import { createPortal } from "react-dom";
 
 import useTablePagination from "../hooks/useTablePagination";
 import {
-  formatAnalyticsMoney,
   saveBulkCodSettlements,
   saveCodSettlement,
 } from "../services/analyticsService";
@@ -30,7 +29,7 @@ import {
   settlementAmountInputs,
   toMinor,
 } from "../services/codSettlementAmounts";
-import { codMoneyOrUnknown, editableCodEntries, formatCodDeliveredDate } from "../services/codSettlementHistory";
+import { editableCodEntries, formatCodDeliveredDate, formatCodMoney } from "../services/codSettlementHistory";
 import StatCard from "./StatCard";
 import TablePagination from "./TablePagination";
 import CustomSelect from "./CustomSelect";
@@ -298,19 +297,19 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
       <div className="cod-reconciliation__stats stats-grid">
         <StatCard position={0}
           label="Expected settlement"
-          value={formatAnalyticsMoney(summary.expectedSettlementMinor)}
+          value={formatCodMoney(summary.expectedSettlementMinor)}
           icon={CircleDollarSign}
           tone="blue"
         />
         <StatCard position={1}
           label="Received"
-          value={formatAnalyticsMoney(summary.receivedSettlementMinor)}
+          value={formatCodMoney(summary.receivedSettlementMinor)}
           icon={Banknote}
           tone="green"
         />
         <StatCard position={2}
           label="Variance"
-          value={formatAnalyticsMoney(summary.varianceMinor)}
+          value={formatCodMoney(summary.varianceMinor)}
           icon={WalletCards}
           tone="purple"
         />
@@ -426,10 +425,10 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
               </span>
               <div className="cod-bulk-bar__pills">
                 <span className="cod-bulk-bar__pill" title="Total expected COD for selected orders">
-                  COD: <strong>{formatAnalyticsMoney(selectedTotalCodMinor)}</strong>
+                  COD: <strong>{formatCodMoney(selectedTotalCodMinor)}</strong>
                 </span>
                 <span className="cod-bulk-bar__pill" title="Total Expected Settlement for selected orders">
-                  Expected: <strong>{formatAnalyticsMoney(selectedTotalExpectedMinor)}</strong>
+                  Expected: <strong>{formatCodMoney(selectedTotalExpectedMinor)}</strong>
                 </span>
               </div>
               <button
@@ -529,15 +528,15 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                       </td>
                       <td data-label="Customer">{entry.customerName}</td>
                       <td data-label="Courier">{entry.courierName}</td>
-                      <td data-label="Expected COD">{codMoneyOrUnknown(entry.expectedCollectionMinor, formatAnalyticsMoney)}</td>
-                      <td data-label="Courier fee">{codMoneyOrUnknown(entry.courierChargeMinor, formatAnalyticsMoney)}</td>
-                      <td data-label="Expected">{codMoneyOrUnknown(entry.expectedSettlementMinor, formatAnalyticsMoney)}</td>
-                      <td data-label="Received">{codMoneyOrUnknown(entry.receivedSettlementMinor, formatAnalyticsMoney)}</td>
+                      <td data-label="Expected COD">{formatCodMoney(entry.expectedCollectionMinor)}</td>
+                      <td data-label="Courier fee">{formatCodMoney(entry.courierChargeMinor)}</td>
+                      <td data-label="Expected">{formatCodMoney(entry.expectedSettlementMinor)}</td>
+                      <td data-label="Received">{formatCodMoney(entry.receivedSettlementMinor)}</td>
                       <td
                         data-label="Variance"
                         className={entry.varianceMinor < 0 ? "is-negative" : ""}
                       >
-                        {codMoneyOrUnknown(entry.varianceMinor, formatAnalyticsMoney)}
+                        {formatCodMoney(entry.varianceMinor)}
                       </td>
                       <td data-label="Status">
                         <span className={`cod-reconciliation__status is-${entry.status}`}>
@@ -704,20 +703,20 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
               <div className="cod-bulk-stats-grid">
                 <div className="cod-bulk-stat">
                   <span className="cod-bulk-stat__label">Total COD Due</span>
-                  <strong className="cod-bulk-stat__val">{formatAnalyticsMoney(bulkTotalCollectedMinor)}</strong>
+                  <strong className="cod-bulk-stat__val">{formatCodMoney(bulkTotalCollectedMinor)}</strong>
                 </div>
                 <div className="cod-bulk-stat">
                   <span className="cod-bulk-stat__label">Total Courier Fees</span>
-                  <strong className="cod-bulk-stat__val">{formatAnalyticsMoney(bulkTotalCourierChargesMinor)}</strong>
+                  <strong className="cod-bulk-stat__val">{formatCodMoney(bulkTotalCourierChargesMinor)}</strong>
                 </div>
                 <div className="cod-bulk-stat">
                   <span className="cod-bulk-stat__label">Expected Settlement</span>
-                  <strong className="cod-bulk-stat__val">{formatAnalyticsMoney(bulkTotalExpectedMinor)}</strong>
+                  <strong className="cod-bulk-stat__val">{formatCodMoney(bulkTotalExpectedMinor)}</strong>
                 </div>
                 <div className="cod-bulk-stat">
                   <span className="cod-bulk-stat__label">Total Received</span>
                   <strong className="cod-bulk-stat__val cod-bulk-stat__val--green">
-                    {formatAnalyticsMoney(bulkTotalReceivedMinor)}
+                    {formatCodMoney(bulkTotalReceivedMinor)}
                   </strong>
                 </div>
                 <div className="cod-bulk-stat">
@@ -727,7 +726,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                       bulkVarianceMinor < 0 ? "cod-bulk-stat__val--neg" : ""
                     }`}
                   >
-                    {formatAnalyticsMoney(bulkVarianceMinor)}
+                    {formatCodMoney(bulkVarianceMinor)}
                   </strong>
                 </div>
               </div>
@@ -879,7 +878,7 @@ function CodReconciliation({ businessId, reconciliation, isLoading, error, onCha
                               />
                             </td>
                             <td className={varMinor < 0 ? "is-negative" : ""}>
-                              {formatAnalyticsMoney(varMinor)}
+                              {formatCodMoney(varMinor)}
                             </td>
                             <td>
                               <button
