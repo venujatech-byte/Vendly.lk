@@ -155,6 +155,10 @@ from app.services.shopping_variant_choice import (
     variant_identity_prompt, variant_listing_prompt, variant_request,
 )
 from app.services.shop_pickup_feasibility import pickup_feasibility_text, pickup_reply_locale, pickup_request_kind
+from app.services.shown_price_rank import (
+    has_current_rank_only, named_price_categories, rank_member_count, shown_price_direction,
+    shown_price_locale, shown_price_reply,
+)
 from app.services.shopper_language import (
     coarse_language, isolated_reply_locale, language_selection as language_selection, parse_reply_request,
     requested_language, set_turn_reply_locale, turn_reply_locale,
@@ -3839,6 +3843,37 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
                                       session=session, remember_for_ai=False)
                     return {"message": reply, **metadata, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed" and not (
+            session.get("aiPaused") or session.get("orderId") or session.get("orderIds") or session.get("productId")
+            or private_input or private_reply or receipt_draft or parcel_estimate or existing_order_number
+            or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+            or payload.get("productCode") or is_cancel_order_request(message))):
+        if price_direction := shown_price_direction(message):
+            # Do not let rank take over the explicit foreign/currency basis
+            # or other specially scoped money question in the next route.
+            price_scope = item_money_question(message)
+            if price_scope is None or price_scope.kind == "unit":
+                price_catalogue = session_catalog(database, session)
+                items = price_catalogue["products"]
+                categories = named_price_categories(message, items)
+                # This scope is only the current seller's already-shown list,
+                # never a comparison involving one explicitly named product.
+                if not exact_product_mentions(message, items) and has_current_rank_only(message, categories):
+                    locale = turn_reply_locale() or shown_price_locale(
+                        message, session.get("replyLocale") or session.get("language", "en"),
+                    )
+                    reply, ranked = shown_price_reply(
+                        price_direction, session.get("lastShownProductIds"), items, price_catalogue["business"],
+                        locale, categories, expected_count=rank_member_count(message, categories),
+                    )
+                    metadata = {"action": "product-answer" if ranked else "conversation",
+                                "state": current_state, "language": coarse_language(locale)}
+                    save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                                      remember_for_ai=False)
+                    save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                                      remember_for_ai=False)
+                    return {**metadata, "message": reply, "readOnlyMenu": True}
 
     money_catalog = None
     if (current_state == "browsing" and not (
