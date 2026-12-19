@@ -100,8 +100,8 @@ from app.services.review_service import (
 from app.services.return_policy_reply import is_return_window_question, return_policy_locale, return_policy_text
 from app.services.shopping_clarification import (
     MAX_CHOICES as MAX_LISTING_CHOICES, listing_choice, listing_detail_text, listing_topic,
-    shortlist_question, shortlist_romanized,
-    scoped_listing_price, variant_detail_text, variant_question,
+    buyer_qualified_base_price, scoped_listing_price, shortlist_question, shortlist_romanized,
+    single_default_price, unmatched_listing_price, variant_detail_text, variant_question,
 )
 from app.services.shopping_item_quote import item_quote_question, item_quote_text
 from app.services.shopping_private_history import is_legacy_private_payment_text
@@ -3799,14 +3799,21 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     listing_repair = None
     ordinal_listing = False
     split_listing = False
+    qualified_base_price = False
     repair_topic, repair_ids = None, []
     if listing_eligible and not (overview_id or whatsapp_button or private_input or listing_pick):
+        named_price_eligible = not (
+            item_quote or private_reply or new_product_link or whatsapp_product_id
+            or checkout_reply or existing_order_number or is_cancel_order_request(message)
+        )
+        if named_price_eligible and not payment_purchase and unmatched_listing_price(message, products):
+            listing_repair = "unmatched-name"
         current_listing_id = ((linked_product_id if new_product_link else None)
                               or session.get("selectedProductId") or session.get("productId"))
         selected_listing = next((p for p in products if p["id"] == current_listing_id), None)
         ref = shortlist_question(message)
         stale_selection = current_listing_id or session.get("detailProductId")
-        if (not new_product_link and not (whatsapp_product_id or shopping_budget)
+        if (listing_repair is None and not new_product_link and not (whatsapp_product_id or shopping_budget)
                 and (ref or detail_topic and stale_selection)
                 and not (exact_product_mentions(message, products) or wants_a_comparison(message)
                          or wants_a_recommendation(message, allow_identity_words=not (
@@ -3867,11 +3874,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                     product_scope = exact_listings[0] if len(exact_listings) == 1 else None
                     if product_scope:
                         detail_topic, detail_locale = listing_topic(message, product_scope["name"])
-                        if not detail_topic and not (
-                            item_quote or private_reply or new_product_link or whatsapp_product_id
-                            or checkout_reply or order_number_in_message(message) or is_cancel_order_request(message)
-                        ):
+                        if not detail_topic and named_price_eligible:
                             detail_topic, detail_locale = scoped_listing_price(message, product_scope)
+                            if not detail_topic and not payment_purchase:
+                                detail_topic, detail_locale = buyer_qualified_base_price(message, product_scope)
+                                qualified_base_price = detail_topic == "price"
                     elif not exact_listings:
                         product_scope = selected_listing
                     if product_scope:
@@ -4345,6 +4352,14 @@ def answer_public_message(database, session_id, provided_token, payload, *,
     if direct_listing is not None:
         reply_locale = preferred_locale or detail_locale or shopping_reply_language(language, message)
         language = "si" if reply_locale == "si-Latn" else reply_locale
+        if qualified_base_price:
+            if amount := single_default_price(direct_listing):
+                text = conversation_text("listing-named-price-not-base", reply_locale,
+                                         product=direct_listing["name"], amount=money_text(amount))
+                return respond(text, "product-answer", product=direct_listing, selected_product_id=direct_listing["id"],
+                               is_translated=True, preserve_checkout=True)
+            return respond(conversation_text("listing-base-price-unconfirmed", reply_locale),
+                           "conversation", is_translated=True, preserve_checkout=True)
         if variant_ask:
             answer = variant_detail_text(direct_listing, variant_ask, reply_locale)
         elif specific_ask:
@@ -4357,6 +4372,11 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
 
     if listing_repair:
+        if listing_repair == "unmatched-name":
+            reply_locale = preferred_locale or "en"
+            language = coarse_language(reply_locale)
+            return respond(conversation_text("listing-unmatched-price-link", reply_locale),
+                           "conversation", is_translated=True, preserve_checkout=True)
         if listing_repair == "split-name":
             reply_locale = preferred_locale or detail_locale or shopping_reply_language(language, message)
             language = coarse_language(reply_locale)

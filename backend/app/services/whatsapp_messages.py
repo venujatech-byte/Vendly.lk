@@ -225,6 +225,21 @@ CONVERSATION_TEXT = {
         "ඒ නමට listings එකකට වඩා ගැළපෙනවා. ඔයා අහන එකේ link එක එවන්න පුළුවන්ද?",
         "அந்தப் பெயருக்கு ஒன்றுக்கு மேற்பட்ட பொருட்கள் பொருந்துகின்றன. சரியான பொருளின் இணைப்பை அனுப்ப முடியுமா?",
     ),
+    "listing-named-price-not-base": (
+        "The listing named {product} is priced at {amount}. That doesn’t confirm it’s the base model.",
+        "{product} කියන listing එකේ මිල {amount}. ඒක base model එකද කියලා මේ මිලෙන් තහවුරු වෙන්නේ නැහැ.",
+        "{product} என்ற பட்டியலின் விலை {amount}. அது அடிப்படை மாடல்தான் என்பதை இந்த விலை உறுதி செய்யவில்லை.",
+    ),
+    "listing-base-price-unconfirmed": (
+        "I can’t confirm a price for the base option. Could you send its listing link?",
+        "Base option එකේ මිල තහවුරු කරන්න බැහැ. ඒ listing එකේ link එක එවන්න පුළුවන්ද?",
+        "அடிப்படை மாடலின் விலையை உறுதிப்படுத்த முடியவில்லை. அதன் பட்டியல் இணைப்பை அனுப்ப முடியுமா?",
+    ),
+    "listing-unmatched-price-link": (
+        "Could you send the listing link for that exact model?",
+        "ඔයා අහන model එකේ listing link එක එවන්න පුළුවන්ද?",
+        "நீங்கள் கேட்கும் சரியான மாடலின் பட்டியல் இணைப்பை அனுப்ப முடியுமா?",
+    ),
     "listing-colour-alternatives": (
         "This shop has {options} in stock right now.",
         "දැනට මේ කඩේ {options} stock තියෙනවා.",
@@ -454,6 +469,10 @@ ROMANIZED_SHOP_TEXT = {
     "listing-which-card": "Koi eka ganada ahanne? Model eke nama hari list eke number eka hari kiyannako.",
     "listing-ambiguous-name": "E namata listings dekak hari ita wadipura hari galapenawa. Oya ahana eke link eka ewannada?",
     "shown-item-unavailable": "Kalin pennapu e card eka dan naha. Wena koi eka balannada?",
+    "listing-named-price-not-base": "{product} kiyala dala thiyena listing eke price eka {amount}. "
+                                    "Eken eka base model eka da kiyala confirm wenne na.",
+    "listing-base-price-unconfirmed": "Base option eke price eka confirm karanna ba. E listing eke link eka ewannada?",
+    "listing-unmatched-price-link": "Oya ahana exact model eke listing link eka ewannada?",
     "listing-colour-alternatives": "Dan me shop eke {options} stock thiyenawa.",
     "listing-option-unavailable": "{product} option eka dan ganna ba; stock na.",
     "listing-stock-not-listed": "{product} eke stock eka confirm karala na.",

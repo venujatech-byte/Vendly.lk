@@ -1,10 +1,12 @@
 """Only a positively named current listing can enter the bounded price route."""
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from app import create_app
 from app.services import ai_service, public_catalog_service, public_chat_service
-from app.services.shopping_clarification import scoped_listing_price
+from app.services.shopping_clarification import scoped_listing_price, unmatched_listing_price
 from firestore_memory import MemoryFirestore
 
 
@@ -41,7 +43,10 @@ def ask_store(monkeypatch):
 
     client = create_app({"TESTING": True, "AI_PROVIDER": "none", "RATELIMIT_STORAGE_URI": "memory://"}).test_client()
 
-    def ask(shop, message, **overrides):
+    def ask(shop, message, *, product_updates=None, **overrides):
+        for key, fields in (product_updates or {}).items():
+            path = f"businesses/{shop}/products/{shop}-{key}"
+            db.put(path, {**db.documents[path], **fields})
         state = overrides.get("state", "browsing")
         session_doc = f"publicChatSessions/{shop}"
         token = f"{shop}-token"
@@ -144,3 +149,100 @@ def test_explicit_purchase_still_reaches_existing_quantity_step(ask_store):
     body, session = ask_store("plains", "I want to order Tern Arc-12")
     assert body["state"] == session["state"] == "awaiting-item-quantity"
     assert body["action"] != "product-answer" and session["cart"] == [] and not session.get("orderId")
+
+
+
+@pytest.mark.parametrize("shop,item_id,amount", [
+    ("plains", "plains-twelve", "LKR 4,280.00"),
+    ("hill", "hill-twelve", "LKR 5,140.00"),
+])
+def test_buyer_base_apposition_quotes_only_the_named_current_shop_listing(ask_store, shop, item_id, amount):
+    body, session = ask_store(shop, "What is the price of Tern Arc-12, the base model?")
+    assert body["action"] == "product-answer" and body["product"]["id"] == item_id
+    assert f"The listing named Tern Arc‑12 is priced at {amount}." in body["message"]
+    assert "doesn’t confirm it’s the base model" in body["message"]
+    assert body["message"].count("LKR") == 1 and not body.get("products")
+    assert_stayed_browsing(session)
+
+
+@pytest.mark.parametrize("sizes,rows", [
+    (False, [{"id": "blue", "size": "Blue", "stockAvailable": 3, "sellingPriceMinor": 317000}]),
+    (True, [{"id": "standard", "size": "Standard", "stockAvailable": 3, "sellingPriceMinor": 317000}]),
+    (False, [{"id": "standard", "size": "Standard", "stockAvailable": 0, "sellingPriceMinor": 317000}]),
+    (False, [{"id": "standard", "size": "Standard", "stockAvailable": 3, "sellingPriceMinor": 0}]),
+    (False, [{"id": "standard", "size": "Standard", "stockAvailable": 3, "sellingPriceMinor": 317000},
+             {"id": "kit", "size": "Kit", "stockAvailable": 3, "sellingPriceMinor": 417000}]),
+])
+def test_base_apposition_does_not_quote_or_show_an_unverified_specific_variant(ask_store, sizes, rows):
+    body, session = ask_store(
+        "plains", "What is the price of Tern Arc-12, the base model?",
+        product_updates={"twelve": {"hasSizes": sizes, "variantSummaries": rows}},
+    )
+    assert body["action"] == "conversation" and not body.get("product") and not body.get("products")
+    assert "Could you send its listing link?" in body["message"] and "LKR" not in body["message"]
+    assert_stayed_browsing(session)
+
+
+def test_base_apposition_uses_default_sku_amount_not_an_outdated_headline(ask_store):
+    body, session = ask_store(
+        "plains", "What is the price of Tern Arc-12, the base model?",
+        product_updates={"twelve": {"variantSummaries": [{
+            "id": "only-default", "size": "Standard", "stockAvailable": 3, "sellingPriceMinor": 506000,
+        }]}},
+    )
+    assert "LKR 5,060.00" in body["message"] and "LKR 4,280.00" not in body["message"]
+    assert "doesn’t confirm" in body["message"]
+    assert_stayed_browsing(session)
+
+
+@pytest.mark.parametrize("old_id", ["plains-twelve", "archived-card"])
+def test_unknown_model_asks_only_for_link_without_leaking_stale_selection_or_alert(ask_store, monkeypatch, old_id):
+    def watch_must_not_run(*_args):
+        pytest.fail("Unrelated watch must not append a seller price to the listing-link question")
+
+    monkeypatch.setattr(public_chat_service, "availability_match", watch_must_not_run)
+    watch = {"expiresAt": datetime.now(timezone.utc) + timedelta(minutes=10),
+             "category": "Adapters", "businessId": "plains", "terms": ["lanyard"], "language": "en"}
+    body, session = ask_store(
+        "plains", "Can you check the price of Tern Arc 12X? I don’t want a price for a similar model.",
+        selectedProductId=old_id, detailProductId=old_id, availabilityWatch=watch,
+    )
+    assert body["message"] == "Could you send the listing link for that exact model?"
+    assert body["action"] == "conversation" and not body.get("product") and not body.get("products")
+    assert session["availabilityWatch"] == watch and session["selectedProductId"] == old_id
+    assert_stayed_browsing(session)
+
+
+def test_exact_model_in_another_shop_does_not_stop_current_shop_clarification(ask_store):
+    question = "What is the price of Tern Arc 12X?"
+    here, _ = ask_store("plains", question)
+    there, _ = ask_store("hill", question)
+    assert "listing link" in here["message"] and "LKR" not in here["message"]
+    assert there["product"]["id"] == "hill-other" and "LKR 9,990.00" in there["message"]
+
+
+def test_listing_link_question_honors_explicit_reply_locale(ask_store):
+    body, session = ask_store("plains", "Reply in Tamil: How much is Tern Arc 12X?")
+    assert body["language"] == "ta" and "இணைப்பை" in body["message"]
+    assert "LKR" not in body["message"] and not body.get("product")
+    assert_stayed_browsing(session)
+
+
+@pytest.mark.parametrize("question", [
+    "What is the price of Tern Arc 12X and Tern Arc 120?",
+    "What is the price of Tern Arc 12X without shipping?",
+    "Can you check the price of Tern Arc 12X? Add it to my cart.",
+    "What is the price of Tern Arc 12X? Cancel my order.",
+    "What is the price of Tern Arc 12X? My phone is 0770000123.",
+])
+def test_unmatched_name_parser_does_not_take_over_multi_intent_or_private_questions(question):
+    assert not unmatched_listing_price(question, [])
+
+
+def test_a_stored_exact_store_code_or_full_safe_printed_split_is_not_unmatched():
+    products = [
+        {"id": "split", "name": "TernArc12X"},
+        {"id": "code", "name": "Rail Clamp", "shortCode": "Lake Rail A88"},
+    ]
+    assert not unmatched_listing_price("What is the price of Tern Arc 12X?", products)
+    assert not unmatched_listing_price("What is the price of Lake Rail A88?", products)

@@ -167,6 +167,64 @@ def scoped_listing_price(message, product):
     return None, None
 
 
+_BASE_MODEL_APPOSITION = re.compile(r"(?P<question>[^,;?!.]{1,220}), (?:the )?base model")
+_NAMED_MODEL_PRICE = re.compile(
+    r"(?:(?:what(?:'s| is) the (?:item )?price (?:of|for)|how much is|"
+    r"(?:can|could) you check (?:the )?(?:item )?price (?:of|for)) (?:the )?)"
+    r"(?P<label>(?P<family>[a-z]+(?: [a-z]+){1,4}) "
+    r"(?P<code>[a-z0-9]+(?:[-‐‑][a-z0-9]+){0,2}))"
+    r"(?:\? i (?:don't|do not) want (?:a |the )?price for a similar model)?"
+)
+_NON_MODEL_WORDS = frozenset({
+    "and", "or", "vs", "versus", "checkout", "cart", "order", "subtotal", "delivery", "shipping",
+    "units", "qty", "quantity", "variant", "option", "budget", "other",
+})
+
+
+def buyer_qualified_base_price(message, product):
+    """The apposition is the buyer's wording, not a stored edition relationship."""
+    if "\n" in message or "\r" in message:
+        return None, None
+    match = _BASE_MODEL_APPOSITION.fullmatch(plain_text(message))
+    if not match:
+        return None, None
+    return scoped_listing_price(match["question"], product)
+
+
+def single_default_price(product):
+    """Do not quote a different variant as the buyer's 'base model'."""
+    variants = product.get("variants") or []
+    if product.get("hasSizes") or len(variants) != 1:
+        return None
+    row = variants[0]
+    stock, price = row.get("availableStock"), row.get("sellingPriceMinor")
+    if (plain_text(row.get("size") or "") in {"", "standard"} and type(stock) is int and stock > 0
+            and type(price) is int and price > 0):
+        return price
+    return None
+
+
+def unmatched_listing_price(message, products):
+    """Find a named price request with no full local offer, never a nearest product."""
+    if "\n" in message or "\r" in message or len(message) > 240:
+        return False
+    match = _NAMED_MODEL_PRICE.fullmatch(plain_text(message))
+    if not match:
+        return False
+    code = match["code"]
+    if (len(code) > 18 or not (any(ch.isalpha() for ch in code) and any(ch.isdigit() for ch in code))
+            or _NON_MODEL_WORDS.intersection(match["family"].split())):
+        return False
+    label = match["label"]
+    key = " ".join(word_characters(label).split())
+    if any(key == " ".join(word_characters(value or "").split()) for product in products
+           for value in (product.get("name"), product.get("shortCode"))):
+        return False
+    split = split_name_reference(label, products)
+    # A shorter product inside the buyer's complete model is not its identity.
+    return not (split and plain_text(split.phrase) == label)
+
+
 def shortlist_question(message):
     """Classify a reference repair, not general product discovery or checkout."""
     text = plain_text(message)
