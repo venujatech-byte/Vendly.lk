@@ -968,6 +968,21 @@ def test_whatsapp_checkout_keeps_bank_details_in_vendly(chat, monkeypatch):
     assert create.call_args.args[3]["paymentMethod"] == "deposit"
 
 
+@pytest.mark.parametrize("channel", ["whatsapp", "messenger"])
+@pytest.mark.parametrize("bank", ["legacy-text", {"accountNumber": 1000123}, {"accountNumber": "   "}])
+def test_meta_checkout_does_not_select_unusable_bank_account(chat, channel, bank):
+    chat.bank = bank
+    cart = [{"variantId": "v-buds", "quantity": 1}]
+    draft = {"address": {"line1": "1 Fictional Road", "city": "Colombo", "district": "Colombo"}}
+    chat.session.update({"state": "choosing-payment", "channel": channel, "cart": cart, "customerDraft": draft})
+    reply = chat.say("full bank transfer")
+    assert reply["action"] == "choose-payment" and reply["state"] == "choosing-payment"
+    assert "cash on delivery" in reply["message"]
+    assert chat.cart == cart and chat.session["customerDraft"] == draft
+    assert "paymentChoice" not in chat.session["customerDraft"]
+    assert not chat.session.get("orderId")
+
+
 def test_whatsapp_photo_card_selects_and_orders_exact_catalog_product(chat):
     chat.session["channel"] = "whatsapp"
     database = FakeBusinessDatabase(chat.bank)

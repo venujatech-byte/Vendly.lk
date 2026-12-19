@@ -5284,7 +5284,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
 
         if is_meta_chat and chosen != "cod":
             business = database.collection("businesses").document(session["businessId"]).get().to_dict() or {}
-            if not (business.get("bankDetails") or {}).get("accountNumber"):
+            if not bank_details_for_display(business.get("bankDetails")).get("accountNumber"):
                 return respond("This store currently accepts cash on delivery. Reply 'cash on delivery' to continue.",
                                "choose-payment", next_state="choosing-payment")
 
@@ -6362,8 +6362,6 @@ def answer_public_message(database, session_id, provided_token, payload, *,
                         # transfers - it is the one the customer was asked
                         # directly and saw in the summary they confirmed.
                         "paymentMethod": chat_payment_method(customer_draft),
-                        "paymentPending": customer_draft.get("paymentChoice", "cod")
-                        != "cod",
                         "depositChoice": customer_draft.get("depositChoice", ""),
                     },
                     confirmed_amounts=customer_draft.get("confirmedAmounts") or {},
@@ -8127,9 +8125,9 @@ def create_public_chat_order(database, session_id, provided_token, payload, *, c
         # and marking money as paid before it arrives is a far worse error than
         # a seller having to confirm it.
         "paymentMethod": payment_method,
-        # Guest transfer choices are always pending, regardless of the client's paid claim.
-        "paymentPending": payment_method in {"paid", "deposit"}
-        or payload.get("paymentPending") is True,
+        # Payment status is server-owned. A transfer is always pending, but
+        # a stale browser flag must never put a cash-on-delivery order on hold.
+        "paymentPending": payment_method in {"paid", "deposit"},
         "source": "chatbot",
         "discountAmount": 0,
         "privateNote": private_note,

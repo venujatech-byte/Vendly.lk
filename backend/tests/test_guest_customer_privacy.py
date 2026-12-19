@@ -6,6 +6,8 @@ from unittest.mock import Mock
 import pytest
 
 from firestore_memory import MemoryFirestore
+from app import create_app
+from app.api import public
 from app.core.errors import ApiError
 from app.services import customer_portal_service as portal
 from app.services import email_service, order_service, public_chat_service as chat
@@ -84,6 +86,34 @@ def test_phone_matching_cannot_disclose_or_change_private_contacts(checkout, ema
         assert send.call_args.kwargs["recipient_email"] == email
     else:
         send.assert_not_called()
+
+
+@pytest.mark.parametrize("method", [{"paymentMethod": "cod"}, {}])
+def test_guest_cash_checkout_ignores_stale_pending_flag_through_real_http(checkout, monkeypatch, method):
+    store, _, _, send = checkout
+    bank_path = "businesses/business-a"
+    store.put(bank_path, {**store.documents[bank_path], "bankDetails": {
+        "bankName": "Synthetic Bank", "accountNumber": "000001",
+    }})
+    monkeypatch.setattr("app.initialize_firebase", Mock())
+    monkeypatch.setattr("app.core.config.load_dotenv", Mock())
+    monkeypatch.setattr(public, "get_firestore_client", lambda: store.client)
+    app = create_app({"TESTING": True, "RATELIMIT_STORAGE_URI": "memory://", "AI_PROVIDER": "none"})
+    response = app.test_client().post(
+        "/api/v1/public/chat/sessions/session-a/orders",
+        headers={"X-Chat-Session-Token": "synthetic-token"},
+        json={"customer": {"name": "Submitted Name", "phoneNumber": "0712345678", "address": ADDRESS},
+              "courierId": "courier-a", "items": [{"variantId": "variant-a", "quantity": 1}],
+              "paymentPending": True, **method},
+    )
+    assert response.status_code == 201 and response.headers["Cache-Control"] == "no-store"
+    result = response.get_json()["order"]
+    assert (result["paymentMethod"], result["paymentPending"], result["paymentStatus"]) == ("cod", False, "unpaid")
+    assert result["paidAmountMinor"] == 0 and result["balanceAmountMinor"] == result["totalAmountMinor"] == 2100
+    assert not result["bankDetails"] and "paymentRequest" not in result
+    written = next(value for path, value in store.documents.items() if "/orders/" in path)
+    assert written["paymentMethod"] == "cod" and written["paymentStatus"] == "unpaid"
+    send.assert_not_called()
 
 
 @pytest.mark.parametrize(("method", "instruction"), [

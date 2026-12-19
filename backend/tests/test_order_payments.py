@@ -323,7 +323,5 @@ def test_guest_payment_choices_cannot_claim_verified_money(monkeypatch, payment_
     request = validate_order_request(create_order.call_args.args[3])
     method = payment_method.strip() if payment_method else "cod"
     assert request["paymentMethod"] == method
-    assert request["paymentPending"] is (
-        method in {"paid", "deposit"} or pending_fields.get("paymentPending") is True
-    )
+    assert request["paymentPending"] is (method in {"paid", "deposit"})
     assert request["depositMinor"] == 0
