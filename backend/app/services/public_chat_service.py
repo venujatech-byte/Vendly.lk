@@ -131,6 +131,9 @@ from app.services.review_service import (
     write_order_review,
 )
 from app.services.refund_policy_reply import refund_policy_language, refund_policy_reply, refund_policy_topic
+from app.services.public_defect_reporting import (
+    defective_reporting_fact, defective_reporting_locale, defective_reporting_reply,
+)
 from app.services.return_policy_reply import is_return_window_question, return_policy_locale, return_policy_text
 from app.services.shipping_transport_reply import shipping_transport_ask, shipping_transport_locale, shipping_transport_reply
 from app.services.shopping_box_inclusion import (
@@ -4334,6 +4337,24 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             ) if len(listings) == 1 else None
             locale = turn_reply_locale() or duration_request.locale
             reply = public_warranty_duration_reply(duration_request, locale, listings, months)
+            metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+            save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
+                              remember_for_ai=False)
+            save_chat_message(session_snapshot.reference, "assistant", reply, metadata, session=session,
+                              remember_for_ai=False)
+            return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") != "completed"
+            and not (session.get("aiPaused") or private_input or private_reply or session.get("orderId")
+                     or session.get("orderIds") or receipt_draft or parcel_estimate or existing_order_number
+                     or payment_purchase or whatsapp_button or whatsapp_product_id or payload.get("overviewProductId")
+                     or payload.get("productCode") or is_cancel_order_request(message))
+            and (reporting_locale := defective_reporting_locale(message))):
+        policy_catalogue = money_catalog or session_catalog(database, session)
+        if not exact_product_mentions(message, policy_catalogue["products"]):
+            source = (policy_catalogue["business"].get("storefrontPolicyAnswers") or {}).get("returns")
+            locale = turn_reply_locale() or reporting_locale
+            reply = defective_reporting_reply(defective_reporting_fact(source), locale)
             metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
             save_chat_message(session_snapshot.reference, "customer", original_message, session=session,
                               remember_for_ai=False)
