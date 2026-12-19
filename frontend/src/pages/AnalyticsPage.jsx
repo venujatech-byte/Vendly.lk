@@ -30,6 +30,7 @@ import CustomerProfitability from "../components/CustomerProfitability";
 import DailyOrdersChart from "../components/DailyOrdersChart";
 import DeadStockReport from "../components/DeadStockReport";
 import MonthlyRevenueChart from "../components/MonthlyRevenueChart";
+import RecordedCostBasisNote from "../components/RecordedCostBasisNote";
 import SalesChannelPerformance from "../components/SalesChannelPerformance";
 import SalesForecast from "../components/SalesForecast";
 import StatCard from "../components/StatCard";
@@ -173,11 +174,11 @@ function AnalyticsPage() {
       trendLabel: "vs last month",
     },
     {
-      label: "Gross profit",
+      label: "Estimated gross profit",
       value: formatAnalyticsMoney(financials.grossProfitMinor),
       icon: TrendingUp,
       tone: "blue",
-      trend: `${performance.grossMarginPercent ?? 0}% margin`,
+      trend: `${performance.grossMarginPercent ?? 0}% estimated margin`,
       trendLabel: "overall",
     },
     {
@@ -267,16 +268,17 @@ function AnalyticsPage() {
 
           <section className="analytics-grid" aria-label="Financial and order insights">
             <ScrollReveal as="article" position={6} className="analytics-panel analytics-panel--financial">
-              <header><div><span>Profitability</span><h3>Financial health</h3><p>How delivered product revenue becomes gross profit</p></div><TrendingUp size={20} /></header>
+              <header><div><span>Profitability</span><h3>Financial health</h3><p>Estimated profitability on delivered product sales</p></div><TrendingUp size={20} /></header>
               <div className="analytics-financial-flow">
                 <div><span>Product revenue</span><strong>{formatAnalyticsMoney(financials.productRevenueMinor)}</strong></div>
-                <div><span>Cost of goods</span><strong>− {formatAnalyticsMoney(financials.costOfGoodsMinor)}</strong></div>
-                <div className="is-total"><span>Gross profit</span><strong>{formatAnalyticsMoney(financials.grossProfitMinor)}</strong></div>
+                <div><span>Estimated cost of goods</span><strong>− {formatAnalyticsMoney(financials.costOfGoodsMinor)}</strong></div>
+                <div className="is-total"><span>Estimated gross profit</span><strong>{formatAnalyticsMoney(financials.grossProfitMinor)}</strong></div>
               </div>
               <div className="analytics-margin">
-                <span><b>Gross margin</b><strong>{performance.grossMarginPercent ?? 0}%</strong></span>
+                <span><b>Estimated gross margin</b><strong>{performance.grossMarginPercent ?? 0}%</strong></span>
                 <i><ProgressBar width={`${Math.min(Math.max(performance.grossMarginPercent ?? 0, 0), 100)}%`} /></i>
               </div>
+              {analytics.financials && <RecordedCostBasisNote />}
             </ScrollReveal>
 
             <ScrollReveal as="article" position={6.5} className="analytics-panel analytics-panel--status">
@@ -298,7 +300,7 @@ function AnalyticsPage() {
 
       <section className="analytics-grid analytics-grid--bottom" aria-label="Product and inventory insights">
         <ScrollReveal as="article" position={8} className="analytics-panel analytics-panel--products">
-          <header><div><span>Product performance</span><h3>Product profitability</h3><p>Delivered revenue after discounts, recorded cost and warranty impact</p></div><TrendingUp size={20} /></header>
+          <header><div><span>Product performance</span><h3>Product profitability</h3><p>Delivered revenue after discounts, estimated cost and warranty impact</p></div><TrendingUp size={20} /></header>
           <div className="analytics-products">
             {(analytics?.productProfitability ?? []).length === 0 ? (
               <p className="analytics-empty">Delivered product profitability will appear here.</p>
@@ -307,12 +309,12 @@ function AnalyticsPage() {
                 <b>{index + 1}</b>
                 <span>
                   <strong>{product.name}</strong>
-                  <small>{product.quantity} units · revenue {formatAnalyticsMoney(product.revenueMinor)} · cost {formatAnalyticsMoney(product.costOfGoodsMinor)}</small>
+                  <small>{product.quantity} units · revenue {formatAnalyticsMoney(product.revenueMinor)} · estimated cost {formatAnalyticsMoney(product.costOfGoodsMinor)}</small>
                   <i><ProgressBar index={index} width={`${(Math.max(product.grossProfitMinor, 0) / productProfitMaximum) * 100}%`} /></i>
                 </span>
                 <em className={product.grossProfitMinor < 0 ? "is-negative" : ""}>
                   {formatAnalyticsMoney(product.grossProfitMinor)}
-                  <small>{product.grossMarginPercent}% margin</small>
+                  <small>{product.grossMarginPercent}% estimated margin</small>
                 </em>
               </div>
             ))}

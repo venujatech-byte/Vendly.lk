@@ -24,6 +24,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
+import RecordedCostBasisNote from "../components/RecordedCostBasisNote";
 import StatCard from "../components/StatCard";
 import { useAuth } from "../context/authContextValue";
 import {
@@ -254,10 +255,11 @@ function OverviewPage() {
           </header>
           <div className="overview-metrics">
             <div><CircleDollarSign /><span>Product revenue</span><strong>{formatAnalyticsMoney(financials.productRevenueMinor)}</strong></div>
-            <div><TrendingUp /><span>Gross profit</span><strong>{formatAnalyticsMoney(financials.grossProfitMinor)}</strong><small>{performance.grossMarginPercent ?? 0}% margin</small></div>
+            <div><TrendingUp /><span>Estimated gross profit</span><strong>{formatAnalyticsMoney(financials.grossProfitMinor)}</strong><small>{performance.grossMarginPercent ?? 0}% estimated margin</small></div>
             <div><WalletCards /><span>Average order</span><strong>{formatAnalyticsMoney(financials.averageOrderValueMinor)}</strong></div>
             <div><Users /><span>Customers</span><strong>{analytics?.customers?.total ?? 0}</strong></div>
           </div>
+          {analytics?.financials && <RecordedCostBasisNote />}
         </ScrollReveal>
       </section>
 

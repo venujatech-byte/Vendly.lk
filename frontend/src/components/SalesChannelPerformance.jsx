@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 
 import { formatAnalyticsMoney } from "../services/analyticsService";
+import RecordedCostBasisNote from "./RecordedCostBasisNote";
 import StatCard from "./StatCard";
 import "./SalesChannelPerformance.css";
 
@@ -36,8 +37,9 @@ function SalesChannelPerformance({ report, isLoading }) {
         <StatCard position={0} label="Recognized sales" value={String(summary.saleCount ?? 0)} icon={PackageCheck} tone="blue" />
         <StatCard position={1} label="Units sold" value={String(summary.unitsSold ?? 0)} icon={Store} tone="orange" />
         <StatCard position={2} label="Combined revenue" value={formatAnalyticsMoney(summary.productRevenueMinor)} icon={CircleDollarSign} tone="purple" />
-        <StatCard position={3} label="Gross profit" value={formatAnalyticsMoney(summary.grossProfitMinor)} icon={BadgeDollarSign} tone="green" />
+        <StatCard position={3} label="Estimated gross profit" value={formatAnalyticsMoney(summary.grossProfitMinor)} icon={BadgeDollarSign} tone="green" />
       </div>
+      {report && !isLoading && <RecordedCostBasisNote />}
 
       {isLoading ? (
         <div className="sales-channel-report__empty">Loading sales-channel performance...</div>
@@ -62,10 +64,10 @@ function SalesChannelPerformance({ report, isLoading }) {
                     <div><dt>Units</dt><dd>{channel.unitsSold}</dd></div>
                     <div><dt>Average sale</dt><dd>{formatAnalyticsMoney(channel.averageSaleValueMinor)}</dd></div>
                     <div><dt>Discounts</dt><dd>{formatAnalyticsMoney(channel.discountTotalMinor)}</dd></div>
-                    <div><dt>Product cost</dt><dd>{formatAnalyticsMoney(channel.costOfGoodsMinor)}</dd></div>
-                    <div><dt>Gross profit</dt><dd>{formatAnalyticsMoney(channel.grossProfitMinor)}</dd></div>
+                    <div><dt>Estimated product cost</dt><dd>{formatAnalyticsMoney(channel.costOfGoodsMinor)}</dd></div>
+                    <div><dt>Estimated gross profit</dt><dd>{formatAnalyticsMoney(channel.grossProfitMinor)}</dd></div>
                   </dl>
-                  <footer><span>Gross margin</span><strong>{channel.grossMarginPercent}%</strong></footer>
+                  <footer><span>Estimated gross margin</span><strong>{channel.grossMarginPercent}%</strong></footer>
                 </article>
               );
             })}

@@ -19,6 +19,7 @@ import TablePagination from "./TablePagination";
 import CustomSelect from "./CustomSelect";
 import "./OrderFilters.css";
 import "./OrderTable.css";
+import RecordedCostBasisNote from "./RecordedCostBasisNote";
 import "./CustomerProfitability.css";
 
 const EMPTY_FILTERS = {
@@ -66,9 +67,10 @@ function CustomerProfitability({ report, isLoading }) {
       <div className="customer-profitability__stats stats-grid">
         <StatCard position={0} label="Customers" value={String(summary.customerCount ?? 0)} icon={UsersRound} tone="blue" />
         <StatCard position={1} label="Customer revenue" value={formatAnalyticsMoney(summary.productRevenueMinor)} icon={CircleDollarSign} tone="purple" />
-        <StatCard position={2} label="Gross profit" value={formatAnalyticsMoney(summary.grossProfitMinor)} icon={BadgeDollarSign} tone="green" />
+        <StatCard position={2} label="Estimated gross profit" value={formatAnalyticsMoney(summary.grossProfitMinor)} icon={BadgeDollarSign} tone="green" />
         <StatCard position={3} label="High return" value={String(summary.highReturnCustomerCount ?? 0)} icon={TriangleAlert} tone="orange" />
       </div>
+      {report && !isLoading && <RecordedCostBasisNote />}
 
       <ScrollReveal as="section" position={4} className="orders-table-section customer-profitability__table-card">
         <div className="orders-table__filters-wrapper">
@@ -145,7 +147,7 @@ function CustomerProfitability({ report, isLoading }) {
 
         <div className="orders-table__scroll customer-profitability__table-shell">
         <table>
-          <thead><tr><th>Customer</th><th>Orders</th><th>Revenue</th><th>Discounts</th><th>Product cost</th><th>Gross profit</th><th>Margin</th><th>Returns</th><th>Last order</th></tr></thead>
+          <thead><tr><th>Customer</th><th>Orders</th><th>Revenue</th><th>Discounts</th><th>Estimated product cost</th><th>Estimated gross profit</th><th>Estimated margin</th><th>Returns</th><th>Last order</th></tr></thead>
           <tbody>
             {isLoading ? (
               <tr><td colSpan="9">Loading customer profitability...</td></tr>
