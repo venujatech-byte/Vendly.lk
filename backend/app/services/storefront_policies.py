@@ -145,10 +145,34 @@ _DEPOSIT_POLICY_QUESTION = re.compile(
 )
 
 
+# A person at the doorstep collecting a payment is different from a
+# shopper collecting a parcel. Require the actor and payment/delivery frame
+# or a cash-collection request explicitly about the shopper's purchase.
+_DELIVERY_PAYMENT_COLLECTION = re.compile(
+    r"\b(?:website|shop|store|courier|carrier|driver|delivery (?:person|driver)) (?:can )?collects? "
+    r"(?:the )?(?:cash|payment|money) (?:from me )?(?:at (?:the|my|our) (?:doorstep|door)|on delivery)\b"
+    r"|\bcash collection\b[^.!?]{0,55}\b(?:for (?:my|this|the) (?:purchase|delivery)|on delivery|at (?:the|my) doorstep)\b"
+    r"|ගෙදරට (?:ගෙනාවම|ආවම).{0,30}(?:සල්ලි|මුදල්) (?:ගන්න|අය කරන්න)"
+    r"|\b(?:gedarata|dorakata) (?:awama|genawama).{0,35}\b(?:salli|cash) (?:ganna|collect karanna)\b"
+    r"|(?:வீட்டுக்கு வந்ததும்|வாசலில்).{0,30}(?:பணம்|ரொக்கம்) (?:வாங்க|வசூலிக்க)",
+    re.I,
+)
+_SHOP_DOORSTEP = re.compile(r"\b(?:website|shop|store) (?:can )?collects? at (?:the|my|our) (?:doorstep|door)\b", re.I)
+_DELIVERY_FRAME = re.compile(r"\b(?:choose|select|opt for|pick) delivery\b", re.I)
+
+
+def is_cod_collection_question(message):
+    return bool(_COD_QUESTION_CUE.search(message) and (
+        _DELIVERY_PAYMENT_COLLECTION.search(message)
+        or (_SHOP_DOORSTEP.search(message) and _DELIVERY_FRAME.search(message))
+    ))
+
+
 def is_payment_methods_question(message):
     if _LINKED_PAYMENT_TEXT.search(message):
         return False
     return bool(_PAYMENT_METHOD_QUESTION.search(message) or _DEPOSIT_POLICY_QUESTION.search(message)
+                or is_cod_collection_question(message)
                 or (_COD_MENTION.search(message) and _COD_QUESTION_CUE.search(message)))
 
 

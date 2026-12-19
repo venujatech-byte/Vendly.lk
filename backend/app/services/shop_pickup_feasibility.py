@@ -2,6 +2,8 @@
 import re
 import unicodedata
 
+from app.services.storefront_policies import is_cod_collection_question
+
 
 _PICKUP = re.compile(
     r"\b(?:pick (?:it|this|that|the item|my order) up|self[- ]collection|collect in person|"
@@ -17,6 +19,14 @@ _PICKUP = re.compile(
 )
 _COLLECT = re.compile(r"\b(?:can|could|may|where|when|is)\b[^?!.;]{0,65}\bcollect(?:ed|ion)?\b", re.I)
 _COUNTER = re.compile(r"\b(?:shop|store|counter|in person)\b", re.I)
+_CARRIER_COLLECTS = re.compile(
+    r"\b(?:courier|carrier|delivery (?:person|driver)) (?:can )?(?:collects?|picks? up) "
+    r"(?:this |that |my |the |an? )?(?:parcel|package|item|order)\b", re.I,
+)
+_CARRIER_LOCATION = re.compile(
+    r"\b(?:courier|carrier|postal service)(?:['’]s)? (?:depot|branch|office|counter|pickup point)\b", re.I,
+)
+
 _QUESTION = re.compile(
     r"[?？]|\b(?:can (?:i|we|you)|could (?:i|we|you)|do you (?:have|offer)|where|when|"
     r"is (?:it|there)|allowed|available|possible|puluwanda|kochchara|thiyenawada)\b"
@@ -54,6 +64,7 @@ _SINGLISH = re.compile(r"\b(?:awilla|avila|avilla|gihin|puluwanda|karanna|nathuw
 _WORDING = {
     "en": {
         "online": "This shop is online-only, so there’s no pickup counter.",
+        "carrier": "I can’t confirm courier collection arrangements. Check with the shop or courier before travelling.",
         "unknown": "I can’t confirm pickup. Please check with the seller before travelling.",
         "known": "{note}",
         "action": "I haven’t booked or arranged pickup. Please confirm directly with the seller.",
@@ -61,6 +72,7 @@ _WORDING = {
     },
     "si": {
         "online": "මේ කඩේ online විතරයි. ඇවිත් භාණ්ඩ ගන්න බැහැ.",
+        "carrier": "කුරියර් එකෙන් භාණ්ඩ ගන්න හෝ භාරගන්න තැන තහවුරු කරන්න බැහැ. යන්න කලින් කඩෙන් හෝ කුරියර් එකෙන් අහන්න.",
         "unknown": "ඇවිත් භාණ්ඩ ගන්න පුළුවන්ද කියලා තහවුරු කරලා නැහැ. යන්න කලින් කඩෙන් අහන්න.",
         "known": "ඇවිත් ගන්න එක ගැන කඩෙන් දාලා තියෙන්නේ: {note}",
         "action": "මම pickup එකක් වෙන් කළේ නැහැ. කඩෙන් කෙළින්ම තහවුරු කරගන්න.",
@@ -68,6 +80,7 @@ _WORDING = {
     },
     "si-Latn": {
         "online": "Me shop eka online store ekak witharai. Awilla ganna ba.",
+        "carrier": "Courier collection kohomada kiyala confirm karanna ba. Yanna kalin shop eken hari courier eken hari ahanna.",
         "unknown": "Awilla ganna puluwanda kiyala confirm karala na. Yanna kalin shop eken ahanna.",
         "known": "Pickup gana shop eken dala thiyenne: {note}",
         "action": "Man pickup ekak book kale na. Shop eken kelinma confirm karaganna.",
@@ -75,6 +88,7 @@ _WORDING = {
     },
     "ta": {
         "online": "இந்தக் கடை ஆன்லைனில் மட்டுமே இயங்குகிறது. நேரில் வந்து பொருளைப் பெற முடியாது.",
+        "carrier": "கூரியர் மூலம் பொருளைப் பெறும் ஏற்பாட்டை உறுதிப்படுத்த முடியவில்லை. கிளம்பும் முன் கடை அல்லது கூரியரிடம் கேளுங்கள்.",
         "unknown": "நேரில் பொருளைப் பெற முடியுமா என்பது உறுதிப்படுத்தப்படவில்லை. கிளம்பும் முன் கடையிடம் கேளுங்கள்.",
         "known": "நேரில் பொருளைப் பெறுவது பற்றி கடை கூறுவது: {note}",
         "action": "நான் நேரில் பொருள் பெற முன்பதிவு செய்யவில்லை. கடையிடம் நேரடியாக உறுதிப்படுத்துங்கள்.",
@@ -85,6 +99,8 @@ _WORDING = {
 
 def pickup_request_kind(message):
     text = unicodedata.normalize("NFC", message)
+    if is_cod_collection_question(text):
+        return None
     if _HANDOFF.search(text):  # Leave seller-contact consent to its own route.
         return None
     if not (_PICKUP.search(text) or (_COLLECT.search(text) and _COUNTER.search(text))):
@@ -100,7 +116,7 @@ def pickup_request_kind(message):
     for clause in re.split(r"[?!;\n.]+", text):
         if _DELIVERY.search(clause) and _COST.search(clause) and not _EXCLUDING.search(clause):
             return None
-    return "information"
+    return "carrier" if _CARRIER_COLLECTS.search(text) or _CARRIER_LOCATION.search(text) else "information"
 
 
 def pickup_reply_locale(message, fallback):
@@ -115,7 +131,7 @@ def pickup_reply_locale(message, fallback):
 
 def pickup_feasibility_text(kind, locale, location=None, note=""):
     text = _WORDING.get(locale, _WORDING["en"])
-    if kind in {"action", "ready"}:
+    if kind in {"action", "ready", "carrier"}:
         return text[kind]
     # Explicitly published pickup arrangements can be at a third-party
     # counter even if the shop itself has no visitor-facing premises.

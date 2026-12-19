@@ -119,7 +119,7 @@ from app.services.shopper_language import (
     requested_language, set_turn_reply_locale, turn_reply_locale,
 )
 from app.services.storefront_policies import (
-    STORE_POLICY_QUESTIONS, is_payment_methods_question, is_sinhala_return_question,
+    STORE_POLICY_QUESTIONS, is_cod_collection_question, is_payment_methods_question, is_sinhala_return_question,
     is_warranty_courier_refund_question, match_store_policy_question, warranty_courier_refund_evidence,
 )
 from app.services.warranty_policy_reply import warranty_policy_locale, warranty_policy_text, warranty_question
@@ -3601,7 +3601,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
                           session=session, remember_for_ai=False,
                           session_updates={"replyLocale": locale})
-        return {"message": reply, **metadata}
+        output = {"message": reply, **metadata}
+        if is_cod_collection_question(message):
+            output["readOnlyMenu"] = True
+        return output
 
     if (current_state in {"browsing", "clarifying-scope", "quoting-district"}
             and session.get("status") != "completed"
