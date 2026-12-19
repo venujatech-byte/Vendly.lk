@@ -137,6 +137,7 @@ from app.services.linked_order_read_consent import (
 from app.services.text import optional_text, required_text, word_characters
 from app.services.public_seller_contact import seller_contact_information_reply, seller_contact_information_request
 from app.services.public_shop_hours import ordinary_shop_hours_locale, public_shop_hours_reply
+from app.services.public_current_shop_hours import current_shop_hours_reply, current_shop_hours_request
 from app.services.review_service import (
     list_public_product_reviews,
     list_public_seller_reviews,
@@ -4046,6 +4047,27 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             stored if hours_locale == "en" and stored in {"en", "si", "si-Latn", "ta"} else hours_locale
         )
         reply = public_shop_hours_reply(database, session["businessId"], locale)
+        metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
+        save_chat_message(session_snapshot.reference, "customer", original_message,
+                          session=session, remember_for_ai=False)
+        save_chat_message(session_snapshot.reference, "assistant", reply, metadata,
+                          session=session, remember_for_ai=False)
+        return {**metadata, "message": reply, "readOnlyMenu": True}
+
+    if (current_state == "browsing" and session.get("status") == "active"
+            and not (session.get("aiPaused") or session.get("orderId") or session.get("orderIds")
+                     or session.get("pendingOrderNumber") or session.get("pendingCancelOrderId")
+                     or receipt_draft or private_input or private_reply or existing_order_number
+                     or transfer_question or policy_question or parcel_estimate or whatsapp_button
+                     or whatsapp_product_id or payload.get("overviewProductId") or payload.get("productCode"))
+            and session.get("checkoutQuote") is None and "checkoutQuoteRevision" not in payload
+            and (current_hours := current_shop_hours_request(message))):
+        question_locale, scope = current_hours
+        stored = session.get("replyLocale")
+        locale = turn_reply_locale() or (
+            stored if question_locale == "en" and stored in {"en", "si", "si-Latn", "ta"} else question_locale
+        )
+        reply = current_shop_hours_reply(scope, locale)
         metadata = {"action": "conversation", "state": current_state, "language": coarse_language(locale)}
         save_chat_message(session_snapshot.reference, "customer", original_message,
                           session=session, remember_for_ai=False)
