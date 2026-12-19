@@ -2814,15 +2814,39 @@ def delivery_quote(database, business_id, district, weight_grams):
     }
 
 
-def delivery_quote_message(quote, asked_about_time=False):
+def delivery_rates_message(quote, language):
+    courier = quote.get("courierName")
+    return conversation_text(
+        "delivery-rates" if courier else "delivery-rates-unnamed", language,
+        district=quote["district"], courier=courier,
+        first=money_text(quote["firstKgPriceMinor"]), extra=money_text(quote["extraKgPriceMinor"]),
+    )
+
+
+def delivery_quote_message(quote, asked_about_time=False, *, language="en"):
     """Explain the district price and the extra-kilogram rate that built it.
 
     `asked_about_time` puts the days first. The customer who asked how long it
     takes should not have to read a price breakdown to reach their answer.
     """
-    courier_text = f" with {quote['courierName']}" if quote.get("courierName") else ""
     days = quote.get("averageDeliveryDays") or 0
+    if language != "en":
+        rates = delivery_rates_message(quote, language)
+        timing = conversation_text(
+            "delivery-time" if days else "delivery-time-unknown",
+            language, district=quote["district"], days=days,
+        )
+        if asked_about_time:
+            return f"{timing} {rates}"
+        if quote["isEstimate"]:
+            fee = f"{rates} {conversation_text('delivery-estimate-weight', language)}"
+        else:
+            total = conversation_text("delivery-total", language, district=quote["district"],
+                                      amount=money_text(quote["deliveryFeeMinor"]))
+            fee = f"{total} {rates}"
+        return f"{fee} {timing}" if days else fee
 
+    courier_text = f" with {quote['courierName']}" if quote.get("courierName") else ""
     if asked_about_time:
         lead = (
             f"{quote['courierName'] or 'The courier'} usually delivers to "
@@ -4707,10 +4731,17 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             customer_draft.setdefault("deliveryQuestion", "fee")
 
         asked_about_time = customer_draft.get("deliveryQuestion") == "time"
+        style_source = message
+        if current_state == "quoting-district" and is_known_district(message.rstrip(" .!?？")):
+            # A district name in Latin letters is not a request to switch from
+            # Sinhala script to Singlish. Keep the style of the actual question.
+            style_source = next((turn["text"] for turn in reversed(conversation_history)
+                                 if turn.get("role") == "customer"), message)
+        reply_language = shopping_reply_language(language, style_source)
 
         if not district:
             if is_meta_chat:
-                return respond(conversation_text("district", language), "collect-quote-district",
+                return respond(conversation_text("district", reply_language), "collect-quote-district",
                                next_state="quoting-district", is_translated=True)
             return respond(
                 "Which district should we deliver to? I will check "
@@ -4747,6 +4778,10 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         )
 
         if not quote:
+            if reply_language != "en":
+                return respond(conversation_text("delivery-no-rate", reply_language,
+                                                 district=district_display_name(district)),
+                               "show-delivery-quote", next_state="browsing", is_translated=True)
             return respond(
                 "The seller has not set up a courier yet, so I cannot quote a "
                 "delivery fee for that district.",
@@ -4764,10 +4799,7 @@ def answer_public_message(database, session_id, provided_token, payload, *,
             "district": quote["district"],
         }
         if unit_weight > 0 and not quote["isEstimate"]:
-            reply_language = shopping_reply_language(language, message)
-            rates = conversation_text("delivery-rates", reply_language, district=quote["district"],
-                                      courier=quote["courierName"], first=money_text(quote["firstKgPriceMinor"]),
-                                      extra=money_text(quote["extraKgPriceMinor"]))
+            rates = delivery_rates_message(quote, reply_language)
             days = quote.get("averageDeliveryDays")
             if days or asked_about_time:
                 timing = conversation_text("delivery-time" if days else "delivery-time-unknown", reply_language,
@@ -4779,17 +4811,18 @@ def answer_public_message(database, session_id, provided_token, payload, *,
         if is_meta_chat:
             # Use the courier calculation without passing the district to the AI provider.
             estimate = quote["isEstimate"]
-            fee = conversation_text("delivery-estimate" if estimate else "delivery-total", language,
+            fee = conversation_text("delivery-estimate" if estimate else "delivery-total", reply_language,
                                     district=quote["district"], amount=money_text(quote["deliveryFeeMinor"]))
             days = quote.get("averageDeliveryDays")
-            timing = conversation_text("delivery-time" if days else "delivery-time-unknown", language,
+            timing = conversation_text("delivery-time" if days else "delivery-time-unknown", reply_language,
                                        days=days, district=quote["district"])
             text = f"{timing} {fee}" if asked_about_time else f"{fee} {timing}" if days else fee
             return respond(text, "show-delivery-quote", next_state="browsing", is_translated=True)
         return respond(
-            delivery_quote_message(quote, asked_about_time),
+            delivery_quote_message(quote, asked_about_time, language=reply_language),
             "show-delivery-quote",
             next_state="browsing",
+            is_translated=reply_language != "en",
         )
 
     # Once an order is submitted, normal conversation stays attached to that

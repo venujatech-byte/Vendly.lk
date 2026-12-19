@@ -877,11 +877,11 @@ def test_built_in_rules_continue_budget_and_checkout_when_ai_fails(pilot, monkey
     quote = Mock(return_value={"district": "Gampaha", "deliveryFeeMinor": 45000, "isEstimate": True})
     monkeypatch.setattr(public_chat_service, "delivery_quote", quote)
     assert webhook(client, message_id="delivery", text="delivery eka kiyada").status_code == 200
-    assert "දිස්ත්‍රික්කයද" in sent.call_args.kwargs["json"]["text"]["body"]
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "Mona district ekatada delivery one?"
     quote.assert_not_called()
     assert webhook(client, message_id="district", text="Gampaha").status_code == 200
     quote.assert_called_once()
-    assert sent.call_args.kwargs["json"]["text"]["body"] == "Gampaha වලට 1 kg delivery එක LKR 450.00 ඉඳන්."
+    assert sent.call_args.kwargs["json"]["text"]["body"] == "Gampaha walata delivery eka 1 kg ekata LKR 450.00 idan."
 
 
 def test_unknown_question_is_forwarded_once_after_customer_agrees(pilot, monkeypatch):

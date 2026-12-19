@@ -272,10 +272,20 @@ CONVERSATION_TEXT = {
                        "{amount} பட்ஜெட்டுக்குள் கையிருப்பில் எதுவும் இல்லை. வேறு பட்ஜெட்டைப் பார்க்கலாமா?"),
     "district": ("Which district should I check for delivery?", "Delivery එකට මොන දිස්ත්‍රික්කයද බලන්න ඕන?",
                  "டெலிவரிக்கு எந்த மாவட்டத்தைப் பார்க்க வேண்டும்?"),
+    "delivery-no-rate": (
+        "We don’t have a courier rate for {district} yet, so I can’t quote a delivery fee.",
+        "{district}ට delivery ගාස්තුව තවම දාලා නැහැ. ඒ නිසා ගාස්තුව හරියට කියන්න බැහැ.",
+        "{district}க்கு கூரியர் கட்டணம் இன்னும் பதிவாகவில்லை. அதனால் டெலிவரி கட்டணத்தை இப்போது சொல்ல முடியாது.",
+    ),
     "delivery-rates": (
         "{courier} delivery to {district} costs {first} for the first kg and {extra} per additional kg.",
         "{courier} හරහා {district} වලට පළමු 1 kg එකට {first}. වැඩිවෙන හැම කිලෝවකටම {extra} බැගින් එකතු වෙනවා.",
         "{courier} மூலம் {district}க்கு முதல் 1 கிலோவுக்கு {first}. ஒவ்வொரு கூடுதல் கிலோவுக்கும் {extra}.",
+    ),
+    "delivery-rates-unnamed": (
+        "Delivery to {district} costs {first} for the first kg and {extra} per additional kg.",
+        "{district}ට පළමු කිලෝවට {first}. ඊට වැඩි හැම කිලෝවකටම {extra} බැගින්.",
+        "{district}க்கு முதல் கிலோவுக்கு {first}. ஒவ்வொரு கூடுதல் கிலோவுக்கும் {extra}.",
     ),
     "delivery-one": (
         "If you buy one {product}, delivery to {district} is {amount}.",
@@ -286,6 +296,11 @@ CONVERSATION_TEXT = {
         "Delivery to {district} starts at {amount} for 1 kg.",
         "{district} වලට 1 kg delivery එක {amount} ඉඳන්.",
         "{district} டெலிவரி 1 கிலோவுக்கு {amount} முதல்.",
+    ),
+    "delivery-estimate-weight": (
+        "The exact fee depends on your parcel’s total weight.",
+        "හරියටම ගෙවන්න තියෙන ගාස්තුව parcel එකේ මුළු බර අනුව වෙනස් වෙනවා.",
+        "சரியான கட்டணம் பார்சலின் மொத்த எடையைப் பொறுத்து மாறும்.",
     ),
     "delivery-total": (
         "Delivery to {district} for your cart is {amount}.",
@@ -385,7 +400,13 @@ ROMANIZED_SHOP_TEXT = {
     "other-options": "Me options tikath balanna. Monawada wadipura danaganna one?",
     "no-cheaper-match": "{features} thiyena meeta wada ganan adu model ekak danata na.",
     "no-other-options": "Danata galapena wena model ekak na. Wena mona features da balanne?",
+    "district": "Mona district ekatada delivery one?",
+    "delivery-no-rate": "{district} walata delivery fee eka thama dala na. Eka hariyatama kiyanna ba.",
     "delivery-rates": "{courier} haraha {district} walata palaweni 1 kg ekata {first}. Ita wada wadi wena hama kg ekatama {extra} gane ekathu wenawa.",
+    "delivery-rates-unnamed": "{district} walata palaweni 1 kg ekata {first}. Ita passe hama kg ekatama {extra} gane.",
+    "delivery-estimate": "{district} walata delivery eka 1 kg ekata {amount} idan.",
+    "delivery-estimate-weight": "Hari delivery fee eka parcel eke mulu bara anuwa wenas wenawa.",
+    "delivery-total": "Oyage cart eka {district} walata deliver karanna {amount}.",
     "delivery-time": "Samanyayen working days {days}k wage yanawa.",
     "delivery-time-unknown": "{district} walata yana dawas gana thama confirm karanna ba.",
     "delivery-one": "{product} ekak gannawa nam {district} walata delivery fee eka {amount}.",
