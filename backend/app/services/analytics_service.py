@@ -5,7 +5,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from firebase_admin import firestore
-from app.services.numbers import MAX_INTEGER
+from app.services.numbers import money_to_minor_units, non_negative_integer
 from app.services.cache_revision_service import cache_revision_reference
 
 LOGGER = logging.getLogger(__name__)
@@ -1325,19 +1325,19 @@ def record_ledger_entry(database, business_id, payload, user_id=None):
     else:
         raise ApiError("validation_error", "Transaction type must be 'expense' or 'income'.", 422)
 
-    raw_amount = payload.get("amountMinor")
-    if raw_amount is None and payload.get("amount") is not None:
-        try:
-            raw_amount = int(round(float(payload.get("amount")) * 100))
-        except (ValueError, TypeError, OverflowError):
-            raise ApiError("validation_error", "Invalid amount.", 422)
-
-    amount_minor = _minor_units(raw_amount)
+    raw_minor = payload.get("amountMinor")
+    try:
+        # Retain the legacy integer field's precedence when old clients send
+        # both. Validation for writes is strict; report readers can tolerate
+        # malformed historical fields without using that coercion on input.
+        amount_minor = (
+            non_negative_integer(raw_minor, "Amount in minor units")
+            if raw_minor is not None else money_to_minor_units(payload.get("amount"), "Amount")
+        )
+    except ValueError as error:
+        raise ApiError("validation_error", str(error), 422) from error
     if amount_minor <= 0:
         raise ApiError("validation_error", "Amount must be greater than 0.", 422)
-    # Manual ledger amounts must fit the same integer storage used by other money fields.
-    if amount_minor > MAX_INTEGER:
-        raise ApiError("validation_error", "Amount is outside the supported range.", 422)
 
     description = str(payload.get("description") or payload.get("title") or "").strip()
     if not description:

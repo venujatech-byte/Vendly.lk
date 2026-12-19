@@ -93,8 +93,8 @@ function AddLedgerEntryModal({
     event.preventDefault();
     setErrorMessage("");
 
-    const parsedAmount = parseFloat(amount);
-    if (Number.isNaN(parsedAmount) || parsedAmount <= 0) {
+    const amountText = amount.trim();
+    if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(amountText) || !/[1-9]/.test(amountText)) {
       setErrorMessage("Please enter a valid amount greater than 0.");
       return;
     }
@@ -114,8 +114,8 @@ function AddLedgerEntryModal({
     try {
       const payload = {
         type,
-        amount: parsedAmount,
-        amountMinor: Math.round(parsedAmount * 100),
+        // Send the typed decimal; the server converts to exact minor units.
+        amount: amountText,
         category: finalCategory,
         description: description.trim(),
         payee: payee.trim(),
